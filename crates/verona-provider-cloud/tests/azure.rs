@@ -1,4 +1,6 @@
-//! Azure Responses v1 replay through the public adapter and SDK chain (#224).
+//! Azure Responses v1 replay through the public adapter and SDK chain (#224, #789).
+
+#![cfg(test)]
 
 use std::{
     ffi::OsStr,
@@ -16,18 +18,21 @@ use azure_identity::{DeveloperToolsCredential, DeveloperToolsCredentialOptions, 
 use futures::{FutureExt, StreamExt};
 use proptest::prelude::*;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 use verona_content::{
     block::{ContentBlock, DocumentBlock, ImageBlock, MediaSource},
     item::{Item, Role},
 };
 use verona_provider::{
-    adapter::{CancelToken, Change, Credentials, LoweredRequest, ProviderAdapter, Secret},
+    adapter::{Change, Credentials, LoweredRequest, ProviderAdapter, WireDialect},
     error::ProviderError,
     event::{DecodedResponse, ResponseAccumulator, StopReason},
     http::{HttpClient, HttpConfig, ProxyConfig},
     request::{CanonicalRequest, Provenance, RequestItem},
 };
-use verona_provider_cloud::azure::Azure;
+use verona_provider_cloud::azure::{Azure, AzureError, DeploymentName, ResourceOrigin};
+use verona_types::secret::Secret;
+use verona_types::{BilledTokens, MediaType, ModelId};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{body_bytes, header, method, path},
@@ -50,13 +55,25 @@ fn api_key() -> Credentials {
     Credentials::ApiKey(Secret::new(KEY))
 }
 
-fn local(server: &MockServer, deployment: &str) -> Azure {
+fn origin(origin: &str) -> ResourceOrigin {
+    ResourceOrigin::new(origin).expect("resource origin")
+}
+
+fn deployment(name: &str) -> DeploymentName {
+    DeploymentName::new(name).expect("deployment name")
+}
+
+fn azure(resource: &str, name: &str) -> Azure {
+    Azure::new(origin(resource), deployment(name)).expect("Azure")
+}
+
+fn local(server: &MockServer, name: &str) -> Azure {
     let http = HttpClient::new(HttpConfig {
         proxy: ProxyConfig::Disabled,
         ..HttpConfig::default()
     })
     .expect("HTTP pool");
-    Azure::with_http(&server.uri(), deployment, http)
+    Azure::with_http(origin(&server.uri()), deployment(name), http)
         .expect("loopback deployment")
         .with_reasoning(true)
 }
@@ -80,7 +97,7 @@ async fn collect(
     request: LoweredRequest,
     credentials: Credentials,
 ) -> Result<DecodedResponse, ProviderError> {
-    let mut events = client.stream(request, credentials, CancelToken::new());
+    let mut events = client.stream(request, credentials, CancellationToken::new());
     let mut response = ResponseAccumulator::new();
     while let Some(event) = events.next().await {
         response.apply(&event?).expect("Responses event sequence");
@@ -135,7 +152,7 @@ fn entra(client: Azure, outcome: Outcome) -> (Azure, Arc<Fixture>) {
         outcome,
     });
     let credential = DeveloperToolsCredential::new(Some(DeveloperToolsCredentialOptions {
-        executor: Some(runner.clone()),
+        executor: Some(Arc::<Fixture>::clone(&runner)),
     }))
     .expect("SDK developer chain");
     (client.with_credential(credential), runner)
@@ -183,14 +200,14 @@ async fn replay_exact_prepared_bytes_through_key_and_sdk_authentication() {
             usize::from(with_identity)
         );
         assert!(response.is_complete());
-        assert_eq!(response.model.as_deref(), Some("gpt-fixture-snapshot"));
+        assert_eq!(response.model, Some("gpt-fixture-snapshot".into()));
         assert_eq!(response.stop, Some(StopReason::EndTurn));
         assert_eq!(response.blocks.last(), Some(&ContentBlock::text("42")));
         // Responses includes the four cached tokens in its input total.
-        assert_eq!(response.usage.input_tokens, Some(8));
-        assert_eq!(response.usage.output_tokens, Some(5));
-        assert_eq!(response.usage.cache_read_tokens, Some(4));
-        assert_eq!(response.usage.reasoning_tokens, Some(3));
+        assert_eq!(response.usage.input_tokens, Some(BilledTokens::new(8)));
+        assert_eq!(response.usage.output_tokens, Some(BilledTokens::new(5)));
+        assert_eq!(response.usage.cache_read_tokens, Some(BilledTokens::new(4)));
+        assert_eq!(response.usage.reasoning_tokens, Some(BilledTokens::new(3)));
         let sent = server.received_requests().await.expect("request log");
         assert!(sent[0].url.query().is_none());
         assert!(!sent[0].headers.contains_key("api-key"));
@@ -213,6 +230,11 @@ fn check_replay(server: &MockServer, client: &Azure, response: DecodedResponse) 
         wire["input"][1],
         exchange()["events"][1]["response"]["output"][0]
     );
+    assert_eq!(
+        wire["input"][2]["content"],
+        json!([{"type":"output_text","text":"42"}])
+    );
+    assert_eq!(original.adapter.version, "1-responses-3");
     let omitted = |prepared: LoweredRequest| {
         assert!(
             prepared
@@ -277,7 +299,7 @@ async fn token_failure_and_cancellation_never_contact_the_deployment() {
     }
     for before in [true, false] {
         let (client, runner) = entra(base.clone(), Outcome::Pending);
-        let cancel = CancelToken::new();
+        let cancel = CancellationToken::new();
         let mut stream = client.stream(request.clone(), Credentials::None, cancel.clone());
         if !before {
             assert!(stream.next().now_or_never().is_none());
@@ -328,8 +350,8 @@ async fn map_azure_response_headers_and_do_not_retry_or_hide_partial_output() {
         .expect_err("incomplete response");
         assert!(!format!("{error:?}").contains(KEY));
         assert_eq!(
-            error.detail().and_then(|d| d.request_id.as_deref()),
-            Some("req-azure")
+            error.detail().and_then(|d| d.request_id.as_ref()),
+            Some(&"req-azure".into())
         );
         match status {
             400 if code == "context_length_exceeded" => {
@@ -350,7 +372,10 @@ async fn map_azure_response_headers_and_do_not_retry_or_hide_partial_output() {
 
 #[test]
 fn azure_media_keeps_remote_urls_but_file_handles_stay_with_the_original_resource() {
-    let client = Azure::new("https://first.openai.azure.com", DEPLOYMENT).expect("Azure");
+    // Azure's deployment name can coincide with an OpenAI model whose
+    // bundled catalog entry omits PDF input.
+    let name = "gpt-5";
+    let client = azure("https://first.openai.azure.com", name);
     let document = |source| {
         ContentBlock::Document(DocumentBlock {
             source,
@@ -361,7 +386,8 @@ fn azure_media_keeps_remote_urls_but_file_handles_stay_with_the_original_resourc
     };
     let image = "https://example.invalid/test.png";
     let pdf = "https://example.invalid/test.pdf";
-    let mut request = CanonicalRequest::new(DEPLOYMENT);
+    let mut request = CanonicalRequest::new(name);
+    assert!(client.capabilities(&request.model).documents);
     request.items.push(RequestItem::new(
         "attachments",
         Item::user(vec![
@@ -370,8 +396,12 @@ fn azure_media_keeps_remote_urls_but_file_handles_stay_with_the_original_resourc
             }),
             document(MediaSource::Url { url: pdf.into() }),
             document(MediaSource::File {
-                provider: client.info().id,
+                provider: verona_types::BindingNamespace::for_adapter(&client.info().id),
                 file_id: "file-fixture".into(),
+            }),
+            document(MediaSource::Base64 {
+                media_type: MediaType::APPLICATION_PDF,
+                data: "AA==".into(),
             }),
         ]),
     ));
@@ -382,17 +412,48 @@ fn azure_media_keeps_remote_urls_but_file_handles_stay_with_the_original_resourc
     assert_eq!(parts[0]["image_url"], image);
     assert_eq!(parts[1]["file_url"], pdf);
     assert_eq!(parts[2]["file_id"], "file-fixture");
-    let other = Azure::new("https://second.openai.azure.com", DEPLOYMENT).expect("Azure");
+    assert_eq!(parts[3]["file_data"], "data:application/pdf;base64,AA==");
+    let other = azure("https://second.openai.azure.com", name);
     assert!(other.lower(&request).is_err());
 }
 
 #[test]
+fn azure_speaks_responses_and_reads_request_settings_under_its_own_id() {
+    let client = azure("https://first.openai.azure.com", DEPLOYMENT);
+    let id = client.info().id;
+    assert!(id.as_str().starts_with("azure."), "{id}");
+    let dialect = client.dialect(&DEPLOYMENT.into());
+    assert_eq!(dialect, WireDialect::Responses);
+    let key = dialect.extras_key(&id);
+    assert_eq!(key.as_str(), id.as_str());
+
+    let mut request = question();
+    request
+        .extras
+        .entry(key)
+        .or_default()
+        .insert("temperature".into(), json!(0.25));
+    let prepared = client.lower(&request).expect("lower");
+    let body: Value = serde_json::from_slice(&prepared.body).expect("wire request");
+    assert_eq!(body["temperature"], 0.25);
+}
+
+#[test]
 fn reject_invalid_targets_and_separate_resources_without_network_access() {
-    let first = Azure::new("https://first.openai.azure.com/", DEPLOYMENT).expect("Azure");
-    let second = Azure::new("https://second.services.ai.azure.com", DEPLOYMENT).expect("Foundry");
+    let local = verona_types::HttpEndpoint::<verona_types::endpoint::TlsOrLoopback>::new(
+        "http://127.0.0.2:8080",
+    )
+    .unwrap();
+    assert_eq!(
+        ResourceOrigin::new(local).unwrap().as_str(),
+        "http://127.0.0.2:8080/"
+    );
+    let first = azure("https://first.openai.azure.com/", DEPLOYMENT);
+    let second = azure("https://second.services.ai.azure.com", DEPLOYMENT);
     assert_ne!(first.info(), second.info());
     assert!(first.with_developer_identity().is_ok());
     for endpoint in [
+        "https:///example.openai.azure.com",
         "http://example.openai.azure.com",
         "https://example.openai.azure.com.other.test",
         "https://other.test",
@@ -401,18 +462,85 @@ fn reject_invalid_targets_and_separate_resources_without_network_access() {
         "https://user:pass@example.openai.azure.com",
         "https://example.openai.azure.com/?key=secret",
         "https://example.openai.azure.com/#fragment",
+        "https://openai.azure.com",
+        "https://a.b.openai.azure.com",
+        "https://a_b.openai.azure.com",
+        "https://127.0.0.1",
+        "http://localhost:8080",
+        "http://192.0.2.1:8080",
+        "example.openai.azure.com",
+        "",
     ] {
-        assert!(Azure::new(endpoint, DEPLOYMENT).is_err());
+        assert!(
+            matches!(
+                ResourceOrigin::new(endpoint),
+                Err(AzureError::Endpoint(_) | AzureError::Resource)
+            ),
+            "{endpoint}"
+        );
+        assert!(endpoint.parse::<ResourceOrigin>().is_err());
     }
-    for name in ["", "team chat", "a/other", "a?b"] {
-        assert!(Azure::new("https://first.openai.azure.com", name).is_err());
+    for name in ["", "team chat", "a/other", "a?b", "a:b", "a@b", "tëam"] {
+        assert!(
+            matches!(DeploymentName::new(name), Err(AzureError::Deployment)),
+            "{name}"
+        );
+        assert!(name.parse::<DeploymentName>().is_err());
     }
+}
+
+#[test]
+fn the_adapter_id_names_the_resource_and_deployment() {
+    for (resource, id) in [
+        (
+            "https://first.openai.azure.com",
+            "azure.resource.first.openai.azure.com.team-chat",
+        ),
+        (
+            "https://First.openai.azure.com/",
+            "azure.resource.first.openai.azure.com.team-chat",
+        ),
+        (
+            "https://second.services.ai.azure.com",
+            "azure.resource.second.services.ai.azure.com.team-chat",
+        ),
+        ("http://127.0.0.1", "azure.loopback-127.0.0.1-80.team-chat"),
+        (
+            "http://127.0.0.2:8080/",
+            "azure.loopback-127.0.0.2-8080.team-chat",
+        ),
+        ("http://[::1]:8080", "azure.loopback-ipv6-8080.team-chat"),
+    ] {
+        assert_eq!(
+            azure(resource, DEPLOYMENT).info().id.as_str(),
+            id,
+            "{resource}"
+        );
+    }
+    let origin = origin("https://first.openai.azure.com");
+    assert_eq!(origin.as_str(), "https://first.openai.azure.com/");
+    assert_eq!(origin.to_string(), origin.as_str());
+    let name: DeploymentName = "gpt-4.1_mini".parse().expect("deployment name");
+    assert_eq!(name.as_str(), "gpt-4.1_mini");
+    assert_eq!(ModelId::from(name), ModelId::new("gpt-4.1_mini"));
 }
 
 proptest! {
     #[test]
+    fn deployment_names_cannot_carry_other_characters(
+        prefix in "[a-zA-Z0-9._-]{0,16}",
+        other in any::<char>().prop_filter("outside the name alphabet", |c| {
+            !c.is_ascii_alphanumeric() && !"._-".contains(*c)
+        }),
+        suffix in "[a-zA-Z0-9._-]{0,16}",
+    ) {
+        let name = format!("{prefix}{other}{suffix}");
+        prop_assert!(DeploymentName::new(name).is_err());
+    }
+
+    #[test]
     fn lowering_never_rewrites_a_deployment(deployment in "[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}") {
-        let client = Azure::new("https://example.openai.azure.com",&deployment).expect("Azure");
+        let client = azure("https://example.openai.azure.com", &deployment);
         let mut request=question();
         request.model=deployment.clone().into();
         let prepared=client.lower(&request).expect("lower");
@@ -420,4 +548,10 @@ proptest! {
         prop_assert_eq!(&body["model"], &deployment);
         prop_assert_eq!(prepared.model.as_str(),deployment);
     }
+}
+
+#[tokio::test]
+async fn a_redirect_never_receives_the_key_or_the_conversation() {
+    let build = |base: &str| azure(base, DEPLOYMENT);
+    verona_testkit::redirect::refused_by_adapter(build, &question(), &api_key()).await;
 }

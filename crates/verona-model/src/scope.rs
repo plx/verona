@@ -21,6 +21,17 @@
 //! scope.goal_ref = ObjectRef::of(b"a different goal"); // error: private field
 //! ```
 //!
+//! The same code with the assignment replaced by a read through the
+//! accessor compiles, so the example above fails only at the assignment:
+//!
+//! ```no_run
+//! use verona_model::id::ObjectRef;
+//! # fn scope() -> verona_model::scope::Scope { unimplemented!() }
+//!
+//! let mut scope = scope();
+//! let goal: ObjectRef = scope.goal_ref();
+//! ```
+//!
 //! Changing a goal means building a successor scope with
 //! [`Scope::successor`], whose `revises` names the old one (spec 6.2, 8.4).
 
@@ -426,6 +437,7 @@ mod tests {
     use super::*;
     use crate::id::{EventId, IdGen, SequentialIdGen};
     use crate::operation::{OperationDispositionKind, OperationOwner};
+    use crate::testing::round_trip;
 
     fn event_ref(ids: &SequentialIdGen, session_id: SessionId) -> EventRef {
         let event_id: EventId = ids.next_id();
@@ -458,16 +470,6 @@ mod tests {
             template_ref: None,
             defined_by: event_ref(ids, session_id),
         }
-    }
-
-    fn round_trip<T>(value: &T) -> serde_json::Value
-    where
-        T: Serialize + for<'de> Deserialize<'de> + PartialEq + std::fmt::Debug,
-    {
-        let json = serde_json::to_value(value).expect("serialize");
-        let back: T = serde_json::from_value(json.clone()).expect("deserialize");
-        assert_eq!(&back, value);
-        json
     }
 
     #[test]

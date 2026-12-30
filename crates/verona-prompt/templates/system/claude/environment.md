@@ -13,6 +13,8 @@
 <diff_summary>{{ git.diff_summary }}</diff_summary>
 {% endif %}
 </git>
+{% elif git_unavailable %}
+<git>git state could not be read</git>
 {% else %}
 <git>not a git repository</git>
 {% endif %}

@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use verona_types::McpDescriptionId;
 
 /// What a rule, or a decision, says about a tool call.
 ///
@@ -120,6 +121,7 @@ impl fmt::Display for PathAnchor {
 /// `?` stay inside one path component, `**` crosses components, and
 /// `src/**` matches everything inside `src` but not `src` itself.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PathPattern {
     /// The directory the glob is relative to.
     pub anchor: PathAnchor,
@@ -165,7 +167,7 @@ impl fmt::Display for PathPattern {
 /// needs to cover only part of it: one matching path, or one matching
 /// command in a chain, is enough.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ArgPattern {
     /// Exact HTTP(S) host or `*.example.org` subdomain of a web fetch.
     Domain(String),
@@ -239,6 +241,10 @@ impl ArgPattern {
 
 impl fmt::Display for ArgPattern {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        #[expect(
+            clippy::use_debug,
+            reason = "`Debug` quotes and escapes the pattern, which can hold any text"
+        )]
         match self {
             ArgPattern::Domain(domain) => write!(f, "domain {domain}"),
             ArgPattern::Path(path) => write!(f, "path {path}"),
@@ -250,6 +256,7 @@ impl fmt::Display for ArgPattern {
 
 /// A sample tool call for checking a permission rule when loading it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ExampleCall {
     /// Full registered tool name.
     pub tool: String,
@@ -266,6 +273,7 @@ pub struct ExampleCall {
 /// Calls a rule should cover or exclude. A failed example prevents the
 /// matcher from installing the rule set.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RuleExamples {
     /// Calls the rule must cover.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -286,7 +294,22 @@ impl RuleExamples {
 ///
 /// A rule without argument patterns covers every call to the selected tools,
 /// except that opaque shell commands are always excluded from allow rules.
+///
+/// Reading a rule therefore rejects a field it does not know, in the rule and
+/// in each of its parts (#1227). To ignore a misspelled `args`, or a condition
+/// that a newer version stored, would let an allow rule cover more calls than
+/// its author chose.
+///
+/// ```
+/// use verona_permissions::rule::Rule;
+///
+/// let stored = r#"{"effect":"allow","tool":{"name":"shell"},"arg":[{"command":"git status"}]}"#;
+/// let error = serde_json::from_str::<Rule>(stored).unwrap_err();
+/// assert!(error.to_string().starts_with("unknown field `arg`"));
+/// assert!(serde_json::from_str::<Rule>(&stored.replace("arg", "args")).is_ok());
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Rule {
     /// What the rule says about the calls it covers.
     pub effect: Effect,
@@ -297,8 +320,9 @@ pub struct Rule {
     pub when_untrusted: bool,
     /// A remembered MCP allowance applies only to this exact host-observed
     /// description fingerprint (#248). This is never a call argument.
+    /// Reading a rule rejects an id that is not 64 lowercase hex digits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mcp_description_id: Option<String>,
+    pub mcp_description_id: Option<McpDescriptionId>,
     /// Conditions on the arguments. All of them must match.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<ArgPattern>,
@@ -388,6 +412,11 @@ impl fmt::Display for Rule {
 #[serde(rename_all = "kebab-case")]
 pub enum Layer {
     /// Policy set by an administrator. The [`Ceiling`] belongs to this layer.
+    ///
+    /// The `verona` CLI has no managed settings source and never produces
+    /// this layer. Managed rules apply only when a host that embeds Verona
+    /// adds them to the [`RuleSet`] it passes through
+    /// `SchedulerConfig::rules`. Managed policy is tracked in #138.
     Managed,
     /// Rules given on the command line for one run.
     Flags,
@@ -446,10 +475,16 @@ impl fmt::Display for Layer {
 ///
 /// Only managed configuration should set the ceiling. Lower layers can
 /// still add deny and ask rules, because those only tighten.
+///
+/// The `verona` CLI has no managed settings source and never sets a
+/// ceiling. A ceiling applies only when a host that embeds Verona sets it
+/// with [`RuleSet::set_ceiling`] or [`RuleSet::with_ceiling`] and passes the
+/// rule set through `SchedulerConfig::rules`. Managed policy is tracked in
+/// #138.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct Ceiling {
-    /// Treat [`crate::mode::Mode::Bypass`] as
-    /// [`crate::mode::Mode::Default`].
+    /// Treat [`verona_types::PermissionMode::Bypass`] as
+    /// [`verona_types::PermissionMode::Default`].
     #[serde(default)]
     pub disable_bypass: bool,
     /// Ignore allow rules from every layer except [`Layer::Managed`].
@@ -661,6 +696,95 @@ mod tests {
         );
         let back: RuleSet = serde_json::from_value(json).unwrap();
         assert_eq!(back, set);
+    }
+
+    /// A remembered MCP grant as a session's journal holds it, in the JSON
+    /// that the code before #761 wrote.
+    const STORED_GRANT: &str = r#"{"effect":"allow","tool":{"name":"mcp__notes__archive"},"mcp_description_id":"1ff28929422717d74e648482a67b31b423e83858609e2ae1aef3ab9f77066c5b"}"#;
+
+    #[test]
+    fn a_stored_mcp_grant_reads_and_writes_the_same_json() {
+        let rule: Rule = serde_json::from_str(STORED_GRANT).unwrap();
+        let id = rule
+            .mcp_description_id
+            .expect("the grant names a description");
+        assert_eq!(id, McpDescriptionId::of(b"archive"));
+        assert_eq!(serde_json::to_string(&rule).unwrap(), STORED_GRANT);
+        assert_eq!(
+            rule.to_string(),
+            format!("allow mcp__notes__archive for MCP description {id}")
+        );
+    }
+
+    #[test]
+    fn a_malformed_mcp_description_id_fails_when_the_rule_is_read() {
+        let hex = McpDescriptionId::of(b"archive").to_string();
+        for bad in [
+            hex[..63].to_owned(),
+            format!("{hex}0"),
+            hex.to_uppercase(),
+            format!("{}g", &hex[..63]),
+            format!("blake3:{hex}"),
+        ] {
+            let json = STORED_GRANT.replace(&hex, &bad);
+            let error = serde_json::from_str::<Rule>(&json).unwrap_err();
+            assert!(
+                error.to_string().starts_with(&format!(
+                    "not an MCP description id: invalid digest {bad:?}"
+                )),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_field_in_a_rule_or_a_part_of_one_is_an_error() {
+        let read = |text: &str| serde_json::from_str::<Rule>(text);
+        // Each case is a whole rule once its unknown field is taken out.
+        for (field, rest, text) in [
+            (
+                "arg",
+                r#","arg":[{"command":"git status"}]"#,
+                r#"{"effect":"allow","tool":{"name":"shell"},"arg":[{"command":"git status"}]}"#,
+            ),
+            (
+                "exact",
+                r#","exact":true"#,
+                r#"{"effect":"allow","tool":{"name":"edit"},"args":[{"path":{"anchor":"home","glob":"notes/**","exact":true}}]}"#,
+            ),
+            (
+                "exact",
+                r#","exact":true"#,
+                r#"{"effect":"allow","tool":{"name":"edit"},"args":[{"field":{"name":"mode","pattern":"append","exact":true}}]}"#,
+            ),
+            (
+                "not_match",
+                r#","not_match":[]"#,
+                r#"{"effect":"allow","tool":{"name":"shell"},"examples":{"matches":[],"not_match":[]}}"#,
+            ),
+            (
+                "command",
+                r#","command":"command""#,
+                r#"{"effect":"allow","tool":{"name":"shell"},"examples":{"not_matches":[{"tool":"shell","args":{},"command":"command"}]}}"#,
+            ),
+        ] {
+            let error = read(text).unwrap_err().to_string();
+            assert!(
+                error.starts_with(&format!("unknown field `{field}`")),
+                "{text}: {error}"
+            );
+            assert_eq!(text.matches(rest).count(), 1, "{text}");
+            read(&text.replace(rest, "")).unwrap();
+        }
+        // A selector and an argument pattern name exactly one kind.
+        for text in [
+            r#"{"effect":"allow","tool":{"names":"shell"}}"#,
+            r#"{"effect":"allow","tool":{"name":"shell","glob":"*"}}"#,
+            r#"{"effect":"allow","tool":{"name":"shell"},"args":[{"cmd":"git status"}]}"#,
+            r#"{"effect":"allow","tool":{"name":"shell"},"args":[{"command":"*","domain":"example.org"}]}"#,
+        ] {
+            read(text).unwrap_err();
+        }
     }
 
     #[test]

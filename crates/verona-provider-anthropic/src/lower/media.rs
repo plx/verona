@@ -3,20 +3,42 @@
 //! [PDF](https://platform.claude.com/docs/en/build-with-claude/pdf-support) and
 //! [Files API](https://platform.claude.com/docs/en/build-with-claude/files) references.
 
-use super::{Draft, PROVIDER, Violation, base_model_id};
+use super::{Draft, Route, Violation, base_model_id};
 use crate::wire::{CitationConfig, ContentBlockParam, DocumentParam, ImageParam, MediaSourceParam};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use imagesize::{ImageSize, ImageType};
-use std::sync::LazyLock;
-use verona_catalog::{
-    model::{Catalog, Modality},
-    snapshot,
-};
+use verona_catalog::model::{Catalog, Modality};
 use verona_content::block::{ContentBlock, MediaSource};
-use verona_provider::request::{CanonicalRequest, SourceRef};
+use verona_provider::request::{CanonicalRequest, RequestSourceRef};
+use verona_types::{ANTHROPIC_NAMESPACE, ProviderId};
+use verona_types::{BilledTokens, MediaType};
 
 pub(crate) const MAX_REQUEST_BYTES: usize = 128 * 1024 * 1024;
 const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+/// The longest image side in pixels, in a request with at most
+/// [`MANY_IMAGES`] images and in one with more.
+const MAX_SIDE: usize = 8000;
+const MAX_SIDE_OF_MANY: usize = 3000;
+const MANY_IMAGES: usize = 20;
+
+/// The image media types the Messages API accepts, each with the header its
+/// bytes must have. The API reference lists them as lowercase literals, so
+/// lowering sends the accepted type's text, whatever case and parameters the
+/// recorded type has.
+static IMAGE_TYPES: [(MediaType, ImageType); 4] = [
+    (MediaType::IMAGE_PNG, ImageType::Png),
+    (MediaType::IMAGE_JPEG, ImageType::Jpeg),
+    (MediaType::IMAGE_WEBP, ImageType::Webp),
+    (MediaType::IMAGE_GIF, ImageType::Gif),
+];
+
+/// The accepted image type that `media_type` names, ignoring case and
+/// parameters. An unrecognized media type names none.
+fn accepted_image(media_type: &MediaType) -> Option<&'static (MediaType, ImageType)> {
+    IMAGE_TYPES
+        .iter()
+        .find(|(accepted, _)| media_type.is(accepted))
+}
 
 pub(crate) struct Support {
     pub(crate) images: bool,
@@ -24,17 +46,17 @@ pub(crate) struct Support {
     pub(crate) count_limit: usize,
 }
 
-pub(crate) fn support(model: &str) -> Support {
-    static CATALOG: LazyLock<Option<Catalog>> = LazyLock::new(|| snapshot::bundled().ok());
-    let model = CATALOG.as_ref().and_then(|catalog| {
-        catalog
-            .get(PROVIDER, model)
-            .or_else(|| catalog.get(PROVIDER, base_model_id(model)))
-    });
+/// What `catalog` says `model` accepts, looked up by its id and then by its
+/// [base id](base_model_id). A model the catalog does not list accepts no
+/// media and gets the smaller count limit.
+pub(crate) fn support(catalog: &Catalog, model: &str) -> Support {
+    let model = catalog
+        .get(ProviderId::ANTHROPIC, model)
+        .or_else(|| catalog.get(ProviderId::ANTHROPIC, base_model_id(model)));
     Support {
         images: model.is_some_and(|m| m.modalities.accepts(&Modality::Image)),
         documents: model.is_some_and(|m| m.modalities.accepts(&Modality::Pdf)),
-        count_limit: if model.is_some_and(|m| m.context_window >= 1_000_000) {
+        count_limit: if model.is_some_and(|m| m.context_window >= BilledTokens::new(1_000_000)) {
             600
         } else {
             100
@@ -67,9 +89,9 @@ pub(super) struct MediaInput {
 }
 
 impl MediaInput {
-    pub(super) fn new(request: &CanonicalRequest) -> Self {
+    pub(super) fn new(request: &CanonicalRequest, catalog: &Catalog) -> Self {
         Self {
-            support: support(request.model.as_str()),
+            support: support(catalog, request.model.as_str()),
             inline_bytes: 0,
             pdf_pages: 0,
         }
@@ -107,24 +129,26 @@ impl MediaInput {
     ) -> Result<MediaSourceParam, MediaError> {
         match source {
             MediaSource::Base64 { media_type, data } => {
-                if image {
+                let wire_type = if image {
                     check_limit("base64 image bytes", data.len(), MAX_IMAGE_BYTES)?;
-                    if !matches!(
-                        media_type.as_str(),
-                        "image/png" | "image/jpeg" | "image/webp" | "image/gif"
-                    ) {
+                    let Some((accepted, _)) = accepted_image(media_type) else {
                         return Err(MediaError::Invalid("unsupported image MIME type"));
-                    }
-                } else if media_type != "application/pdf" {
+                    };
+                    accepted.as_str().to_owned()
+                } else if media_type.is(&MediaType::APPLICATION_PDF) {
+                    MediaType::APPLICATION_PDF.as_str().to_owned()
+                } else {
                     return Err(MediaError::Invalid(
                         "inline binary documents require application/pdf",
                     ));
-                }
+                };
                 self.add_inline(data.len())?;
                 if !image {
-                    let bytes = BASE64_STANDARD
-                        .decode(data)
-                        .map_err(|_| MediaError::Invalid("invalid PDF base64"))?;
+                    let bytes = decode(data, "invalid PDF base64")?;
+                    #[expect(
+                        clippy::map_err_ignore,
+                        reason = "lopdf's error can quote the document, which a MediaError never does"
+                    )]
                     let metadata = lopdf::Document::load_metadata_mem(&bytes)
                         .map_err(|_| MediaError::Invalid("invalid PDF metadata"))?;
                     if metadata.encrypted || metadata.page_count == 0 {
@@ -136,22 +160,24 @@ impl MediaInput {
                     check_limit("PDF pages", self.pdf_pages, self.support.count_limit)?;
                 }
                 Ok(MediaSourceParam::Base64 {
-                    media_type: media_type.clone(),
+                    media_type: wire_type,
                     data: data.clone(),
                 })
             }
-            MediaSource::Text { media_type, text } if !image && media_type == "text/plain" => {
+            MediaSource::Text { media_type, text }
+                if !image && media_type.is(&MediaType::TEXT_PLAIN) =>
+            {
                 self.add_inline(text.len())?;
                 Ok(MediaSourceParam::Text {
-                    media_type: media_type.clone(),
+                    media_type: MediaType::TEXT_PLAIN.as_str().to_owned(),
                     data: text.clone(),
                 })
             }
             MediaSource::File { provider, file_id }
-                if provider == PROVIDER && !file_id.trim().is_empty() =>
+                if provider == &*ANTHROPIC_NAMESPACE && !file_id.as_str().trim().is_empty() =>
             {
                 Ok(MediaSourceParam::File {
-                    file_id: file_id.clone(),
+                    file_id: file_id.as_str().to_owned(),
                 })
             }
             MediaSource::Url { url }
@@ -180,9 +206,11 @@ impl MediaInput {
         &self,
         drafts: &[Draft],
         request: &CanonicalRequest,
+        route: Route,
         errors: &mut Vec<Violation>,
     ) {
         let mut images = Vec::new();
+        let mut documents = 0;
         for draft in drafts {
             for (wire, &(item, position)) in draft.content.iter().zip(&draft.origins) {
                 let origin = (&request.items[item].source, position);
@@ -193,12 +221,14 @@ impl MediaInput {
                 for b in blocks {
                     match b {
                         ContentBlockParam::Image(img) => images.push((origin, Some(&img.source))),
-                        // Retained native blocks also count toward the request-wide limit.
-                        ContentBlockParam::Raw(raw)
-                            if raw.get("type").and_then(serde_json::Value::as_str)
-                                == Some("image") =>
-                        {
-                            images.push((origin, None));
+                        ContentBlockParam::Document(_) => documents += 1,
+                        // Retained native blocks also count toward the request-wide limits.
+                        ContentBlockParam::Raw(raw) => {
+                            match raw.get("type").and_then(serde_json::Value::as_str) {
+                                Some("image") => images.push((origin, None)),
+                                Some("document") => documents += 1,
+                                _ => {}
+                            }
                         }
                         _ => {}
                     }
@@ -217,7 +247,16 @@ impl MediaInput {
                 },
             );
         }
-        let max_side = if images.len() > 20 { 3000 } else { 8000 };
+        let counted = if route.documents_count_as_images {
+            images.len() + documents
+        } else {
+            images.len()
+        };
+        let max_side = if counted > MANY_IMAGES {
+            MAX_SIDE_OF_MANY
+        } else {
+            MAX_SIDE
+        };
         for (origin, source) in images {
             if let Some(MediaSourceParam::Base64 { media_type, data }) = source
                 && let Err(reason) = image_size(media_type, data, max_side)
@@ -240,7 +279,11 @@ fn check_limit(kind: &'static str, actual: usize, limit: usize) -> Result<(), Me
     }
 }
 
-fn record(errors: &mut Vec<Violation>, (at, block): (&SourceRef, usize), reason: MediaError) {
+fn record(
+    errors: &mut Vec<Violation>,
+    (at, block): (&RequestSourceRef, usize),
+    reason: MediaError,
+) {
     errors.push(Violation::Media {
         at: at.clone(),
         block,
@@ -248,19 +291,29 @@ fn record(errors: &mut Vec<Violation>, (at, block): (&SourceRef, usize), reason:
     });
 }
 
-fn image_size(mime: &str, data: &str, max_side: usize) -> Result<(), MediaError> {
-    let bytes = BASE64_STANDARD
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the decoder's error quotes a byte of the input, which a MediaError never does"
+)]
+fn decode(data: &str, problem: &'static str) -> Result<Vec<u8>, MediaError> {
+    BASE64_STANDARD
         .decode(data)
-        .map_err(|_| MediaError::Invalid("invalid image base64"))?;
+        .map_err(|_| MediaError::Invalid(problem))
+}
+
+#[expect(
+    clippy::map_err_ignore,
+    reason = "imagesize's errors say only that the header is unknown or damaged, as the messages do"
+)]
+fn image_size(media_type: &str, data: &str, max_side: usize) -> Result<(), MediaError> {
+    let bytes = decode(data, "invalid image base64")?;
     let kind =
         imagesize::image_type(&bytes).map_err(|_| MediaError::Invalid("invalid image header"))?;
-    if !matches!(
-        (kind, mime),
-        (ImageType::Png, "image/png")
-            | (ImageType::Gif, "image/gif")
-            | (ImageType::Jpeg, "image/jpeg")
-            | (ImageType::Webp, "image/webp")
-    ) {
+    let accepted = MediaType::new(media_type)
+        .ok()
+        .as_ref()
+        .and_then(accepted_image);
+    if accepted.is_none_or(|&(_, header)| header != kind) {
         return Err(MediaError::Invalid(
             "image MIME type differs from its header",
         ));
@@ -275,11 +328,11 @@ fn image_size(mime: &str, data: &str, max_side: usize) -> Result<(), MediaError>
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Rejection, lower};
+    use super::super::{Rejection, bundled_catalog, lower, lower_for, lower_with_catalog};
     use super::*;
     use proptest::prelude::*;
     use verona_content::{
-        block::{DocumentBlock, ImageBlock, ToolCallBlock, ToolResultBlock},
+        block::{DocumentBlock, ImageBlock, OpaqueBlock, ToolCallBlock, ToolResultBlock},
         item::Item,
     };
     use verona_provider::request::RequestItem;
@@ -311,7 +364,7 @@ mod tests {
         doc.save_to(&mut bytes).expect("write test PDF");
         ContentBlock::Document(DocumentBlock {
             source: MediaSource::Base64 {
-                media_type: "application/pdf".into(),
+                media_type: MediaType::APPLICATION_PDF,
                 data: BASE64_STANDARD.encode(bytes),
             },
             title: None,
@@ -347,7 +400,7 @@ mod tests {
         gif.extend(height.to_le_bytes());
         gif.extend([0, 0, 0, 0x3b]);
         image(MediaSource::Base64 {
-            media_type: "image/gif".into(),
+            media_type: MediaType::IMAGE_GIF,
             data: BASE64_STANDARD.encode(gif),
         })
     }
@@ -393,7 +446,7 @@ mod tests {
             vec![
                 ContentBlock::text("Look"),
                 image(MediaSource::Base64 {
-                    media_type: "image/png".into(),
+                    media_type: MediaType::IMAGE_PNG,
                     data: "A".repeat(MAX_IMAGE_BYTES + 1),
                 }),
             ],
@@ -412,23 +465,176 @@ mod tests {
         );
     }
 
+    /// A 1x1 PNG.
+    const ONE_PIXEL_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nmz8AAAAASUVORK5CYII=";
+
+    /// `text` read as a recorded media type, which keeps text that does not
+    /// validate.
+    fn recorded(text: &str) -> MediaType {
+        MediaType::deserialize_recorded(serde_json::Value::from(text)).unwrap()
+    }
+
+    /// `block` with its inline source's media type replaced by `media_type`.
+    fn typed(mut block: ContentBlock, media_type: &str) -> ContentBlock {
+        let source = match &mut block {
+            ContentBlock::Image(image) => &mut image.source,
+            ContentBlock::Document(doc) => &mut doc.source,
+            other => panic!("{other:?} has no media source"),
+        };
+        match source {
+            MediaSource::Base64 { media_type: t, .. } | MediaSource::Text { media_type: t, .. } => {
+                *t = recorded(media_type);
+            }
+            other => panic!("{other:?} has no media type"),
+        }
+        block
+    }
+
+    fn png(media_type: &str) -> ContentBlock {
+        image(MediaSource::Base64 {
+            media_type: recorded(media_type),
+            data: ONE_PIXEL_PNG.into(),
+        })
+    }
+
+    fn text_document(media_type: &str) -> ContentBlock {
+        ContentBlock::Document(DocumentBlock {
+            source: MediaSource::Text {
+                media_type: recorded(media_type),
+                text: "Supplement".into(),
+            },
+            title: None,
+            context: None,
+            enable_citations: false,
+        })
+    }
+
+    #[test]
+    fn media_types_match_ignoring_case_and_parameters_and_lower_in_lowercase() {
+        let mut req = request(
+            "claude-opus-5-5",
+            vec![
+                typed(pdf(1), "application/PDF"),
+                typed(pdf(1), " Application/Pdf ; name=a.pdf"),
+                text_document("Text/Plain; charset=utf-8"),
+                png("Image/Png; x=y"),
+            ],
+        );
+        req.items.push(RequestItem::new(
+            "call",
+            Item::assistant(vec![
+                ToolCallBlock::new("read1", "read", serde_json::json!({})).into(),
+            ]),
+        ));
+        req.items.push(RequestItem::new(
+            "result",
+            Item::user(vec![
+                ToolResultBlock::new("read1", vec![png("image/PNG")]).into(),
+            ]),
+        ));
+        let lowered = lower(&req).expect("case and parameters do not stop lowering");
+        let body: serde_json::Value = serde_json::from_slice(&lowered.body).unwrap();
+        let user = &body["messages"][0]["content"];
+        assert_eq!(user[0]["source"]["media_type"], "application/pdf");
+        assert_eq!(user[1]["source"]["media_type"], "application/pdf");
+        assert_eq!(user[2]["source"]["media_type"], "text/plain");
+        assert_eq!(user[3]["source"]["media_type"], "image/png");
+        let result = &body["messages"][2]["content"][0]["content"][0];
+        assert_eq!(result["source"]["media_type"], "image/png");
+        assert_eq!(result["source"]["data"], ONE_PIXEL_PNG);
+    }
+
+    #[test]
+    fn accepted_media_types_lower_unchanged() {
+        let req = request(
+            "claude-opus-5-5",
+            vec![
+                pdf(1),
+                text_document("text/plain"),
+                png("image/png"),
+                inline_image(1, 1),
+            ],
+        );
+        let body: serde_json::Value = serde_json::from_slice(&lower(&req).unwrap().body).unwrap();
+        let types: Vec<_> = (0..4)
+            .map(|i| body["messages"][0]["content"][i]["source"]["media_type"].clone())
+            .collect();
+        assert_eq!(
+            types,
+            ["application/pdf", "text/plain", "image/png", "image/gif"]
+        );
+    }
+
+    #[test]
+    fn a_media_type_that_does_not_validate_or_differs_from_the_header_is_rejected() {
+        let cases = [
+            (png("png"), "unsupported image MIME type"),
+            (png("image/png\n"), "unsupported image MIME type"),
+            (png("image/pngx"), "unsupported image MIME type"),
+            (png("Image/JPEG"), "image MIME type differs from its header"),
+            (
+                typed(pdf(1), "application/x-pdf"),
+                "inline binary documents require application/pdf",
+            ),
+            (
+                typed(pdf(1), "pdf"),
+                "inline binary documents require application/pdf",
+            ),
+        ];
+        for (block, reason) in cases {
+            assert_eq!(
+                reasons(&request("claude-opus-5-5", vec![block])),
+                [MediaError::Invalid(reason)]
+            );
+        }
+        assert!(matches!(
+            reasons(&request(
+                "claude-opus-5-5",
+                vec![text_document("text/markdown")]
+            ))
+            .as_slice(),
+            [MediaError::Invalid(_)]
+        ));
+    }
+
+    #[test]
+    fn opaque_file_ids_are_checked_for_blankness_and_sent_verbatim() {
+        let media = |id: &str| {
+            request(
+                "claude-opus-5-5",
+                vec![image(MediaSource::File {
+                    provider: ANTHROPIC_NAMESPACE.clone(),
+                    file_id: id.into(),
+                })],
+            )
+        };
+        let id = " Ω:/7 ";
+        let lowered = lower(&media(id)).unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&lowered.body).unwrap();
+        assert_eq!(body["messages"][0]["content"][0]["source"]["file_id"], id);
+        assert!(matches!(
+            reasons(&media(" \t ")).as_slice(),
+            [MediaError::Invalid(_)]
+        ));
+    }
+
     #[test]
     fn invalid_sources_models_and_assistant_media_are_rejected() {
         let sources = [
             MediaSource::Base64 {
-                media_type: "image/svg+xml".into(),
+                media_type: MediaType::new("image/svg+xml").unwrap(),
                 data: "eA==".into(),
             },
             MediaSource::Base64 {
-                media_type: "image/png".into(),
+                media_type: MediaType::IMAGE_PNG,
                 data: "?".into(),
             },
             MediaSource::Base64 {
-                media_type: "image/png".into(),
+                media_type: MediaType::IMAGE_PNG,
                 data: "eA==".into(),
             },
             MediaSource::Text {
-                media_type: "text/plain".into(),
+                media_type: MediaType::TEXT_PLAIN,
                 text: "x".into(),
             },
             MediaSource::File {
@@ -446,8 +652,9 @@ mod tests {
             ));
         }
         let img = inline_image(1, 1);
-        assert!(!support("unlisted-model").images);
-        assert!(!support("unlisted-model").documents);
+        let bundled = bundled_catalog();
+        assert!(!support(&bundled, "unlisted-model").images);
+        assert!(!support(&bundled, "unlisted-model").documents);
         assert!(matches!(
             reasons(&request("unlisted-model", vec![img.clone()])).as_slice(),
             [MediaError::Invalid(_)]
@@ -464,6 +671,127 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_catalog_window_of_a_million_tokens_raises_the_count_limit_to_600() {
+        let bundled = bundled_catalog();
+        let model = "claude-haiku-4-5";
+        let models = bundled.models().cloned().map(|mut m| {
+            if m.provider.as_str() == ProviderId::ANTHROPIC && m.id.as_str() == model {
+                m.context_window = BilledTokens::new(1_000_000);
+            }
+            m
+        });
+        let catalog = Catalog::new(None, models).unwrap();
+        assert_eq!(support(&bundled, model).count_limit, 100);
+        assert_eq!(support(&catalog, model).count_limit, 600);
+
+        let pages = request(model, vec![pdf(101)]);
+        assert_eq!(
+            reasons(&pages),
+            [MediaError::Limit {
+                kind: "PDF pages",
+                actual: 101,
+                limit: 100
+            }]
+        );
+        assert!(lower_with_catalog(&pages, &catalog).is_ok());
+        assert_eq!(
+            lower_with_catalog(&request(model, vec![pdf(601)]), &catalog).unwrap_err(),
+            Rejection::Violations(vec![Violation::Media {
+                at: "user".into(),
+                block: 0,
+                reason: MediaError::Limit {
+                    kind: "PDF pages",
+                    actual: 601,
+                    limit: 600
+                },
+            }])
+        );
+        let file = image(MediaSource::File {
+            provider: ANTHROPIC_NAMESPACE.clone(),
+            file_id: "file-image".into(),
+        });
+        let images = request(model, vec![file; 101]);
+        assert!(matches!(
+            reasons(&images).as_slice(),
+            [MediaError::Limit {
+                kind: "image count",
+                actual: 101,
+                limit: 100
+            }]
+        ));
+        assert!(lower_with_catalog(&images, &catalog).is_ok());
+        assert_eq!(
+            lower_with_catalog(&images, &bundled).unwrap_err(),
+            lower(&images).unwrap_err()
+        );
+    }
+
+    #[test]
+    fn documents_count_toward_the_large_image_threshold_where_the_route_says_so() {
+        let text = ContentBlock::Document(DocumentBlock {
+            source: MediaSource::Text {
+                media_type: MediaType::TEXT_PLAIN,
+                text: "Notes".into(),
+            },
+            title: None,
+            context: None,
+            enable_citations: false,
+        });
+        let native = ContentBlock::Opaque(OpaqueBlock::new(
+            ANTHROPIC_NAMESPACE.clone(),
+            serde_json::json!({"type": "document", "source": {
+                "type": "text", "media_type": "text/plain", "data": "Notes",
+            }}),
+        ));
+        let catalog = bundled_catalog();
+        for (side, documents, on_the_claude_api, on_a_partner) in [
+            (3001, 19, true, true),
+            (3001, 20, true, false),
+            (3000, 20, true, true),
+            (8001, 0, false, false),
+        ] {
+            for (document, nested) in [(&text, false), (&text, true), (&native, false)] {
+                let mut req = request("claude-opus-5-5", vec![inline_image(side, 1)]);
+                let documents = vec![document.clone(); documents];
+                if nested {
+                    let call = ToolCallBlock::new("read1", "read", serde_json::json!({}));
+                    let result = ToolResultBlock::new("read1", documents);
+                    req.items.extend([
+                        RequestItem::new("call", Item::assistant(vec![call.into()])),
+                        RequestItem::new("result", Item::user(vec![result.into()])),
+                    ]);
+                } else {
+                    req.items[0].item.content.extend(documents);
+                }
+                for (route, accepted) in [
+                    (Route::CLAUDE_API, on_the_claude_api),
+                    (Route::PARTNER_OPERATED, on_a_partner),
+                ] {
+                    let lowered = lower_for(&req, &catalog, route);
+                    if accepted {
+                        lowered.expect("within the limits");
+                        continue;
+                    }
+                    let limit = if side == 3001 { 3000 } else { 8000 };
+                    assert_eq!(
+                        lowered.unwrap_err(),
+                        Rejection::Violations(vec![Violation::Media {
+                            at: "user".into(),
+                            block: 0,
+                            reason: MediaError::Limit {
+                                kind: "longest image side in pixels",
+                                actual: side.into(),
+                                limit,
+                            },
+                        }]),
+                        "{route:?}"
+                    );
+                }
+            }
+        }
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(40))]
         #[test]
@@ -475,7 +803,7 @@ mod tests {
             let model=if long_context {"claude-opus-5-5"} else {"claude-haiku-4-5"};
             let image_limit=if long_context {600} else {100};
             let mut req=request(model,vec![inline_image(max_side,1)]);
-            let reference=image(MediaSource::File {provider:PROVIDER.into(),file_id:"file-image".into()});
+            let reference=image(MediaSource::File {provider:ANTHROPIC_NAMESPACE.clone(),file_id:"file-image".into()});
             let directly=first.min(n);
             req.items[0].item.content.extend(vec![reference.clone();directly]);
             req.items.push(RequestItem::new("call",Item::assistant(vec![ToolCallBlock::new("read1","read",serde_json::json!({})).into()])));

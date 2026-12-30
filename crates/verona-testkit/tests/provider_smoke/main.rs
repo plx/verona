@@ -1,6 +1,12 @@
 //! Offline contract replay and the isolated, scheduled provider probes (#298).
 //! Ordinary CI only reads cassettes. No live credentials go to replay servers.
 
+#![cfg(test)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the scheduled live probe reads its grant from the environment"
+)]
+
 mod native;
 mod projection;
 mod schedule;
@@ -149,6 +155,10 @@ impl Sample {
     }
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a scheduled run has a provider's key and answer, and its log is public, so a failure gives only its kind"
+)]
 async fn replay_one(provider: Provider, case: usize, item: &Interaction) -> Check {
     let mut cassette = Cassette::new();
     cassette.interactions.push(item.clone());

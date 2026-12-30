@@ -126,6 +126,7 @@ async fn bad_metadata_does_not_yield_partial_or_ambiguous_results() {
 #[tokio::test]
 async fn profiles_stay_on_loopback_and_discovery_bounds_responses() {
     for url in [
+        "http:///127.0.0.1/v1",
         "https://example.org/v1",
         "http://127.0.0.1/api",
         "http://localhost.evil.invalid/v1",
@@ -136,13 +137,14 @@ async fn profiles_stay_on_loopback_and_discovery_bounds_responses() {
         assert!(Ollama.client("local", url).is_err());
         assert!(matches!(
             Ollama.discover(url).await,
-            Err(DiscoveryError::Endpoint)
+            Err(DiscoveryError::Endpoint(_))
         ));
     }
     for url in [
         "http://[::1]:8080/v1",
         "http://localhost:8080/v1",
         "http://127.1.2.3/v1",
+        "https://127.0.0.2/v1",
     ] {
         assert!(Ollama.client("local", url).is_ok());
     }
@@ -156,10 +158,11 @@ async fn profiles_stay_on_loopback_and_discovery_bounds_responses() {
         .expect(1)
         .mount(&endpoint)
         .await;
-    assert!(matches!(
-        Ollama.discover(&url).await,
-        Err(DiscoveryError::Request)
-    ));
+    let refused = Ollama.discover(&url).await.unwrap_err();
+    assert_eq!(
+        ErrorChain::new(&refused).to_string(),
+        "local model discovery failed while requesting metadata: HTTP 302 Found"
+    );
     assert_eq!(endpoint.received_requests().await.unwrap().len(), 1);
     metadata(
         &endpoint,
@@ -171,6 +174,56 @@ async fn profiles_stay_on_loopback_and_discovery_bounds_responses() {
         Vllm.discover(&url).await,
         Err(DiscoveryError::TooLarge)
     ));
+}
+
+#[tokio::test]
+async fn a_failed_discovery_says_why_without_the_url_or_the_servers_text() {
+    let endpoint = MockServer::start().await;
+    Mock::given(path("/api/ps"))
+        .respond_with(ResponseTemplate::new(503).set_body_string("private text"))
+        .mount(&endpoint)
+        .await;
+    let answered = format!("{}/v1", endpoint.uri());
+    // Nothing listens on a port that was just released.
+    let free = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let closed = format!("http://{}/v1", free.local_addr().expect("address"));
+    drop(free);
+    for (url, reason) in [
+        (answered, "HTTP 503 Service Unavailable"),
+        (closed, "connection refused"),
+    ] {
+        let error = Ollama.discover(&url).await.unwrap_err();
+        assert_eq!(
+            ErrorChain::new(&error).to_string(),
+            format!("local model discovery failed while requesting metadata: {reason}")
+        );
+        assert!(!format!("{error:?}").contains("private"), "{error:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_discovery_that_gets_no_answer_says_so() {
+    // The kernel accepts the connection, and nothing answers on it.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}/v1", silent.local_addr().expect("address"));
+    let error = Ollama.discover(&url).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "local model discovery failed while requesting metadata: the server did not answer in time"
+    );
+}
+
+#[tokio::test]
+async fn a_discovery_whose_connection_drops_says_so() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}/v1", listener.local_addr().expect("address"));
+    let closing = tokio::task::spawn_blocking(move || drop(listener.accept().expect("accept")));
+    let error = Ollama.discover(&url).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "local model discovery failed while requesting metadata: the connection failed"
+    );
+    closing.await.expect("close the connection");
 }
 
 proptest! {

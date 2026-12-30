@@ -9,8 +9,6 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-anyhow = { workspace = true }
-blake3 = { workspace = true }
 serde = { workspace = true }
 verona-config = { workspace = true }
 async-trait = { workspace = true }
@@ -21,20 +19,30 @@ sse-stream = { workspace = true }
 reqwest = { workspace = true }
 rmcp = { workspace = true, features = ["auth"] }
 serde_json = { workspace = true }
+thiserror = { workspace = true }
 tokio = { workspace = true }
 url = { workspace = true }
 verona-commands = { workspace = true }
 verona-credentials = { workspace = true }
+verona-exec = { workspace = true }
+verona-log = { workspace = true }
+verona-provider = { workspace = true }
 verona-roles = { workspace = true }
 verona-tools = { workspace = true }
 verona-tools-session = { workspace = true }
+verona-types = { workspace = true }
 
 [dev-dependencies]
+verona-testkit = { workspace = true }
 verona-credentials = { workspace = true, features = ["test-support"] }
 verona-config = { workspace = true }
+verona-model = { workspace = true }
+verona-telemetry = { workspace = true }
 proptest = { workspace = true }
 tempfile = { workspace = true }
 wiremock = { workspace = true }
+tokio-util = { workspace = true }
+verona-tools = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

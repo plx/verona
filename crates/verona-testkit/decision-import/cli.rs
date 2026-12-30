@@ -1,5 +1,11 @@
 //! The real decision-import CLI against synthetic public hook examples (#550).
 
+#![cfg(test)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests run the verona binary as a child process"
+)]
+
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -77,6 +83,8 @@ impl Trial {
                 "/synthetic",
                 "fixture-",
                 "toolu_",
+                "synthetic-subagent",
+                "55000000-0000-4000-8000-",
                 "Synthetic classification",
             ] {
                 assert!(
@@ -90,6 +98,40 @@ impl Trial {
             serde_json::from_slice(&out.stderr).expect("coverage report"),
         )
     }
+}
+
+#[test]
+fn projected_hook_pairs_keep_the_old_bytes_and_case_order() {
+    let expected = include_bytes!("fixtures/projected-v1.jsonl");
+    let trial = Trial::new();
+    for raw in HOOKS.lines() {
+        let hook: Value = serde_json::from_str(raw).unwrap();
+        if matches!(
+            hook["tool_use_id"].as_str(),
+            Some("toolu_fixture_2" | "toolu_fixture_6")
+        ) {
+            trial.capture(raw);
+        }
+    }
+    assert_eq!(fs::read(&trial.log).unwrap(), expected);
+    let (corpus, _) = trial.checked(None);
+    let cases = corpus
+        .entries()
+        .map(|(case, _)| (case.id.as_str(), case.outcome))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        cases,
+        [
+            (
+                "2a833fbc43eac0004bb853f406e8f977acd1e3f1f250f518ea5b0a5c7464fe71",
+                Outcome::Cancelled
+            ),
+            (
+                "c9ff9225c9c39e68eeeb147fc032cc357d1ee2f35d2b425fbeb7fb92d85c8e4f",
+                Outcome::Succeeded
+            ),
+        ]
+    );
 }
 
 #[test]
@@ -347,6 +389,23 @@ fn collection_is_silent_when_disabled_unavailable_or_given_unsupported_input() {
 }
 
 #[test]
+fn an_invalid_record_is_located_without_its_content() {
+    let trial = Trial::new();
+    trial.capture(HOOKS.lines().next().unwrap());
+    let mut log = fs::read_to_string(&trial.log).unwrap();
+    log.push_str("{\"DEMO_PRIVATE_OTHER\": 1}\n");
+    fs::write(&trial.log, log).unwrap();
+    let out = trial.export(None);
+    assert!(!out.status.success());
+    assert_eq!(out.stdout, b"");
+    let shown = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        shown.ends_with(": invalid observation record on line 2\n"),
+        "{shown}"
+    );
+}
+
+#[test]
 fn ambiguous_pairing_and_stale_private_notes_fail_before_output() {
     let trial = Trial::new();
     for event in HOOKS.lines() {
@@ -367,6 +426,14 @@ fn ambiguous_pairing_and_stale_private_notes_fail_before_output() {
         assert_eq!(out.stdout, b"");
         assert!(!String::from_utf8_lossy(&out.stderr).contains("DEMO_PRIVATE"));
     }
+    let out = trial.export(Some(
+        "{\n\"version\": 1,\n\"actions\": \"DEMO_PRIVATE_OTHER\"\n}",
+    ));
+    let shown = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        shown.ends_with(": invalid notes schema on line 3\n"),
+        "{shown}"
+    );
     trial.capture(
         &HOOKS
             .lines()

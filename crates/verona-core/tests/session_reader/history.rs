@@ -5,6 +5,7 @@ use verona_core::{api::ApiError, scheduler::SchedulerConfig, session::EventDraft
 use verona_model::{
     apply::Payload,
     control::{ApprovalMode, ControlChange, DecisionKind},
+    id::{EventId, SessionId},
     refs::ActorRef,
 };
 use verona_permissions::rule::{Layer, Rule, ToolSelector};
@@ -12,9 +13,10 @@ use verona_store::{
     catalog::ModelIndexer,
     journal::{Appended, Journal, JournalError, NewEvent, StoredEvent, WithinAppend},
     layout::{OBJECTS_DIR, ProjectStore},
-    objects::{FsObjectStore, MediaType},
+    objects::FsObjectStore,
     schema::StoreOptions,
 };
+use verona_types::MediaType;
 
 fn scope_agent(writer: Session, adapter: Arc<ScriptedProvider>, model: ModelConfig) -> AgentLoop {
     let setup = LoopSetup {
@@ -38,12 +40,15 @@ fn scope_agent(writer: Session, adapter: Arc<ScriptedProvider>, model: ModelConf
     agent
 }
 
-#[tokio::test]
-async fn a_preview_position_keeps_the_open_scope_after_finish_and_cold_reopen() {
+#[test]
+fn a_preview_position_keeps_the_open_scope_after_finish_and_cold_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(ProjectStore::open(dir.path(), Arc::new(ModelIndexer)).unwrap());
-    let mut writer =
-        Session::create(SessionEnv::new(store.clone(), store.objects().clone())).unwrap();
+    let mut writer = Session::create(SessionEnv::new(
+        Arc::<ProjectStore>::clone(&store),
+        Arc::<FsObjectStore>::clone(store.objects()),
+    ))
+    .unwrap();
     let id = writer.id();
     let db = store.session_path(&id);
     writer
@@ -72,9 +77,9 @@ async fn a_preview_position_keeps_the_open_scope_after_finish_and_cold_reopen() 
             .turn(Turn::new().tool_call("end", "scope_finish", json!({"narrative":"Verified."}))),
     ));
     let model = ModelConfig::new("demo");
-    let mut agent = scope_agent(writer, provider.clone(), model.clone());
+    let mut agent = scope_agent(writer, Arc::clone(&provider), model.clone());
     agent.submit(&Item::text(Role::User, "Inspect")).unwrap();
-    agent.run().await.unwrap();
+    block_on(agent.run()).unwrap();
     let reader = agent.session().reader();
     let view = reader.preview(&model, provider.as_ref()).unwrap();
     let at = view.as_of_seq;
@@ -83,7 +88,7 @@ async fn a_preview_position_keeps_the_open_scope_after_finish_and_cold_reopen() 
     let open = agent.session().state().clone();
     assert_eq!(open.context.stack().unwrap().len(), 1);
     assert_eq!(open.invocations.records().count(), 1);
-    agent.run().await.unwrap();
+    block_on(agent.run()).unwrap();
     agent
         .session_mut()
         .set_control(Control::PermissionMode {
@@ -116,12 +121,8 @@ async fn a_preview_position_keeps_the_open_scope_after_finish_and_cold_reopen() 
     let cold = SessionReader::open(&env, id).unwrap();
     assert_eq!(cold.events(at, end).unwrap(), closed);
     assert_eq!(cold.transcript(at, end).unwrap(), suffix);
-    let replay: Vec<_> = cold
-        .subscribe(Seq::ZERO)
-        .unwrap()
-        .try_collect()
-        .await
-        .unwrap();
+    let replay: Vec<_> =
+        block_on(async { cold.subscribe(Seq::ZERO).await?.try_collect().await }).unwrap();
     assert_eq!([prefix, suffix].concat(), replay);
     assert_eq!(cold.state_at(at).unwrap(), open);
     assert_eq!(cold.state().unwrap(), finished);
@@ -129,13 +130,14 @@ async fn a_preview_position_keeps_the_open_scope_after_finish_and_cold_reopen() 
         cold.object(brief_ref).unwrap().meta.media_type,
         MediaType::TEXT_UTF8
     );
-    assert_eq!(replayed_goals(&cold).await, [brief]);
+    assert_eq!(block_on(replayed_goals(&cold)), [brief]);
     assert_eq!(cold.head().unwrap(), end);
 }
 
 async fn replayed_goals(reader: &SessionReader) -> Vec<String> {
     let rows: Vec<_> = reader
         .subscribe(Seq::ZERO)
+        .await
         .expect("open cold transcript")
         .try_collect()
         .await
@@ -172,11 +174,9 @@ fn a_damaged_later_payload_does_not_change_a_valid_prefix() {
         .insert("future_field".into(), json!({"retained":true}));
     let newer = NewEvent::from_stored(&future.to_stored().unwrap());
     let mut damaged = newer.clone();
-    damaged.id = s.next_id::<verona_model::id::EventId>().to_string();
+    damaged.id = s.next_id::<EventId>();
     damaged.payload = b"unfinished".to_vec();
-    env.journal
-        .append(&s.id().to_string(), at, &[newer, damaged])
-        .unwrap();
+    env.journal.append(&s.id(), at, &[newer, damaged]).unwrap();
     let end = reader.head().unwrap();
     assert!(matches!(reader.events(at, end),
             Err(ApiError::Journal(JournalError::CorruptRow { seq, .. })) if seq == end));
@@ -236,13 +236,18 @@ fn empty_ranges_are_distinct_from_unavailable_positions() {
 struct Advancing(SessionEnv);
 
 impl Journal for Advancing {
-    fn head(&self, session: &str) -> Result<Seq, JournalError> {
+    fn head(&self, session: &SessionId) -> Result<Seq, JournalError> {
         self.0.journal.head(session)
     }
 
-    fn read(&self, session: &str, after: Seq) -> Result<Vec<StoredEvent>, JournalError> {
+    #[expect(
+        clippy::unwrap_in_result,
+        reason = "a test double fails the test instead of returning an error to the code under test"
+    )]
+    #[expect(clippy::disallowed_methods, reason = "the function joins the thread")]
+    fn read(&self, session: &SessionId, after: Seq) -> Result<Vec<StoredEvent>, JournalError> {
         let env = self.0.clone();
-        let id = session.parse().expect("reader session ID");
+        let id = *session;
         std::thread::spawn(move || {
             let mut writer = Session::open(env, id).expect("reopen writer");
             writer
@@ -258,7 +263,7 @@ impl Journal for Advancing {
 
     fn append_with(
         &self,
-        _: &str,
+        _: &SessionId,
         _: Seq,
         _: &[NewEvent],
         _: &mut WithinAppend<'_>,
@@ -276,7 +281,10 @@ fn a_concurrent_change_cannot_move_the_selected_position() {
     let events = agent.session().reader().transcript(Seq::ZERO, at).unwrap();
     drop(agent);
     let objects = Arc::new(MemoryObjectStore::new());
-    let read_env = SessionEnv::new(Arc::new(Advancing(env.clone())), objects.clone());
+    let read_env = SessionEnv::new(
+        Arc::new(Advancing(env.clone())),
+        Arc::<MemoryObjectStore>::clone(&objects),
+    );
     let reader = SessionReader::open(&read_env, id).unwrap();
     assert_eq!(reader.state_at(at).unwrap(), expected);
     let advanced = at.next().unwrap();
@@ -305,7 +313,7 @@ proptest::proptest! {
             if message {
                 writer.receive_user_message(&Item::text(Role::User, format!("message {i}"))).unwrap();
             } else {
-                writer.set_control(Control::Role { role: format!("role-{i}") }).unwrap();
+                writer.set_control(Control::Role { role: format!("role-{i}").into() }).unwrap();
             }
             saved.push((writer.head(), writer.state().clone()));
         }
@@ -317,9 +325,9 @@ proptest::proptest! {
         let read = reader.events(after, through).unwrap();
         proptest::prop_assert_eq!(read.as_slice(), &history[lo..hi]);
         let cold = SessionReader::open(&env, writer.id()).unwrap();
-        let replay = futures::executor::block_on(
-            cold.subscribe(after).unwrap().try_collect::<Vec<_>>()
-        ).unwrap();
+        let replay: Vec<_> = block_on(async {
+            cold.subscribe(after).await?.try_collect().await
+        }).unwrap();
         let expected: Vec<_> = replay.into_iter()
             .take_while(|event| event.seq().unwrap() <= through)
             .collect();
@@ -342,7 +350,7 @@ fn invisible_transitions_need_no_objects_but_visible_messages_require_their_own(
     s.receive_user_message(&Item::text(Role::User, "Earlier"))
         .unwrap();
     let mid = s.head();
-    let id = s.with_command(&CommandId::from("editor/α:2"), |s| {
+    let id = s.with_command(&ClientCommandId::from("editor/α:2"), |s| {
         s.receive_user_message(&Item::text(Role::User, "Selected"))
             .unwrap()
     });
@@ -350,7 +358,10 @@ fn invisible_transitions_need_no_objects_but_visible_messages_require_their_own(
     let reference = s.state().inbox.get(id).unwrap().received.content_ref;
     let selected = s.reader().object(reference).unwrap();
     let objects = Arc::new(MemoryObjectStore::new());
-    let restricted = SessionEnv::new(env.journal.clone(), objects.clone());
+    let restricted = SessionEnv::new(
+        Arc::clone(&env.journal),
+        Arc::<MemoryObjectStore>::clone(&objects),
+    );
     let reader = SessionReader::open(&restricted, s.id()).unwrap();
     let receipt = mid.next().unwrap();
     assert!(receipt < through);
@@ -370,7 +381,7 @@ fn invisible_transitions_need_no_objects_but_visible_messages_require_their_own(
     };
     assert_eq!(event.seq, receipt);
     assert_eq!(event.id, reader.events(mid, receipt).unwrap()[0].id);
-    assert_eq!(event.command, Some(CommandId::from("editor/α:2")));
+    assert_eq!(event.command, Some(ClientCommandId::from("editor/α:2")));
     assert!(matches!(
         reader.transcript(from, through),
         Err(ApiError::Object(ObjectError::NotFound(_)))

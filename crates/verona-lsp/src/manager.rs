@@ -2,23 +2,31 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::Duration;
 
 use lsp_types::{Uri, WorkspaceFolder};
 use thiserror::Error;
-use tokio::{process::Command, time::timeout};
-use url::Url;
+use tokio::time::timeout;
+use verona_exec::process::{self, CommandSpec, ProcessError};
+use verona_permissions::paths::{self, PathViolation};
 
-use crate::client::{Client, ClientOptions, Error as ClientError};
-use crate::registry::{Definition, Registry, RegistryError, locate, search_path};
+use crate::client::{Client, ClientError, ClientOptions};
+use crate::registry::{Definition, Registry, RegistryError, locate};
+use crate::uri;
 
 /// Registry, path or server failures during a managed operation.
 #[derive(Debug, Error)]
-pub enum Error {
+pub enum ManagerError {
     /// No server handles this file under the configured roots.
     #[error("no managed language server for {}", .0.display())]
     Unmanaged(PathBuf),
+    /// Where a file path leads could not be found out, so nor could whether a
+    /// server handles it (#791).
+    #[error(transparent)]
+    Path(#[from] PathViolation),
+    /// The path cannot be written as the URI that names a file to a server.
+    #[error("no URI can name {} to a language server", .0.display())]
+    Uri(PathBuf),
     /// Failed to resolve a host filesystem path or execute an installer.
     #[error(transparent)]
     Io(#[from] std::io::Error),
@@ -54,6 +62,7 @@ struct Document {
 #[derive(Debug, Default)]
 struct Instance {
     client: Option<Client>,
+    // Each URI comes from `file_uri`, so a file has only one here.
     documents: BTreeMap<Uri, Document>,
 }
 
@@ -66,7 +75,6 @@ pub struct Manager {
     roots: Vec<PathBuf>,
     instances: BTreeMap<Key, Instance>,
     open_routes: BTreeMap<PathBuf, Route>,
-    search: Vec<PathBuf>,
     allow_install: bool,
     timeout: Duration,
 }
@@ -74,18 +82,20 @@ pub struct Manager {
 impl Manager {
     /// Register existing workspace directories. Nested roots take precedence.
     /// No process is started and installation is disabled by default.
+    /// Programs named without a path are looked up in the registry's
+    /// [search path](Registry::with_search_path).
     ///
     /// # Errors
     /// Reports missing roots and paths that are not directories.
     pub fn new(
         registry: Registry,
         roots: impl IntoIterator<Item = PathBuf>,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, ManagerError> {
         let mut ordered = Vec::new();
         for root in roots {
             let root = root.canonicalize()?;
             if !root.is_dir() {
-                return Err(Error::Unmanaged(root));
+                return Err(ManagerError::Unmanaged(root));
             }
             ordered.push(root);
         }
@@ -95,7 +105,6 @@ impl Manager {
             roots: ordered,
             instances: BTreeMap::new(),
             open_routes: BTreeMap::new(),
-            search: search_path(),
             allow_install: false,
             timeout: Duration::from_secs(30),
         })
@@ -116,12 +125,23 @@ impl Manager {
     }
 
     /// Whether a path belongs to a configured root and has a recognized language.
-    #[must_use]
-    pub fn handles(&self, path: &Path) -> bool {
-        self.route(path).is_ok()
+    ///
+    /// # Errors
+    /// Reports a path that cannot be resolved or named to a server. Whether a
+    /// server handles it is then unknown, so this is not a "no" (#1361).
+    pub fn handles(&self, path: &Path) -> Result<bool, ManagerError> {
+        match self.route(path) {
+            Ok(_) => Ok(true),
+            Err(ManagerError::Unmanaged(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
-    pub(crate) async fn synchronize(&mut self, path: &Path, text: String) -> Result<Uri, Error> {
+    pub(crate) async fn synchronize(
+        &mut self,
+        path: &Path,
+        text: String,
+    ) -> Result<Uri, ManagerError> {
         let route = self.route(path)?;
         if let Some(previous) = self
             .instances
@@ -142,27 +162,28 @@ impl Manager {
     ///
     /// # Errors
     /// Reports an unmanaged file, startup failure or failed buffer resync.
-    pub async fn client(&mut self, path: &Path) -> Result<&Client, Error> {
+    pub async fn client(&mut self, path: &Path) -> Result<&Client, ManagerError> {
         let route = self.route(path)?;
         let instance = self.instance(route.key).await?;
         instance
             .client
             .as_ref()
-            .ok_or_else(|| ClientError::Closed.into())
+            .ok_or_else(|| ClientError::Closed(None).into())
     }
 
     /// Open a document with its current in-memory text.
     ///
     /// # Errors
-    /// Reports unmanaged paths, duplicate opens and server failures.
-    pub async fn open(&mut self, path: &Path, text: String) -> Result<(), Error> {
+    /// Reports unmanaged paths, paths that cannot be resolved or named to a
+    /// server, duplicate opens and server failures.
+    pub async fn open(&mut self, path: &Path, text: String) -> Result<(), ManagerError> {
         let route = self.route(path)?;
         let instance = self.instance(route.key.clone()).await?;
-        instance.client.as_mut().ok_or(ClientError::Closed)?.open(
-            route.uri.clone(),
-            &route.language,
-            text.clone(),
-        )?;
+        instance
+            .client
+            .as_mut()
+            .ok_or(ClientError::Closed(None))?
+            .open(&route.uri, &route.language, text.clone())?;
         instance.documents.insert(
             route.uri.clone(),
             Document {
@@ -179,7 +200,7 @@ impl Manager {
     ///
     /// # Errors
     /// Reports unopened documents, unsupported sync or server failures.
-    pub async fn replace(&mut self, path: &Path, text: String) -> Result<(), Error> {
+    pub async fn replace(&mut self, path: &Path, text: String) -> Result<(), ManagerError> {
         let route = self.route(path)?;
         let instance = self.instance(route.key).await?;
         let doc = instance
@@ -189,7 +210,7 @@ impl Manager {
         instance
             .client
             .as_mut()
-            .ok_or(ClientError::Closed)?
+            .ok_or(ClientError::Closed(None))?
             .replace(&route.uri, text.clone())?;
         doc.text = text;
         Ok(())
@@ -199,7 +220,7 @@ impl Manager {
     ///
     /// # Errors
     /// Reports unopened documents and server failures.
-    pub fn close(&mut self, path: &Path) -> Result<(), Error> {
+    pub fn close(&mut self, path: &Path) -> Result<(), ManagerError> {
         let route = self.route(path)?;
         let missing = || ClientError::Protocol("document is not open");
         let instance = self.instances.get_mut(&route.key).ok_or_else(missing)?;
@@ -210,7 +231,7 @@ impl Manager {
             && !client.disconnected()
         {
             match client.close(&route.uri) {
-                Ok(()) | Err(ClientError::Closed) => {}
+                Ok(()) | Err(ClientError::Closed(_)) => {}
                 Err(error) => return Err(error.into()),
             }
         }
@@ -219,26 +240,25 @@ impl Manager {
         Ok(())
     }
 
-    fn route(&self, path: &Path) -> Result<Route, Error> {
+    fn route(&self, path: &Path) -> Result<Route, ManagerError> {
         if let Some(route) = self.open_routes.get(path) {
             return Ok(route.clone());
         }
         // Editors can open files before their first save. Resolve the parent to
         // keep symlinks and nested roots consistent for these buffers too.
         if !path.is_absolute() {
-            return Err(Error::Unmanaged(path.to_owned()));
+            return Err(ManagerError::Unmanaged(path.to_owned()));
         }
-        let (real, _) = verona_permissions::paths::resolve(path)
-            .map_err(|_| Error::Unmanaged(path.to_owned()))?;
+        let (real, _) = paths::resolve(path)?;
         let root = self
             .roots
             .iter()
             .find(|p| real.starts_with(p))
-            .ok_or_else(|| Error::Unmanaged(real.clone()))?;
+            .ok_or_else(|| ManagerError::Unmanaged(real.clone()))?;
         let (server, language) = self
             .registry
             .detect(&real)
-            .ok_or_else(|| Error::Unmanaged(real.clone()))?;
+            .ok_or_else(|| ManagerError::Unmanaged(real.clone()))?;
         Ok(Route {
             key: Key {
                 root: root.clone(),
@@ -249,7 +269,7 @@ impl Manager {
         })
     }
 
-    async fn instance(&mut self, key: Key) -> Result<&mut Instance, Error> {
+    async fn instance(&mut self, key: Key) -> Result<&mut Instance, ManagerError> {
         let def = &self.registry.definitions[&key.server];
         let root = key.root.clone();
         let instance = self.instances.entry(key).or_default();
@@ -258,17 +278,21 @@ impl Manager {
             instance.client = None;
             let executable = executable(
                 def,
-                &self.search,
+                &self.registry.search_path,
                 self.allow_install,
                 self.timeout,
                 &self.registry.secret_env,
             )
             .await?;
-            let mut command = Command::new(executable);
-            self.registry.secret_env.scrub(command.as_std_mut());
-            command.current_dir(&root).args(&def.args);
+            let command = process::long_lived_command(
+                executable,
+                |command| {
+                    command.current_dir(&root).args(&def.args);
+                },
+                &self.registry.secret_env,
+            );
             let mut client = Client::spawn(
-                &mut command,
+                command,
                 ClientOptions {
                     folders: vec![WorkspaceFolder {
                         uri: file_uri(&root)?,
@@ -283,6 +307,10 @@ impl Manager {
                 },
             )
             .await?;
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "a timeout's error says only that it passed, which Timeout says with what it was for"
+            )]
             timeout(self.timeout, async {
                 for (uri, doc) in &instance.documents {
                     client.reopen(uri, &doc.language, &doc.text).await?;
@@ -300,24 +328,21 @@ impl Manager {
     ///
     /// # Errors
     /// Returns the first shutdown error.
-    pub async fn shutdown(self) -> Result<(), Error> {
+    pub async fn shutdown(self) -> Result<(), ManagerError> {
         let mut result = Ok(());
         for instance in self.instances.into_values() {
             if let Some(client) = instance.client
                 && !client.disconnected()
             {
-                result = result.and(client.shutdown().await.map_err(Error::from));
+                result = result.and(client.shutdown().await.map_err(ManagerError::from));
             }
         }
         result
     }
 }
 
-fn file_uri(path: &Path) -> Result<Uri, Error> {
-    Url::from_file_path(path)
-        .ok()
-        .and_then(|url| url.as_str().parse().ok())
-        .ok_or_else(|| Error::Unmanaged(path.to_owned()))
+fn file_uri(path: &Path) -> Result<Uri, ManagerError> {
+    uri::from_path(path).ok_or_else(|| ManagerError::Uri(path.to_owned()))
 }
 
 async fn executable(
@@ -326,26 +351,50 @@ async fn executable(
     allow_install: bool,
     limit: Duration,
     secret_env: &verona_credentials::environment::SecretEnvironment,
-) -> Result<PathBuf, Error> {
+) -> Result<PathBuf, ManagerError> {
     if let Some(path) = locate(&def.command, search) {
         return Ok(path);
     }
     if let Some((installer, args)) = def.install.split_first().filter(|_| allow_install) {
         let program = locate(Path::new(installer), search)
             .ok_or_else(|| RegistryError::Missing(installer.into()))?;
-        let mut command = Command::new(program);
-        secret_env.scrub(command.as_std_mut());
-        command
-            .args(args)
-            .current_dir(std::env::temp_dir())
-            .stdin(Stdio::null())
-            .kill_on_drop(true);
-        let status = timeout(limit, command.status())
-            .await
-            .map_err(|_| Error::Install(installer.clone()))??;
-        if !status.success() {
-            return Err(Error::Install(installer.clone()));
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a host's installer runs in the system temporary directory, outside any checkout"
+        )]
+        let outside = std::env::temp_dir();
+        // On timeout the process manager kills the installer's whole tree.
+        // It removes only the built-in credential names, so also remove the
+        // registry's, which include configured aliases.
+        let mut spec = CommandSpec::program(program, args)
+            .cwd(outside)
+            .timeout(limit);
+        for name in secret_env.names() {
+            spec = spec.env_remove(name.as_str());
+        }
+        let output =
+            process::run(&spec, std::future::pending())
+                .await
+                .map_err(|error| match error {
+                    ProcessError::Spawn { source, .. } | ProcessError::Wait(source) => {
+                        ManagerError::Io(source)
+                    }
+                    ProcessError::Capture(error) => ManagerError::Io(std::io::Error::other(error)),
+                })?;
+        if !output.success() {
+            return Err(ManagerError::Install(installer.clone()));
         }
     }
     locate(&def.command, search).ok_or_else(|| RegistryError::Missing(def.command.clone()).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_that_no_uri_can_name_is_a_failure() {
+        let path = Path::new("relative.txt");
+        assert!(matches!(file_uri(path), Err(ManagerError::Uri(named)) if named == path));
+    }
 }

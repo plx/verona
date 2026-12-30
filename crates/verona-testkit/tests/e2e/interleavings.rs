@@ -16,6 +16,7 @@ use verona_tools::{
     meta::ToolMeta,
     result::{ToolError, ToolResult},
 };
+use verona_types::error::ErrorChain;
 
 struct Probe(watch::Sender<bool>);
 
@@ -71,6 +72,10 @@ fn reorder_start_before_request(rows: &mut [RawEvent]) {
     }
 }
 
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "setup failures panic; the error is the simulation's own"
+)]
 fn scenario(seed: u64, plant_bug: bool) -> Result<Trace, SimulationError> {
     let (gate, ready) = watch::channel(false);
     let script = Script::new().turn(
@@ -83,7 +88,7 @@ fn scenario(seed: u64, plant_bug: bool) -> Result<Trace, SimulationError> {
         .submit(&Item::text(Role::User, "Run both probes."))
         .expect("submit initial message");
     let session = s.agent.session().id();
-    let journal = s.agent.session().env().journal.clone();
+    let journal = Arc::clone(&s.agent.session().env().journal);
     let message_writer = s.agent.steering();
     let stop = message_writer.clone();
     let completed = Rc::new(RefCell::new(None));
@@ -203,7 +208,10 @@ fn replay_engine_seed() {
 fn first_bad_prefix_reports_the_seed_and_tick_of_an_out_of_order_start() {
     let first = scenario(17, true).expect_err("planted journal ordering bug");
     let second = scenario(17, true).expect_err("replay planted bug");
-    assert_eq!(first.to_string(), second.to_string());
+    assert_eq!(
+        ErrorChain::new(&first).to_string(),
+        ErrorChain::new(&second).to_string()
+    );
     assert_eq!(first.seed, 17);
     assert!(first.tick > 0);
     assert!(

@@ -28,11 +28,15 @@
 //! from the `session.*` events (spec 3.8), comes from #368.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::str::FromStr;
+
+use verona_types::AbsolutePath;
 
 use crate::control::{ConfigApplied, ConfigLayer, CurrentControlState, Grant, GrantEnded};
 use crate::id::{
     AttemptId, EpochId, GrantId, InvocationId, MessageId, NoteId, ObjectRef, OperationId,
-    RevisionId, ScopeId, Seq, SessionId,
+    ProjectId, RevisionId, ScopeId, Seq, SessionId,
 };
 use crate::invocation::InvocationRecord;
 use crate::message::{MessageHandled, MessageReceived, MessageSent};
@@ -44,8 +48,8 @@ use crate::pressure::PressureMeasured;
 use crate::refs::{EventRef, Timestamp};
 use crate::scope::{Scope, ScopeAttempt};
 use crate::session::{
-    SessionChildOf, SessionChildStarted, SessionContinuedFrom, SessionProjectAssigned,
-    SessionSealed,
+    RecordedWorkingDirectory, SessionChildOf, SessionChildStarted, SessionContinuedFrom,
+    SessionProjectAssigned, SessionSealed,
 };
 use crate::transition::ContextState;
 use crate::unwind::SignalIndex;
@@ -61,7 +65,7 @@ use crate::unwind::SignalIndex;
 /// to, so that an event from another journal is refused, and the
 /// invocations, which the messages projection reads to know where a message
 /// was presented (spec 12.3).
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SessionState {
     /// The session whose journal this state was built from. Set by the first
     /// event applied.
@@ -160,20 +164,27 @@ pub struct SessionInfo {
 }
 
 impl SessionInfo {
-    /// The session's project key, from the latest assignment.
+    /// The id of the session's project, from the latest assignment.
     #[must_use]
-    pub fn project_id(&self) -> Option<&str> {
-        self.project
-            .as_ref()
-            .map(|p| p.assigned.project_id.as_str())
+    pub fn project_id(&self) -> Option<&ProjectId> {
+        self.project.as_ref().map(|p| &p.assigned.project_id)
     }
 
-    /// The directory the session works in, from the latest assignment.
+    /// The directory the session works in, from the latest assignment. It is
+    /// `None` also if the recorded text is not an absolute path on this
+    /// system.
     #[must_use]
-    pub fn working_directory(&self) -> Option<&str> {
+    pub fn working_directory(&self) -> Option<AbsolutePath> {
+        self.recorded_working_directory()
+            .and_then(RecordedWorkingDirectory::path)
+    }
+
+    /// The working directory as the latest assignment recorded it.
+    #[must_use]
+    pub fn recorded_working_directory(&self) -> Option<&RecordedWorkingDirectory> {
         self.project
             .as_ref()
-            .and_then(|p| p.assigned.working_directory.as_deref())
+            .and_then(|p| p.assigned.working_directory.as_ref())
     }
 
     /// Whether the session has been sealed.
@@ -190,6 +201,51 @@ pub enum SessionStatus {
     Active,
     /// From `session.sealed`.
     Sealed,
+}
+
+impl SessionStatus {
+    /// Every status, for parsing.
+    const ALL: [Self; 2] = [Self::Active, Self::Sealed];
+
+    /// The status as a word: `active` or `sealed`. Stores and clients write
+    /// it in this form.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Sealed => "sealed",
+        }
+    }
+}
+
+impl fmt::Display for SessionStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The error from parsing a word that is not a [`SessionStatus`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("unknown session status {0:?}")]
+pub struct UnknownSessionStatus(String);
+
+impl UnknownSessionStatus {
+    /// The word as written.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for SessionStatus {
+    type Err = UnknownSessionStatus;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|status| status.as_str() == s)
+            .ok_or_else(|| UnknownSessionStatus(s.to_owned()))
+    }
 }
 
 /// A project assignment, with the event that recorded it.
@@ -461,11 +517,20 @@ impl Outbox {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct OperationProjection {
     records: BTreeMap<OperationId, OperationRecord>,
+    pub(crate) note_operations: BTreeMap<NoteId, OperationId>,
     pub(crate) transfers: BTreeMap<OperationId, OperationTransfer>,
     pub(crate) adoptions: BTreeSet<EventRef>,
 }
 
 impl OperationProjection {
+    /// The completed operation that produced a model note, when its defining
+    /// event, actor and attribution agree. Replay rebuilds this association
+    /// from the event envelope (spec 3.2) without changing the note.
+    #[must_use]
+    pub fn for_note(&self, id: NoteId) -> Option<&OperationRecord> {
+        self.get(*self.note_operations.get(&id)?)
+    }
+
     /// The latest outgoing transfer of this operation, including the snapshot
     /// needed by its recipient. Replaying the donor reconstructs this receipt.
     #[must_use]
@@ -596,7 +661,6 @@ impl ScopeIndex {
     }
 
     /// Records a scope. For the scope lifecycle reducer.
-    #[allow(dead_code, reason = "extension point for the transitions work")]
     pub(crate) fn insert(&mut self, scope: Scope) {
         self.scopes.insert(scope.id(), scope);
     }
@@ -622,8 +686,32 @@ impl AttemptIndex {
     }
 
     /// Records an attempt. For the scope lifecycle reducer.
-    #[allow(dead_code, reason = "extension point for the transitions work")]
     pub(crate) fn insert(&mut self, attempt: ScopeAttempt) {
         self.attempts.insert(attempt.id, attempt);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_status_words_round_trip() {
+        for (status, word) in [
+            (SessionStatus::Active, "active"),
+            (SessionStatus::Sealed, "sealed"),
+        ] {
+            assert_eq!(status.as_str(), word);
+            assert_eq!(status.to_string(), word);
+            assert_eq!(word.parse::<SessionStatus>(), Ok(status));
+        }
+        assert_eq!(
+            "Active".parse::<SessionStatus>(),
+            Err(UnknownSessionStatus("Active".to_owned()))
+        );
+        assert_eq!(
+            UnknownSessionStatus("archived".to_owned()).to_string(),
+            "unknown session status \"archived\""
+        );
     }
 }

@@ -5,21 +5,25 @@ mod worksheet;
 
 use super::*;
 
+/// A tool call names this file, and each report quotes the call (#1262).
+const GREETING: &str = "greeting\u{9b}2J\u{202e}.txt";
+
 fn json_output(result: &Output) -> Value {
     assert!(
         result.status.success(),
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    serde_json::from_slice(&result.stdout).expect("JSON response from the command")
+    let shown = hostile::printed(result.stdout.clone());
+    serde_json::from_str(&shown).expect("JSON response from the command")
 }
 
 #[tokio::test]
 async fn shadow_does_not_deny_the_read_and_exports_an_offline_report() {
     let server = MockServer::start().await;
     let fixture = Fixture::new();
-    std::fs::write(fixture.0.join("greeting.txt"), "outcome-only").unwrap();
-    let config = fixture.0.join("home/config");
+    std::fs::write(fixture.root.join(GREETING), "outcome-only").unwrap();
+    let config = fixture.root.join("home/config");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(
         config.join("config.toml"),
@@ -54,7 +58,7 @@ confidence=1.0
             } else {
                 response_with(
                     &json!({"type":"tool_use","id":"read1","name":"read","input":{}}),
-                    &json!({"type":"input_json_delta","partial_json":r#"{"path":"greeting.txt"}"#}),
+                    &json!({"type":"input_json_delta","partial_json":json!({"path":GREETING}).to_string()}),
                     "tool_use",
                 )
             };
@@ -88,13 +92,15 @@ confidence=1.0
     assert_eq!(case["history"][0]["actor"], "rule");
     assert_eq!(case["outcome"], "succeeded");
     assert!(!case["input"].to_string().contains("outcome-only"));
+    let arguments = case["input"]["action"]["arguments_json"].as_str().unwrap();
+    assert!(arguments.contains(GREETING), "{arguments}");
     assert_eq!(dataset["report"]["cases"][0]["assessment"]["route"], "deny");
     replay(&fixture, dataset).await;
 }
 
 async fn replay(fixture: &Fixture, dataset: &Value) {
     let save = |name: &str, content: &Value| {
-        std::fs::write(fixture.0.join(name), content.to_string()).expect("write replay fixture");
+        std::fs::write(fixture.root.join(name), content.to_string()).expect("write replay fixture");
     };
     let mut corpus = dataset["corpus"].clone();
     save("corpus", &corpus);
@@ -147,6 +153,16 @@ async fn replay(fixture: &Fixture, dataset: &Value) {
             .status
             .success()
     );
+    // Each result repeats the name of the plan's model.
+    changed["model"] = json!(hostile::NAME);
+    save("plan", &changed);
+    std::fs::write(fixture.root.join("log"), "").expect("write an empty log");
+    for (mode, model) in [("freeze", "/model"), ("replay", "/plan/model")] {
+        let mut command = experiment(fixture, mode);
+        let result = command.args(["--log", "log"]).output().await;
+        let result = json_output(&result.expect("offline result"));
+        assert_eq!(result.pointer(model).expect("model"), hostile::NAME);
+    }
 }
 
 fn experiment(fixture: &Fixture, mode: &str) -> Command {

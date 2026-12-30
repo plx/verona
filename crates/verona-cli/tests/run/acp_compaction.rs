@@ -43,7 +43,7 @@ fn prompt(id: &Value, text: &str) -> Value {
 async fn load(f: &Fixture, url: &str, id: &Value) -> Editor {
     let mut editor = Editor::start(f, url);
     editor.init().await;
-    let cwd = f.0.canonicalize().expect("workspace");
+    let cwd = f.root.canonicalize().expect("workspace");
     editor
         .request(
             2,
@@ -63,15 +63,20 @@ async fn check_recording(f: &Fixture, id: &Value, fail: bool) {
     use verona_core::{api::SessionReader, session::SessionEnv};
     use verona_model::id::Seq;
     use verona_protocol::event::{ClientEvent, Durable, InvocationOutcome, OutputPart};
-    use verona_store::{catalog::ModelIndexer, layout::ProjectStore};
+    use verona_store::{catalog::ModelIndexer, layout::ProjectStore, objects::FsObjectStore};
 
-    let home = StorageLayout::under_home(f.0.join("home"));
-    let project = home.project_data(&ProjectIdentity::resolve(&f.0).expect("fixture project"));
+    let home = StorageLayout::under_home(f.root.join("home"));
+    let project = home
+        .project_data(&ProjectIdentity::resolve(&f.root).expect("fixture project"))
+        .expect("project data");
     let store = Arc::new(ProjectStore::open(project.dir(), Arc::new(ModelIndexer)).expect("store"));
-    let env = SessionEnv::new(store.clone(), store.objects().clone());
+    let env = SessionEnv::new(
+        Arc::<ProjectStore>::clone(&store),
+        Arc::<FsObjectStore>::clone(store.objects()),
+    );
     let id = serde_json::from_value(id.clone()).expect("session id");
     let reader = SessionReader::open(&env, id).expect("recorded session");
-    let mut stream = reader.subscribe(Seq::ZERO).expect("replay");
+    let mut stream = reader.subscribe(Seq::ZERO).await.expect("replay");
     let mut handoffs = 0;
     while let Some(event) = stream.next().await {
         if let ClientEvent::Durable(frame) = event.expect("recorded event")
@@ -123,7 +128,7 @@ async fn check_turn(f: &Fixture, server: &MockServer, id: &Value, fail: bool) {
         .iter()
         .map(|r| r.body_json().expect("request JSON"))
         .collect();
-    assert_eq!(bodies[1]["model"], "claude-sonnet-5-5");
+    assert_eq!(bodies[1]["model"], "claude-sonnet-5-6");
     assert!(bodies[1]["messages"].to_string().contains(CONTINUE));
     if !fail {
         assert_eq!(bodies[0]["model"], bodies[2]["model"]);
@@ -146,7 +151,7 @@ async fn pressure_handoffs_stay_out_of_live_and_loaded_chat_even_if_interrupted(
         let server = provider(fail).await;
         let mut editor = Editor::start(&f, &server.uri());
         editor.init().await;
-        let cwd = f.0.canonicalize().unwrap();
+        let cwd = f.root.canonicalize().unwrap();
         let new = editor
             .request(2, "session/new", json!({"cwd":cwd,"mcpServers":[]}))
             .await;
@@ -183,7 +188,7 @@ async fn a_compaction_named_role_can_answer_before_and_after_a_real_handoff() {
     for request in server.received_requests().await.unwrap() {
         assert_eq!(
             request.body_json::<Value>().unwrap()["model"],
-            "claude-sonnet-5-5"
+            "claude-sonnet-5-6"
         );
     }
 }

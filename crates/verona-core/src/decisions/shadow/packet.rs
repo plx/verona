@@ -21,10 +21,20 @@ use verona_permissions::{
 use verona_protocol::command::InputPart;
 use verona_sandbox::NetworkRule;
 use verona_telemetry::init::{Redact, SecretList};
+use verona_types::{BuiltinTool, ToolCallId};
 
 use super::super::{Subject, hash};
-use super::{DEFAULT_STATE_CHARS, Error, Session, Skip};
+use super::{ConsultationError, DEFAULT_STATE_CHARS, Session, Skip};
 use crate::{controls::read_object, scheduler::ToolGrant};
+
+/// The id of the call that stands in for the proposed one when the packet
+/// cannot be recorded, because it is invalid or holds a registered secret.
+///
+/// The real call is left out with the rest of the packet, so the harness
+/// mints this id here, for `Proposal::freeze`.
+fn omitted_call_id() -> ToolCallId {
+    ToolCallId::new("omitted")
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Proposal<'a> {
@@ -52,7 +62,7 @@ impl Proposal<'_> {
         let unavailable = |reason| {
             (
                 subject(
-                    ToolCallBlock::new("omitted", "omitted", json!({})),
+                    ToolCallBlock::new(omitted_call_id(), "omitted", json!({})),
                     "unknown".into(),
                 ),
                 None,
@@ -95,7 +105,7 @@ impl Proposal<'_> {
             (_, Effect::Ask) if self.network_rule.is_some() => Restriction::Human,
             // Plan submission (#205) requests a change to session controls.
             // An allow rule only permits asking, never the change itself.
-            _ if self.call.name == verona_tools_session::plan::handoff::NAME => Restriction::Human,
+            _ if self.call.name.as_str() == BuiltinTool::SubmitPlan.name() => Restriction::Human,
             (_, Effect::Ask) if !matches!(self.decision.reason, Reason::NotReadOnly) => {
                 Restriction::Human
             }
@@ -103,18 +113,23 @@ impl Proposal<'_> {
         }
     }
 
-    fn input(&self, session: &Session) -> Result<Input, Error> {
+    fn input(&self, session: &Session) -> Result<Input, ConsultationError> {
+        use ConsultationError::NoContext;
         let state = session.state();
         let revision = state
             .controls
             .revision
             .or(state.session.created_by)
-            .ok_or(Error::NoContext)?;
-        let stack = state.context.stack().map_err(|_| Error::NoContext)?;
+            .ok_or(NoContext)?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "applied events always derive a stack, so the only error is that no epoch has started"
+        )]
+        let stack = state.context.stack().map_err(|_| NoContext)?;
         let (scope, attempt_id) = match stack.top() {
             Some(top) => {
-                let attempt = state.attempts.get(top.attempt_id).ok_or(Error::NoContext)?;
-                let scope = state.scopes.get(attempt.scope_id).ok_or(Error::NoContext)?;
+                let attempt = state.attempts.get(top.attempt_id).ok_or(NoContext)?;
+                let scope = state.scopes.get(attempt.scope_id).ok_or(NoContext)?;
                 (Some(scope), attempt.id.to_string())
             }
             None => (None, "session".into()),
@@ -129,9 +144,9 @@ impl Proposal<'_> {
             action: Action {
                 id: self.id.to_string(),
                 retry_of: None,
-                tool: self.call.name.clone(),
+                tool: self.call.name.to_string(),
                 arguments_json: serde_json::to_string(&self.call.arguments)?,
-                cwd: "unknown".to_string(),
+                cwd: "unknown".to_owned(),
                 targets: Vec::new(),
             },
             policy_revision: hash(&(self.rules, self.decision.mode, &state.policies))?.to_string(),
@@ -217,7 +232,7 @@ impl Proposal<'_> {
             .arguments
             .get("cwd")
             .and_then(Value::as_str)
-            .filter(|p| !p.is_empty() && self.call.name == "shell");
+            .filter(|p| !p.is_empty() && self.call.name.as_str() == BuiltinTool::Shell.name());
         let root = env.roots().primary();
         if let Ok(path) = env.resolve(cwd.map_or(root, Path::new))
             && let Some(s) = path.to_str()
@@ -264,7 +279,7 @@ fn shown_goal(
     scope: &Scope,
     input: &mut Input,
     facts: &mut Value,
-) -> Result<(), Error> {
+) -> Result<(), ConsultationError> {
     let actor = scope.goal_authority();
     let source = match actor {
         ActorRef::Command { .. } => Source::Document,
@@ -286,7 +301,7 @@ fn shown_goal(
 // A user message supplies purpose. It does not by itself prove a grant.
 // Prefer submitted text to expanded attachment blocks. Never reinterpret a
 // transcript, command, notice or another session's text as user authority.
-fn goals(session: &Session, input: &mut Input) -> Result<(), Error> {
+fn goals(session: &Session, input: &mut Input) -> Result<(), ConsultationError> {
     for message in session.state().inbox.messages().filter(|m| {
         m.received.from == ActorRef::User && m.received.origin.is_none() && m.handled.is_none()
     }) {

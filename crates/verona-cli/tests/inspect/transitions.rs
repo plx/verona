@@ -24,7 +24,7 @@ fn transitions_need_no_content_objects_and_do_not_change_the_journal() {
     let events = store.read_events(&s.id(), Seq::ZERO).unwrap();
     // No object directory is needed, even for a session with a scope outcome.
     let objects = store.objects().root();
-    fs::rename(objects, fixture.0.join("parked")).unwrap();
+    fs::rename(objects, fixture.root.join("parked")).unwrap();
     let view = fixture.json(&["transitions", "--session", &id]);
     let text = fixture.output(&["transitions", "--session", &id]);
     assert_eq!(view["as_of_seq"], json!(head));
@@ -64,7 +64,7 @@ fn transitions_need_no_content_objects_and_do_not_change_the_journal() {
         assert!(!view.to_string().contains(private));
     }
     assert!(!objects.exists());
-    assert_eq!(store.head(&id).unwrap(), head);
+    assert_eq!(store.head(&s.id()).unwrap(), head);
     assert_eq!(store.read_events(&s.id(), Seq::ZERO).unwrap(), events);
 }
 
@@ -79,7 +79,7 @@ fn missing_sessions_are_errors_and_do_not_initialize_a_project() {
         let result = fixture.run(args);
         assert_eq!(result.status.code(), Some(1));
         assert_eq!(result.stdout, Vec::<u8>::new());
-        assert!(!fixture.0.join("home").exists());
+        assert!(!fixture.root.join("home").exists());
     }
 }
 
@@ -203,5 +203,5 @@ fn a_compound_unwind_keeps_one_row_and_both_policy_identities() {
     );
     assert_eq!(row["policy_id"], "pol_scope@3");
     assert_eq!(row["cost"]["tokens_billed_again"], 19);
-    super::decisions::check_unwind(&fixture, row, raiser, receiver);
+    decisions::check_unwind(&fixture, row, raiser, receiver);
 }

@@ -4,13 +4,17 @@ use std::borrow::Cow;
 
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use serde_json::Value;
-use verona_telemetry::init::{REDACTED, Redact, SecretList};
+use verona_telemetry::init::{Redact, SecretList};
 use verona_tools::result::{ClientRendering, ToolContent, ToolResult};
+use verona_types::MediaType;
+use verona_types::secret::REDACTED;
 
 pub(super) fn result(secrets: &SecretList, mut output: ToolResult) -> ToolResult {
     if secrets.is_empty() {
         return output;
     }
+    // These matches name every variant, so a new content type or rendering
+    // fails to compile here until it has its own credential scan.
     for part in &mut output.content {
         match part {
             ToolContent::Text { text } => redact_string(secrets, text),
@@ -30,8 +34,6 @@ pub(super) fn result(secrets: &SecretList, mut output: ToolResult) -> ToolResult
                     redact_string(secrets, title);
                 }
             }
-            // A new content type needs its own credential scan before it can leave the process.
-            _ => *part = ToolContent::text(REDACTED),
         }
     }
     if let Some(value) = &mut output.structured {
@@ -47,22 +49,22 @@ pub(super) fn result(secrets: &SecretList, mut output: ToolResult) -> ToolResult
                 redact_string(secrets, &mut file.unified);
             }
         }
-        Some(_) => output.rendering = None,
         None => {}
     }
     output
 }
 
 // Binary attachments cannot be rewritten while preserving their format.
-fn attachment_matches(secrets: &SecretList, media_type: &str, data: &str) -> bool {
-    if secrets.contains_bytes(media_type.as_bytes()) || secrets.contains_bytes(data.as_bytes()) {
+fn attachment_matches(secrets: &SecretList, media_type: &MediaType, data: &str) -> bool {
+    if secrets.contains_bytes(media_type.as_str().as_bytes())
+        || secrets.contains_bytes(data.as_bytes())
+    {
         return true;
     }
     let Ok(bytes) = BASE64_STANDARD.decode(data) else {
         return true;
     };
-    let mime = media_type.split(';').next().unwrap_or(media_type).trim();
-    let pdf = mime.eq_ignore_ascii_case("application/pdf") || bytes.starts_with(b"%PDF-");
+    let pdf = media_type.is(&MediaType::APPLICATION_PDF) || bytes.starts_with(b"%PDF-");
     secrets.contains_bytes(&bytes)
         || (pdf
             && verona_tools_fs::documents::pdf_text_matches(&bytes, |page| {
@@ -75,6 +77,17 @@ fn redact_string(secrets: &SecretList, value: &mut String) {
     if let Cow::Owned(clean) = secrets.redact(value) {
         *value = clean;
     }
+}
+
+/// Checked evidence cannot be edited to remove a credential. Match decoded
+/// fields as well as raw JSON escapes and credentials spanning several fields.
+pub(super) fn restricted(secrets: &SecretList, value: &Value) -> bool {
+    if secrets.is_empty() {
+        return false;
+    }
+    let mut clean = value.clone();
+    redact_json(secrets, &mut clean);
+    clean != *value || secrets.contains_bytes(value.to_string().as_bytes())
 }
 
 fn redact_json(secrets: &SecretList, value: &mut Value) {
@@ -107,6 +120,7 @@ fn redact_json(secrets: &SecretList, value: &mut Value) {
 mod tests {
     use super::*;
     use verona_tools::result::FileDiff;
+    use verona_types::secret::Secret;
 
     proptest::proptest! {
         #[test]
@@ -117,7 +131,7 @@ mod tests {
             let repeated = vec![secret.as_str(); copies].join(";");
             let marker = vec![REDACTED; copies].join(";");
             let secrets = SecretList::new();
-            secrets.add_credential(&secret);
+            secrets.add_credential(&Secret::new(secret.as_str()));
             let output = ToolResult::text(format!("before {repeated} after"))
                 .with_structured(serde_json::json!([{secret.clone(): [repeated]}]));
             let clean = result(&secrets, output);
@@ -131,13 +145,13 @@ mod tests {
     fn documents_redact_titles_and_withhold_matching_metadata_bytes_or_extracted_pdf_text() {
         fn document(media_type: &str, data: &str, title: &str) -> ToolContent {
             ToolContent::Document {
-                media_type: media_type.into(),
+                media_type: MediaType::new(media_type).unwrap(),
                 data: data.into(),
                 title: title.into(),
             }
         }
         let secrets = SecretList::new();
-        secrets.add_credential("demo");
+        secrets.add_credential(&Secret::new("demo"));
         let safe = BASE64_STANDARD.encode(b"safe bytes");
         let raw = BASE64_STANDARD.encode(b"binary credential: demo");
         let mut pdf =
@@ -175,11 +189,14 @@ mod tests {
     #[test]
     fn redact_structured_keys_text_rendering_and_embedded_image_metadata() {
         let secrets = SecretList::new();
-        secrets.add_credential("fake_token");
+        secrets.add_credential(&Secret::new("fake_token"));
         let input = ToolResult::new(vec![
             ToolContent::text("a fake_token b"),
-            ToolContent::image("image/png", BASE64_STANDARD.encode(b"\xff note=fake_token")),
-            ToolContent::image("image/png", "aGVsbG8="),
+            ToolContent::image(
+                MediaType::IMAGE_PNG,
+                BASE64_STANDARD.encode(b"\xff note=fake_token"),
+            ),
+            ToolContent::image(MediaType::IMAGE_PNG, "aGVsbG8="),
         ])
         .with_structured(serde_json::json!({"nested":[{"fake_token":"fake_token"}]}))
         .with_rendering(ClientRendering::Diff {
@@ -190,7 +207,7 @@ mod tests {
         assert_eq!(clean.content[1].as_text(), Some(REDACTED));
         assert_eq!(
             clean.content[2],
-            ToolContent::image("image/png", "aGVsbG8=")
+            ToolContent::image(MediaType::IMAGE_PNG, "aGVsbG8=")
         );
         assert_eq!(
             clean.structured.as_ref().unwrap()["nested"][0][REDACTED],
@@ -201,5 +218,41 @@ mod tests {
                 .unwrap()
                 .contains("fake_token")
         );
+    }
+
+    #[test]
+    fn every_content_and_rendering_variant_keeps_its_redaction() {
+        use crate::r#loop::{FIXTURE_SECRET, every_tool_output};
+
+        let secrets = SecretList::new();
+        secrets.add_credential(&Secret::new(FIXTURE_SECRET));
+        let content = vec![
+            ToolContent::text("text [REDACTED]"),
+            // The image's decoded bytes hold the credential, so it is withheld.
+            ToolContent::text(REDACTED),
+            ToolContent::Document {
+                media_type: MediaType::TEXT_PLAIN,
+                data: BASE64_STANDARD.encode("plain document"),
+                title: "[REDACTED].txt".into(),
+            },
+        ];
+        let renderings = [
+            ClientRendering::Text {
+                text: "text [REDACTED]".into(),
+            },
+            ClientRendering::Markdown {
+                text: "*[REDACTED]*".into(),
+            },
+            ClientRendering::Diff {
+                files: vec![FileDiff::new("[REDACTED].rs", "+[REDACTED]\n")],
+            },
+        ];
+        let results = every_tool_output();
+        assert_eq!(results.len(), renderings.len());
+        for (output, rendering) in results.into_iter().zip(renderings) {
+            let clean = result(&secrets, output);
+            assert_eq!(clean.content, content);
+            assert_eq!(clean.rendering, Some(rendering));
+        }
     }
 }

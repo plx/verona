@@ -42,10 +42,12 @@
 //! who can [`Session::catch_up`] and run again.
 //!
 //! Scoped preparation measures the resolved request with its finishing
-//! notice (#621). A retry sends the same frozen bytes. A fallback selects
-//! a new model and measures again before dispatch.
+//! notice (#621). A retry sends the same frozen bytes, unless they offer
+//! hosted web search that is no longer allowed. A fallback selects a new
+//! model and measures again before dispatch.
 
 mod catalog;
+mod client_error;
 #[cfg(unix)]
 mod login;
 
@@ -55,10 +57,12 @@ use std::sync::Arc;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
 use verona_config::load::Config;
 use verona_content::block::{ContentBlock, ImageBlock, MediaSource, ToolCallBlock};
 use verona_content::item::Item;
 use verona_context::cache::CachePlan;
+use verona_hooks::HandlerName;
 use verona_model::apply::Payload;
 use verona_model::entry::EntryBody;
 use verona_model::event::Attribution;
@@ -71,27 +75,30 @@ use verona_model::refs::{ActorRef, EventRef, SourceRef};
 use verona_model::state::SessionState;
 use verona_model::transition::{Append, NewEntry, TransitionError, append};
 use verona_protocol::event::{ClientEvent, ErrorInfo, ErrorKind, InvocationOutcome};
-use verona_provider::adapter::{CancelToken, Credentials, LoweredRequest, ProviderAdapter};
-use verona_provider::error::{EventSequenceError, ProviderError};
+use verona_provider::adapter::{Credentials, LoweredRequest, ProviderAdapter, WireDialect};
+use verona_provider::error::{DATA_RETENTION_REQUIRED, EventSequenceError, ProviderError};
 use verona_provider::event::{DecodedResponse, ProviderEvent, ResponseAccumulator, StopReason};
+use verona_roles::prefs::DataPolicy;
 use verona_roles::resolve::Resolution;
 use verona_tokens::endpoint::InputEstimate;
 use verona_tools::context::EnvironmentHandle;
 use verona_tools::registry::ToolRegistry;
 use verona_tools::result::{ToolContent, ToolResult};
+use verona_types::BuiltinTool;
 
 use crate::controls::{SessionSettings, SettingsError, read_object};
-use crate::interrupt::RunInput;
+use crate::interrupt::{RunInput, Waited};
 use crate::prepare::{
-    CachePlacement, ModelConfig, PrepareError, PrepareInput, PreparedInvocation, RequestPreamble,
-    build_request, freeze_selection,
+    CachePlacement, MaterializeError, ModelConfig, PrepareError, PrepareInput, PreparedInvocation,
+    RequestPreamble, build_request, freeze_selection,
 };
 use crate::roles::{RecordedResolution, RoleError, RoleProvider, RoleProviders, model_config};
-use crate::scheduler::{ScheduleError, SchedulerConfig};
+use crate::scheduler::{Offer, ScheduleError, SchedulerConfig, Sent, ToolChange};
 use crate::session::{EventDraft, Session, SessionError};
 use crate::stream::{self, InvocationEvents};
 use crate::structured::{OutputContract, OutputError};
-use verona_tools::validate::CompiledSchema;
+use verona_tools::validate::{CompiledSchema, SchemaCache};
+use verona_tools_patch::selection::EditStyle;
 
 /// The frozen intent being sent, including the tool or compaction policy
 /// that owns any auxiliary response. A role alone cannot identify its audience.
@@ -130,7 +137,7 @@ impl ToolDeadline {
 }
 
 /// Where the loop is (#105).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, verona_log::Loggable)]
 pub enum LoopState {
     /// Not running. Waiting for input or for [`AgentLoop::run`].
     #[default]
@@ -222,12 +229,14 @@ impl std::fmt::Debug for LoopSetup {
 /// Why a run stopped without an error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoopStop {
-    /// The model ended its turn.
+    /// The model ended its turn, or generated a stop sequence, with a final
+    /// answer.
     EndTurn,
     /// The client interrupted this run. Any accepted calls have results.
     Interrupted,
     /// The model stopped for another reason, such as its output limit or a
-    /// refusal, and made no tool call.
+    /// refusal, and made no tool call. It never holds a reason that ends the
+    /// turn ([`StopReason::ends_turn`]): those return [`Self::EndTurn`].
     Stopped(StopReason),
     /// The iteration guard was reached. The context is still valid: every
     /// tool call made has its result.
@@ -263,23 +272,37 @@ pub enum LoopError {
         /// The operation to reconcile.
         operation_id: OperationId,
         /// The registered handler that was interrupted.
-        handler: String,
+        handler: HandlerName,
     },
     /// The context cannot be compacted into a valid, fitting continuation.
+    /// Clients read the reason, so it holds fixed words only.
     #[error("could not compact working context: {0}")]
-    Compaction(String),
+    Compaction(&'static str),
+    /// The context to compact could not be read.
+    #[error("could not compact working context")]
+    CompactionInput(#[source] MaterializeError),
     /// The shared provider-dispatch lock could not be used.
-    #[error("could not lock the session family budget: {0}")]
-    BudgetLock(std::io::Error),
+    #[error("could not lock the session family budget")]
+    BudgetLock(#[source] std::io::Error),
     /// Cross-session accounting could not verify the journaled links.
+    /// Clients read the reason, so it holds fixed words only.
     #[error("invalid session family budget: {0}")]
-    BudgetFamily(String),
+    BudgetFamily(&'static str),
     /// The versioned budget notice could not be rendered.
     #[error(transparent)]
     BudgetNotice(#[from] verona_prompt::template::TemplateError),
     /// Usage history or a referenced price/response could not be read.
-    #[error("could not read budget history: {0}")]
+    #[error("could not read budget history")]
     BudgetHistory(#[from] crate::api::ApiError),
+    /// A note selected as a stated fact could not be read.
+    #[error("could not read trace note {note}")]
+    TraceNote {
+        /// The selected note.
+        note: verona_model::id::NoteId,
+        /// The object read or decoding failure.
+        #[source]
+        source: crate::api::ApiError,
+    },
     /// A cumulative budget stopped further dispatch.
     #[error("{0}")]
     BudgetReached(crate::budgets::BudgetStop),
@@ -302,6 +325,9 @@ pub enum LoopError {
     /// The invocation's role could not be resolved or configured.
     #[error(transparent)]
     Role(#[from] RoleError),
+    /// An explicitly selected static reference could not be installed.
+    #[error(transparent)]
+    Manual(#[from] crate::capabilities::ManualBindingError),
     /// A session configuration could not be recorded or replayed.
     #[error(transparent)]
     Settings(#[from] SettingsError),
@@ -315,18 +341,19 @@ pub enum LoopError {
     #[error(transparent)]
     Session(#[from] SessionError),
     /// The invocation could not be prepared. Nothing was sent.
-    #[error("the invocation could not be prepared: {0}")]
+    #[error("the invocation could not be prepared")]
     Prepare(#[from] PrepareError),
     /// A context transition was refused, such as an output whose input was
     /// prepared from a revision that is no longer selected (spec 14.3).
-    #[error("the transition was refused: {0}")]
+    #[error("the transition was refused")]
     Transition(#[from] TransitionError),
     /// The model's response failed. It was recorded as `invocation.failed`.
-    #[error("invocation {invocation} failed: {reason}")]
+    #[error("invocation {invocation} failed")]
     Invocation {
         /// The invocation.
         invocation: InvocationId,
         /// Why it failed.
+        #[source]
         reason: InvocationFailure,
     },
 }
@@ -342,23 +369,73 @@ impl LoopError {
 }
 
 /// Why a model response could not be accepted.
-#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InvocationFailure {
     /// The operation that requested this invocation exhausted its execution allowance.
     #[error("the tool execution deadline elapsed")]
     ToolTimeout,
     /// The provider reported an error.
-    #[error("{0}")]
+    #[error(transparent)]
     Provider(ProviderError),
+    /// The provider does not serve the model to an organization that keeps no
+    /// data with it (#1258).
+    #[error("{}", retention_hint(provider))]
+    DataRetention {
+        /// The provider that refused.
+        provider: verona_types::ProviderId,
+        /// What it reported.
+        #[source]
+        error: Box<ProviderError>,
+    },
     /// The provider's events broke the stream contract.
-    #[error("the response stream broke its contract: {0}")]
-    Sequence(EventSequenceError),
+    #[error("the response stream broke its contract")]
+    Sequence(#[source] EventSequenceError),
     /// The stream ended before the response was complete.
     #[error("the response ended before it was complete")]
     Incomplete,
+    /// The request offers hosted web search, which the user has since ruled
+    /// out. It was not sent, or was stopped before its answer started
+    /// (#1222). The loop prepares another request.
+    #[error("hosted web search is no longer allowed")]
+    SearchWithdrawn,
+}
+
+/// How a new session avoids the models that `provider` refuses to an
+/// organization without data retention.
+fn retention_hint(provider: &verona_types::ProviderId) -> String {
+    format!(
+        "the provider must keep data to serve this model; a new session avoids such models \
+         when your user configuration sets {} = \"zero\", unless {} lists them",
+        DataPolicy::key(provider, DataPolicy::RETENTION),
+        DataPolicy::key(provider, DataPolicy::ZERO_RETENTION_MODELS)
+    )
 }
 
 impl InvocationFailure {
+    /// The failure that `error` from `provider` amounts to.
+    fn reported(provider: &verona_types::ProviderId, error: ProviderError) -> Self {
+        let code = error.detail().and_then(|detail| detail.code.as_deref());
+        if code == Some(DATA_RETENTION_REQUIRED) {
+            Self::DataRetention {
+                provider: provider.clone(),
+                error: Box::new(error),
+            }
+        } else {
+            Self::Provider(error)
+        }
+    }
+
+    /// The provider's own error, if it reported one.
+    pub(crate) fn provider_error(&self) -> Option<&ProviderError> {
+        match self {
+            Self::Provider(error) => Some(error),
+            Self::DataRetention { error, .. } => Some(error),
+            Self::ToolTimeout | Self::Sequence(_) | Self::Incomplete | Self::SearchWithdrawn => {
+                None
+            }
+        }
+    }
+
     pub(crate) fn stopped(interrupted: bool) -> Self {
         if interrupted {
             Self::Provider(ProviderError::Cancelled)
@@ -366,10 +443,19 @@ impl InvocationFailure {
             Self::ToolTimeout
         }
     }
+
+    /// `provider`, if the next request must go to another one. A withdrawn
+    /// request says nothing about its provider.
+    pub(crate) fn failed_provider(
+        &self,
+        provider: verona_types::ProviderId,
+    ) -> Option<verona_types::ProviderId> {
+        (!matches!(self, Self::SearchWithdrawn)).then_some(provider)
+    }
 }
 
 /// The object an `invocation.failed` event's `error_ref` names.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FailureRecord {
     /// The failure, as text.
     pub message: String,
@@ -378,7 +464,7 @@ pub struct FailureRecord {
     pub kind: ErrorKind,
     /// The provider request id, when available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request_id: Option<String>,
+    pub request_id: Option<verona_types::ProviderRequestId>,
     /// A user interruption ended this invocation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub interrupted: bool,
@@ -387,22 +473,38 @@ pub struct FailureRecord {
     pub partial: Option<DecodedResponse>,
 }
 
+/// Why an OAuth account gave no access token. No [`OAuthError`] holds a token,
+/// a URL or the keychain's own message, so the text can keep its causes (#791).
+///
+/// [`OAuthError`]: verona_credentials::oauth::OAuthError
 fn oauth_failure(error: &verona_credentials::oauth::OAuthError) -> ProviderError {
     use verona_credentials::oauth::OAuthError;
     use verona_provider::error::ErrorDetail;
     match error {
-        OAuthError::Transport => {
-            ProviderError::Network(ErrorDetail::new("OAuth connection failed"))
-        }
-        OAuthError::Unavailable => {
-            ProviderError::Server(ErrorDetail::new("OAuth issuer temporarily unavailable"))
-        }
+        OAuthError::Transport(_) => ProviderError::Network {
+            detail: ErrorDetail::new("OAuth connection failed"),
+            should_retry: None,
+        },
+        OAuthError::Unavailable => ProviderError::Server {
+            detail: ErrorDetail::new("OAuth issuer temporarily unavailable"),
+            should_retry: None,
+        },
         OAuthError::Expired | OAuthError::Refresh | OAuthError::Denied => ProviderError::Auth(
             ErrorDetail::new("OAuth authorization expired or was rejected; sign in again"),
         ),
-        _ => ProviderError::InvalidRequest(ErrorDetail::new(
-            "could not use the configured OAuth account",
-        )),
+        OAuthError::Proxy(_)
+        | OAuthError::Storage(_)
+        | OAuthError::Record
+        | OAuthError::Endpoint(_)
+        | OAuthError::Configuration
+        | OAuthError::Exchange
+        | OAuthError::Callback(_)
+        | OAuthError::Presentation
+        | OAuthError::Timeout
+        | OAuthError::Cancelled => ProviderError::InvalidRequest(ErrorDetail::new(format!(
+            "could not use the configured OAuth account: {}",
+            verona_types::error::ErrorChain::new(error)
+        ))),
     }
 }
 
@@ -431,9 +533,11 @@ impl FailureRecord {
                 Some((**decoded).clone())
             }
             InvocationFailure::Provider(_)
+            | InvocationFailure::DataRetention { .. }
             | InvocationFailure::ToolTimeout
             | InvocationFailure::Sequence(_)
-            | InvocationFailure::Incomplete => partial,
+            | InvocationFailure::Incomplete
+            | InvocationFailure::SearchWithdrawn => partial,
         };
         let ErrorInfo {
             kind,
@@ -474,6 +578,24 @@ struct Accepted {
     at: EventRef,
 }
 
+/// What preparing a request at one state gives.
+enum PreparedAt {
+    /// A frozen request, its transport and the cache breakpoints it placed.
+    Ready(Box<(PreparedInvocation, RoleProvider, Option<CachePlan>)>),
+    /// Nothing yet. The request's tools need a change first.
+    ToolsChanged(ToolChange),
+}
+
+impl PreparedAt {
+    fn ready(
+        prepared: PreparedInvocation,
+        provider: RoleProvider,
+        plan: Option<CachePlan>,
+    ) -> Self {
+        Self::Ready(Box::new((prepared, provider, plan)))
+    }
+}
+
 pub(crate) struct TurnInput {
     pub(crate) prepared: PreparedInvocation,
     pub(crate) provider: RoleProvider,
@@ -486,26 +608,29 @@ pub(crate) struct TurnInput {
 pub struct AgentLoop {
     catalogs: Arc<ToolRegistry>,
     pub(crate) hooks: crate::hooks::Hooks,
-    pub(crate) skill_catalog: Option<Arc<verona_skills::snapshot::Snapshot>>,
+    pub(crate) skill_catalog: Option<Arc<verona_skills::load::LoadSkill>>,
     pub(crate) session: Session,
     pub(crate) setup: LoopSetup,
     pub(crate) scheduler: SchedulerConfig,
     pub(crate) approval_shadow: Option<crate::decisions::shadow::Queue>,
     pub(crate) turn_shadow: Option<crate::decisions::turn::Queue>,
     pub(crate) file_watch: Option<verona_tools_fs::watch::FileWatch>,
+    /// Paths that file tools have used since the last request. The instruction
+    /// files that apply there load before the next one (#797).
+    pub(crate) reached: std::collections::BTreeSet<std::path::PathBuf>,
     pub(crate) providers: RoleProviders,
     pub(crate) steering: RunInput,
     pub(crate) questions: Arc<crate::questions::Broker>,
     pub(crate) budgets: crate::budgets::Meter,
     pub(crate) request_counts: crate::prepare::RequestCounter,
+    pub(crate) search_offers: Sent<Offer>,
+    pub(crate) edit_styles: Sent<Option<EditStyle>>,
     pub(crate) family: crate::budgets::family::Family,
     state: LoopState,
     output_schema: Option<CompiledSchema>,
-    cache_plan: Option<(
-        verona_roles::prefs::ProviderId,
-        verona_roles::prefs::ModelId,
-        CachePlan,
-    )>,
+    /// Compiled tool input schemas for checking tool call arguments (#796).
+    pub(crate) argument_schemas: SchemaCache,
+    cache_plan: Option<(verona_types::ProviderId, verona_types::ModelId, CachePlan)>,
     pub(crate) events: InvocationEvents,
 }
 
@@ -533,8 +658,7 @@ impl AgentLoop {
         setup: LoopSetup,
         ambient: Option<&Config>,
     ) -> Result<Self, LoopError> {
-        let catalog = verona_catalog::snapshot::bundled().map_err(RoleError::from)?;
-        Self::start_registered(session, setup, ambient, RoleProviders::new(catalog))
+        Starting::configured(session, &setup, ambient)?.start(setup)
     }
 
     /// Starts with the adapters and catalog that may serve a role. Also
@@ -552,27 +676,62 @@ impl AgentLoop {
         ambient: Option<&Config>,
         providers: RoleProviders,
     ) -> Result<Self, LoopError> {
+        Starting::with_providers(session, &setup, ambient, providers)?.start(setup)
+    }
+}
+
+/// A session with recorded settings, whose loop can start. Those settings
+/// choose the model of a new session, so the engine picks its preamble here,
+/// before the epoch freezes it (#1294, #1329).
+pub(crate) struct Starting {
+    pub(crate) session: Session,
+    pub(crate) providers: RoleProviders,
+    contract: Option<OutputContract>,
+    output_schema: Option<CompiledSchema>,
+}
+
+impl Starting {
+    /// The first half of [`AgentLoop::start_configured`].
+    pub(crate) fn configured(
+        session: Session,
+        setup: &LoopSetup,
+        ambient: Option<&Config>,
+    ) -> Result<Self, LoopError> {
+        let catalog = verona_catalog::snapshot::bundled().map_err(RoleError::from)?;
+        Self::registered(session, setup, ambient, RoleProviders::new(catalog))
+    }
+
+    /// The first half of [`AgentLoop::start_with_providers`].
+    pub(crate) fn with_providers(
+        session: Session,
+        setup: &LoopSetup,
+        ambient: Option<&Config>,
+        providers: RoleProviders,
+    ) -> Result<Self, LoopError> {
         if let Some(config) = ambient {
-            return Self::start_registered(session, setup, Some(config), providers);
+            return Self::registered(session, setup, Some(config), providers);
         }
         let table = verona_roles::defaults::builtin_table().map_err(RoleError::from)?;
         let defaults = verona_config::load::Loader::new()
             .defaults(table)
             .load()
             .map_err(RoleError::from)?;
-        Self::start_registered(session, setup, Some(&defaults), providers)
+        Self::registered(session, setup, Some(&defaults), providers)
     }
 
-    fn start_registered(
+    fn registered(
         mut session: Session,
-        mut setup: LoopSetup,
+        setup: &LoopSetup,
         ambient: Option<&Config>,
         mut providers: RoleProviders,
     ) -> Result<Self, LoopError> {
-        let hooks = crate::hooks::Hooks::new(session.epoch().is_none());
-        let primary = setup.adapter.info().id;
-        if providers.get(&primary.as_str().into()).is_none() {
-            providers.register(primary, setup.adapter.clone(), setup.credentials.clone());
+        let primary = crate::roles::primary_provider(&setup.adapter.info().id);
+        if providers.get(&primary).is_none() {
+            providers.register(
+                primary.clone(),
+                Arc::clone(&setup.adapter),
+                setup.credentials.clone(),
+            );
         }
         providers.restore_health(&session)?;
         let recorded = session.settings()?;
@@ -580,28 +739,43 @@ impl AgentLoop {
             .loop_config()
             .unwrap_or(&setup.config)
             .output_contract
-            .as_ref();
-        let output_schema = contract.map(OutputContract::compile).transpose()?;
+            .clone();
+        let output_schema = contract.as_ref().map(OutputContract::compile).transpose()?;
         let mut catalog_ref = recorded.catalog_ref;
         if let Some(reference) = catalog_ref {
-            let digest = verona_store::objects::Digest::from_bytes(*reference.digest());
             let bytes = session
                 .store()
-                .get(&digest)
+                .get(reference.as_digest())
                 .map_err(SettingsError::from)?
                 .bytes;
-            providers.catalog =
-                Arc::new(verona_catalog::model::Catalog::thaw(&bytes).map_err(RoleError::from)?);
+            // Roles resolve against the catalog the session recorded. Bound
+            // adapters, such as OpenAI's, lower against it as well.
+            providers.set_catalog(Arc::new(
+                verona_catalog::model::Catalog::thaw(&bytes).map_err(RoleError::from)?,
+            ));
         } else if recorded.loop_config().is_err() {
             let frozen = providers.catalog.freeze().map_err(RoleError::from)?;
-            catalog_ref = Some(session.put(&verona_store::objects::MediaType::JSON, &frozen)?);
+            catalog_ref = Some(session.put(&verona_types::MediaType::JSON, &frozen)?);
         }
-        session.initialize_settings(
-            setup.adapter.info().id,
-            &setup.config,
-            ambient,
-            catalog_ref,
-        )?;
+        session.initialize_settings(primary, &setup.config, ambient, catalog_ref)?;
+        Ok(Self {
+            session,
+            providers,
+            contract,
+            output_schema,
+        })
+    }
+
+    /// Starts the loop. A session with no epoch starts its first epoch with
+    /// the setup's preamble.
+    pub(crate) fn start(self, mut setup: LoopSetup) -> Result<AgentLoop, LoopError> {
+        let Self {
+            mut session,
+            providers,
+            contract,
+            output_schema,
+        } = self;
+        let hooks = crate::hooks::Hooks::new(session.epoch().is_none());
         if let Some(epoch) = session.epoch() {
             let configured = setup.preamble.web_search;
             let frozen = read_object(&session, epoch.preamble_ref)?;
@@ -610,7 +784,7 @@ impl AgentLoop {
             // A changed or revoked route cannot inherit permission from the
             // old epoch. Leave its original prefix intact in the store.
             if configured != setup.preamble.web_search {
-                Arc::make_mut(&mut setup.tools).unregister(verona_tools_web::search::WEB_SEARCH);
+                Arc::make_mut(&mut setup.tools).unregister(BuiltinTool::WebSearch.name());
             }
         } else if let Some(contract) = contract {
             setup.preamble.base.system.push(contract.instruction());
@@ -626,11 +800,16 @@ impl AgentLoop {
         }
         crate::scheduler::install_spill_reader(&mut setup, session.epoch().is_none())
             .map_err(ScheduleError::from)?;
-        let skill_catalog = crate::scheduler::install_skill_tool(&session, &mut setup)?;
+        let policy = crate::api::child_policy(&session)?;
+        let skill_catalog = crate::scheduler::install_skill_tool(
+            &session,
+            &mut setup,
+            policy.allows(BuiltinTool::LoadSkill.name()),
+        )?;
         if session.epoch().is_none() {
             verona_context::tool_search::declare(&mut setup.preamble.base, &setup.tools);
         }
-        crate::api::apply_child_profile(&session, &mut setup)?;
+        crate::api::apply_child_profile(policy, &session, &mut setup);
         verona_context::tool_search::install(
             &setup.preamble.base,
             setup.preamble.deferred_tools(),
@@ -638,15 +817,18 @@ impl AgentLoop {
         )
         .map_err(ScheduleError::from)?;
         catalog::record(&mut session, &setup.tools, setup.tools.source_origins())?;
-        let catalogs = setup.tools.clone();
+        let catalogs = Arc::clone(&setup.tools);
         if session.epoch().is_none() {
+            if let Some(load) = &setup.preamble.instructions {
+                crate::scheduler::record_start(&mut session, load)?;
+            }
             session.start_epoch(&setup.preamble)?;
         } else {
             catalog::restrict_to_epoch(&mut setup);
         }
         let scheduler = SchedulerConfig::default();
         providers.register_secrets(&scheduler.secrets);
-        Ok(Self {
+        Ok(AgentLoop {
             catalogs,
             hooks,
             skill_catalog,
@@ -655,20 +837,26 @@ impl AgentLoop {
             providers,
             state: LoopState::Idle,
             output_schema,
+            argument_schemas: SchemaCache::new(),
             cache_plan: None,
             events: InvocationEvents::new(),
             scheduler,
             approval_shadow: None,
             turn_shadow: None,
             file_watch: None,
+            reached: std::collections::BTreeSet::new(),
             steering: RunInput::default(),
             questions: Arc::default(),
             budgets: crate::budgets::Meter::default(),
             request_counts: crate::prepare::RequestCounter::default(),
+            search_offers: Sent::default(),
+            edit_styles: Sent::default(),
             family: crate::budgets::family::Family::default(),
         })
     }
+}
 
+impl AgentLoop {
     /// Subscribes to subsequent live invocation events. A slow receiver gets
     /// a lag notification when it falls behind the bounded channel. The
     /// journal retains invocation boundaries and the coalesced output.
@@ -712,6 +900,9 @@ impl AgentLoop {
 
     /// Runs the loop from the current context until the model ends its turn,
     /// stops for another reason, or reaches the iteration guard.
+    ///
+    /// A client gets one event for an error: the end of the failed invocation,
+    /// or otherwise an [`Ephemeral::Error`](verona_protocol::event::Ephemeral).
     ///
     /// # Errors
     ///
@@ -770,11 +961,19 @@ impl AgentLoop {
         };
         self.steering = RunInput::default();
         self.enter(LoopState::Idle);
-        if let Err(LoopError::Role(error)) = &stop {
-            self.events.role_error(&self.session, error);
+        let stop = match stop {
+            Ok(stop) => {
+                let observed = self.observe_stop(&mut stops, &stop, None, 0).await;
+                observed.map(|_| stop)
+            }
+            Err(error) => Err(error),
+        };
+        if let Err(error) = &stop
+            && !error.is_journaled()
+        {
+            self.report(self.client_error(error));
         }
         let stop = stop?;
-        self.observe_stop(&mut stops, &stop, None, 0).await?;
         Ok(RunOutcome {
             stop,
             invocations,
@@ -807,6 +1006,7 @@ impl AgentLoop {
             if self.steering.interrupted() {
                 return Ok(LoopStop::Interrupted);
             }
+            self.load_reached_instructions().await?;
             self.session.include_queued_messages()?;
             let Some((input, output, attempt, policy)) = self
                 .invoke_with_retry(invocations, operations, limit)
@@ -852,10 +1052,8 @@ impl AgentLoop {
             if let Some(reason) = self.check_budgets()? {
                 return Ok(LoopStop::BudgetLimit(reason));
             }
-            if matches!(
-                response.stop,
-                Some(StopReason::EndTurn | StopReason::StopSequence { .. })
-            ) && let Some(schema) = &self.output_schema
+            if response.stop.as_ref().is_some_and(StopReason::ends_turn)
+                && let Some(schema) = &self.output_schema
             {
                 if pending {
                     continue;
@@ -870,9 +1068,11 @@ impl AgentLoop {
                     Err(error) => return Err(error.into()),
                 }
             }
+            // A stop sequence ends the turn as `EndTurn` does, so queued user
+            // input, stop hooks and the stop-check shadow all see it.
             match response.stop {
-                Some(StopReason::EndTurn) if pending => {}
-                Some(StopReason::EndTurn) => {
+                Some(reason) if reason.ends_turn() && pending => {}
+                Some(reason) if reason.ends_turn() => {
                     let left = limit - invocations.len();
                     if let Some(stop) = self
                         .end_turn(stops, invocation_id, accepted.at, left, structured_output)
@@ -914,7 +1114,7 @@ impl AgentLoop {
 
     pub(crate) fn enter(&mut self, state: LoopState) {
         if self.state != state {
-            tracing::debug!(session = %self.session.id(), from = ?self.state, to = ?state, "loop state");
+            verona_log::debug!("loop state"; session = self.session.id(), from = self.state, to = state);
             self.state = state;
         }
     }
@@ -960,7 +1160,7 @@ impl AgentLoop {
             return Err(LoopError::InvocationActive(active.invocation_id()));
         }
         let scoped = compaction.is_none()
-            && crate::scope_tools::command(&self.setup, "scope_finish").is_some()
+            && crate::scope_tools::command(&self.setup, BuiltinTool::ScopeFinish.name()).is_some()
             && !state.context.stack()?.is_empty();
         // First measure the live path. If the status changed, include the
         // proposed entry in the estimate too. Its own cost can promote fits
@@ -972,15 +1172,24 @@ impl AgentLoop {
                 .as_ref()
                 .map(|draft| self.session.preview(std::slice::from_ref(draft)))
                 .transpose()?;
-            let (mut prepared, provider, plan) = self.prepare_at(
+            let (mut prepared, provider, plan) = match self.prepare_at(
                 choice,
                 settings,
                 compaction,
                 preview.as_ref().unwrap_or(state),
-            )?;
+            )? {
+                PreparedAt::Ready(ready) => *ready,
+                PreparedAt::ToolsChanged(change) => {
+                    self.apply_tool_change(change)?;
+                    // A new epoch holds only copies, so this request replays
+                    // nothing that could need another one. After a notice, no
+                    // paused turn ends the context.
+                    return self.prepare(choice, settings, compaction);
+                }
+            };
             let (estimate, pressure) = self.measure_input(
                 &prepared,
-                choice.provider.as_str(),
+                &choice.provider,
                 &provider.adapter.info(),
                 compaction.is_some(),
             )?;
@@ -988,7 +1197,7 @@ impl AgentLoop {
             let hard = pressure.filter(|m| m.tier == PressureTier::Hard);
             if hard.is_some() && compaction.is_some() {
                 return Err(LoopError::Compaction(
-                    "the calibrated compaction request exceeds the role's input budget".into(),
+                    "the calibrated compaction request exceeds the role's input budget",
                 ));
             }
             if scoped && hard.is_none() && (notice.is_none() || shown != tier) {
@@ -1031,7 +1240,7 @@ impl AgentLoop {
         settings: &SessionSettings,
         compaction: Option<&crate::compaction::Pending>,
         state: &SessionState,
-    ) -> Result<(PreparedInvocation, RoleProvider, Option<CachePlan>), LoopError> {
+    ) -> Result<PreparedAt, LoopError> {
         let session = &self.session;
         let epoch = session.epoch().ok_or(LoopError::NoEpoch)?;
         let path = state.context.head().ok_or(LoopError::NoEpoch)?;
@@ -1043,15 +1252,25 @@ impl AgentLoop {
             .revision
             .or(state.session.created_by)
             .ok_or(LoopError::NoControlRevision)?;
+        #[expect(
+            clippy::expect_used,
+            reason = "the resolver chooses only among registered providers"
+        )]
         let provider = self
             .providers
             .get(&choice.provider)
             .expect("the resolver selected a registered transport")
             .clone();
         let adapter_id = provider.adapter.info().id;
-        let mut model = model_config(&settings.loop_config()?.model, choice, &adapter_id)?;
+        let mut model = model_config(&settings.loop_config()?.model, choice, &*provider.adapter)?;
+        let dialect = provider.adapter.dialect(&model.model);
         if let Some(pending) = compaction {
-            pending.configure(&mut model, &self.providers.catalog, choice);
+            pending.configure(
+                &mut model,
+                &self.providers.catalog,
+                choice,
+                &dialect.extras_key(&adapter_id),
+            );
         } else if self.providers.supports_structured_output(choice) {
             model.output_schema = self.output_schema.as_ref().map(|s| s.schema().clone());
         }
@@ -1075,24 +1294,30 @@ impl AgentLoop {
             }
             _ => CachePlacement::new(),
         };
-        let placement = if adapter_id.as_str() == verona_provider_anthropic::lower::PROVIDER {
-            placement.with_ttl(crate::controls::anthropic_cache_ttl(&settings.ambient)?)
-        } else {
-            placement
+        // The lifetime is a Messages `cache_control` field, so it applies to
+        // every Messages adapter. As of December 2026, Bedrock accepts the
+        // 1-hour lifetime for every Claude model its catalog maps, and Vertex
+        // AI for every Claude model except some Claude 3 models, which reject
+        // it. The setting is opt-in, so the host chooses it per deployment.
+        let placement = match dialect {
+            WireDialect::Messages => {
+                placement.with_ttl(crate::controls::recorded_cache_ttl(&settings.ambient)?)
+            }
+            WireDialect::Responses | WireDialect::ChatCompletions | WireDialect::Gemini => {
+                placement
+            }
         };
         if let Some(pending) = compaction {
             let catalog_model = self
                 .providers
                 .catalog
-                .get(choice.provider.as_str(), choice.model.as_str())
+                .get(&choice.provider, &choice.model)
                 .ok_or_else(|| {
-                    LoopError::Compaction(
-                        "the selected compaction model has no catalog limits".into(),
-                    )
+                    LoopError::Compaction("the selected compaction model has no catalog limits")
                 })?;
             let selection =
                 pending.selection(self, &input, &provider.adapter.info(), catalog_model)?;
-            let prepared = crate::prepare::freeze_selection(
+            let prepared = freeze_selection(
                 &input,
                 selection,
                 &crate::prepare::NoHooks,
@@ -1100,15 +1325,18 @@ impl AgentLoop {
                 session.store(),
                 Some(resolution_ref),
             )?;
-            return Ok((prepared, provider, None));
+            return Ok(PreparedAt::ready(prepared, provider, None));
         }
         let mut selection = build_request(
             &input,
             &StoreMaterializer::new(session.store())
                 .with_state(state)
-                .with_adapter(&adapter_id),
+                .with_dialect(dialect),
         )?;
-        self.select_web_search(&mut selection.request, &adapter_id)?;
+        let changed = self.select_tools(&mut selection, &input, choice, &provider, state)?;
+        if let Some(change) = changed {
+            return Ok(PreparedAt::ToolsChanged(change));
+        }
         let prepared = freeze_selection(
             &input,
             selection,
@@ -1117,7 +1345,7 @@ impl AgentLoop {
             session.store(),
             Some(resolution_ref),
         )?;
-        Ok((prepared, provider, placement.into_plan()))
+        Ok(PreparedAt::ready(prepared, provider, placement.into_plan()))
     }
 
     /// Commits the frozen input and the intent to dispatch it, before
@@ -1171,26 +1399,48 @@ impl AgentLoop {
         })
     }
 
+    /// The credentials for one dispatch, within its deadline.
+    async fn dispatch_credentials(
+        &mut self,
+        dispatch: Dispatch,
+        provider_id: &verona_types::ProviderId,
+        provider: &RoleProvider,
+    ) -> Result<Credentials, Box<StreamFailure>> {
+        let credentials = dispatch
+            .deadline
+            .wait(self.stream_credentials(dispatch.invocation, provider_id, provider))
+            .await
+            .ok_or_else(|| StreamFailure::new(InvocationFailure::ToolTimeout, None))?
+            .map_err(|error| StreamFailure::new(InvocationFailure::Provider(error), None))?;
+        if dispatch.deadline.elapsed() {
+            return Err(StreamFailure::new(InvocationFailure::ToolTimeout, None));
+        }
+        Ok(credentials)
+    }
+
     /// Resolves a registered OAuth account again immediately before dispatch.
     async fn stream_credentials(
         &mut self,
         invocation: InvocationId,
-        provider_id: &verona_roles::prefs::ProviderId,
+        provider_id: &verona_types::ProviderId,
         provider: &RoleProvider,
     ) -> Result<Credentials, ProviderError> {
         let Some(account) = self.providers.oauth_account(provider_id) else {
             return Ok(provider.credentials.clone());
         };
         let refresh = tokio::task::spawn_blocking(move || account.access_token());
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the worker's error says that it panicked or that the runtime stops, and a panic can hold any text"
+        )]
         let token = self
             .steering
             .wait(&mut self.session, Some(invocation), refresh)
             .await
             .ok_or(ProviderError::Cancelled)?
-            .map_err(|_| {
-                ProviderError::Server(verona_provider::error::ErrorDetail::new(
-                    "OAuth credential worker stopped",
-                ))
+            .map_err(|_| ProviderError::Server {
+                detail: verona_provider::error::ErrorDetail::new("OAuth credential worker stopped"),
+                should_retry: None,
             })?
             .map_err(|error| oauth_failure(&error))?
             .ok_or_else(|| {
@@ -1198,72 +1448,100 @@ impl AgentLoop {
                     "OAuth authorization is unavailable; sign in again",
                 ))
             })?;
-        let access = verona_credentials::secret::ExposeSecret::expose_secret(&token);
-        self.scheduler.secrets.add_credential(access);
-        Ok(Credentials::BearerToken(
-            verona_provider::adapter::Secret::new(access),
-        ))
+        self.scheduler.secrets.add_credential(&token);
+        Ok(Credentials::BearerToken(token))
     }
 
     /// Sends the request and rebuilds the response. On failure, returns why
     /// and what was decoded before it.
+    ///
+    /// The user can rule out hosted search while the request waits for its
+    /// credentials, and also later, because an adapter can hold it back, for
+    /// example in its rate-limit queue. So a request that offers hosted search
+    /// is checked before it goes to the adapter, and then after each command
+    /// until its answer starts (#1222).
+    ///
+    /// A call that a tool call started passes that call's token as `owner`.
+    /// The stream then listens on a child of it, so cancelling the tool call
+    /// also stops its model call, while stopping the stream leaves the tool
+    /// call's token alone.
     pub(crate) async fn stream(
         &mut self,
         dispatch: Dispatch,
         lowered: LoweredRequest,
-        provider_id: &verona_roles::prefs::ProviderId,
+        provider_id: &verona_types::ProviderId,
         provider: &RoleProvider,
-    ) -> Result<DecodedResponse, Box<StreamFailure>> {
+        owner: Option<&CancellationToken>,
+    ) -> Result<Result<DecodedResponse, Box<StreamFailure>>, LoopError> {
         let invocation = dispatch.invocation;
-        let credentials = dispatch
-            .deadline
-            .wait(self.stream_credentials(invocation, provider_id, provider))
+        let withdrawn = || {
+            Ok(Err(StreamFailure::new(
+                InvocationFailure::SearchWithdrawn,
+                None,
+            )))
+        };
+        let credentials = match self
+            .dispatch_credentials(dispatch, provider_id, provider)
             .await
-            .ok_or_else(|| StreamFailure::new(InvocationFailure::ToolTimeout, None))?
-            .map_err(|error| StreamFailure::new(InvocationFailure::Provider(error), None))?;
-        if dispatch.deadline.elapsed() {
-            return Err(StreamFailure::new(InvocationFailure::ToolTimeout, None));
+        {
+            Ok(credentials) => credentials,
+            Err(failure) => return Ok(Err(failure)),
+        };
+        if self.search_withdrawn(invocation)? {
+            return withdrawn();
         }
-        let cancel = CancelToken::new();
+        let cancel = owner.map_or_else(CancellationToken::new, CancellationToken::child_token);
         let mut events = provider
             .adapter
             .stream(lowered, credentials, cancel.clone());
         let mut accumulator = ResponseAccumulator::new();
+        let mut answered = false;
         loop {
             let decoded = |accumulator: &ResponseAccumulator| {
                 let snapshot = accumulator.snapshot();
                 (snapshot != DecodedResponse::default()).then_some(snapshot)
             };
-            let Some(event) = dispatch
+            let Some(waited) = dispatch
                 .deadline
                 .wait(
                     self.steering
-                        .wait(&mut self.session, Some(invocation), events.next()),
+                        .step(&mut self.session, Some(invocation), events.next()),
                 )
                 .await
                 .flatten()
             else {
                 cancel.cancel();
-                return Err(StreamFailure::new(
+                return Ok(Err(StreamFailure::new(
                     InvocationFailure::stopped(self.steering.interrupted()),
                     decoded(&accumulator),
-                ));
+                )));
+            };
+            let event = match waited {
+                Waited::Done(event) => event,
+                Waited::Command => {
+                    if !answered && self.search_withdrawn(invocation)? {
+                        cancel.cancel();
+                        return withdrawn();
+                    }
+                    continue;
+                }
             };
             let Some(event) = event else { break };
+            answered = true;
             let event = match event {
                 Ok(event) => event,
                 Err(error) => {
-                    return Err(StreamFailure::new(
-                        InvocationFailure::Provider(error),
+                    return Ok(Err(StreamFailure::new(
+                        InvocationFailure::reported(provider_id, error),
                         decoded(&accumulator),
-                    ));
+                    )));
                 }
             };
             if let Err(error) = accumulator.apply(&event) {
-                return Err(StreamFailure::new(
+                return Ok(Err(StreamFailure::new(
                     InvocationFailure::Sequence(error),
                     decoded(&accumulator),
-                ));
+                )));
             }
             // Only the tool can validate and publish its model's output.
             if dispatch.operation.is_none() || matches!(event, ProviderEvent::Usage(_)) {
@@ -1272,14 +1550,14 @@ impl AgentLoop {
             }
         }
         let response = accumulator.finish();
-        if response.is_complete() {
+        Ok(if response.is_complete() {
             Ok(response)
         } else {
             Err(StreamFailure::new(
                 InvocationFailure::Incomplete,
                 Some(response),
             ))
-        }
+        })
     }
 
     /// Commits `invocation.failed` with a record of why.
@@ -1486,30 +1764,27 @@ pub(crate) fn result_blocks(result: &ToolResult) -> Vec<ContentBlock> {
     let mut blocks: Vec<ContentBlock> = result
         .content
         .iter()
-        .filter_map(|content| match content {
-            ToolContent::Text { text } => Some(ContentBlock::text(text.clone())),
-            ToolContent::Image { media_type, data } => Some(ContentBlock::Image(ImageBlock {
+        .map(|content| match content {
+            ToolContent::Text { text } => ContentBlock::text(text.clone()),
+            ToolContent::Image { media_type, data } => ContentBlock::Image(ImageBlock {
                 source: MediaSource::Base64 {
                     media_type: media_type.clone(),
                     data: data.clone(),
                 },
-            })),
+            }),
             ToolContent::Document {
                 media_type,
                 data,
                 title,
-            } => Some(ContentBlock::Document(
-                verona_content::block::DocumentBlock {
-                    source: MediaSource::Base64 {
-                        media_type: media_type.clone(),
-                        data: data.clone(),
-                    },
-                    title: Some(title.clone()),
-                    context: None,
-                    enable_citations: false,
+            } => ContentBlock::Document(verona_content::block::DocumentBlock {
+                source: MediaSource::Base64 {
+                    media_type: media_type.clone(),
+                    data: data.clone(),
                 },
-            )),
-            _ => None,
+                title: Some(title.clone()),
+                context: None,
+                enable_citations: false,
+            }),
         })
         .collect();
     if blocks.is_empty()
@@ -1518,6 +1793,62 @@ pub(crate) fn result_blocks(result: &ToolResult) -> Vec<ContentBlock> {
         blocks.push(ContentBlock::text(structured.to_string()));
     }
     blocks
+}
+
+/// The credential that [`every_tool_output`] puts in each text field and in
+/// the image's decoded bytes.
+#[cfg(test)]
+pub(crate) const FIXTURE_SECRET: &str = "fixture_secret";
+
+/// Tool results that together hold every `ToolContent` and `ClientRendering`
+/// variant: one result per rendering, each with one block of every content
+/// kind.
+#[cfg(test)]
+pub(crate) fn every_tool_output() -> Vec<ToolResult> {
+    use base64::prelude::{BASE64_STANDARD, Engine as _};
+    use verona_tools::result::{ClientRendering, FileDiff};
+
+    let content = vec![
+        ToolContent::text(format!("text {FIXTURE_SECRET}")),
+        ToolContent::image(
+            verona_types::MediaType::IMAGE_PNG,
+            BASE64_STANDARD.encode(format!("image {FIXTURE_SECRET}")),
+        ),
+        ToolContent::Document {
+            media_type: verona_types::MediaType::TEXT_PLAIN,
+            data: BASE64_STANDARD.encode("plain document"),
+            title: format!("{FIXTURE_SECRET}.txt"),
+        },
+    ];
+    let renderings = vec![
+        ClientRendering::Text {
+            text: format!("text {FIXTURE_SECRET}"),
+        },
+        ClientRendering::Markdown {
+            text: format!("*{FIXTURE_SECRET}*"),
+        },
+        ClientRendering::Diff {
+            files: vec![FileDiff::new(
+                format!("{FIXTURE_SECRET}.rs"),
+                format!("+{FIXTURE_SECRET}\n"),
+            )],
+        },
+    ];
+    // These patterns stop being irrefutable when a variant is added, so the
+    // lists above must grow with it.
+    for part in &content {
+        let (ToolContent::Text { .. } | ToolContent::Image { .. } | ToolContent::Document { .. }) =
+            part;
+    }
+    for rendering in &renderings {
+        let (ClientRendering::Text { .. }
+        | ClientRendering::Markdown { .. }
+        | ClientRendering::Diff { .. }) = rendering;
+    }
+    renderings
+        .into_iter()
+        .map(|rendering| ToolResult::new(content.clone()).with_rendering(rendering))
+        .collect()
 }
 
 #[cfg(test)]
@@ -1530,12 +1861,13 @@ mod tests {
     use verona_content::block::ToolResultBlock;
     use verona_content::item::Role;
     use verona_model::apply::AnyEvent;
-    use verona_model::id::{Seq, SequentialIdGen, SessionId};
+    use verona_model::id::{IdGen as _, Seq, SequentialIdGen, SessionId};
     use verona_model::operation::OperationState;
     use verona_model::session::SessionRenamed;
-    use verona_model::state::SessionState;
     use verona_provider::error::ErrorDetail;
-    use verona_provider::request::{Preamble, SystemBlock, ToolDefinition};
+    use verona_provider::request::{
+        Preamble, PreambleSource, RequestSourceRef, SystemBlock, ToolDefinition,
+    };
     use verona_store::journal::SqliteJournal;
     use verona_store::objects::MemoryObjectStore;
     use verona_testkit::scripted::{Matcher, Script, ScriptedProvider, Turn};
@@ -1544,9 +1876,44 @@ mod tests {
     use verona_tools::registry::ToolOrigin;
     use verona_tools::result::ToolError;
     use verona_tools::tool::Tool;
+    use verona_types::error::ErrorChain;
+    use verona_types::{BilledTokens, BlockIndex};
 
     use super::*;
     use crate::session::SessionEnv;
+
+    /// The journal's record and the client's error keep the bytes they had
+    /// when the request id was a plain string.
+    #[test]
+    fn a_request_id_keeps_its_text_in_the_journal_and_for_the_client() {
+        let failure = InvocationFailure::Provider(ProviderError::Overloaded {
+            detail: ErrorDetail {
+                request_id: Some("req_1".into()),
+                ..ErrorDetail::new("busy")
+            },
+            retry_after: None,
+            should_retry: None,
+        });
+        let stored =
+            r#"{"message":"provider overloaded: busy","kind":"overloaded","request_id":"req_1"}"#;
+        let record = FailureRecord::of(&failure, None);
+        assert_eq!(serde_json::to_string(&record).unwrap(), stored);
+        let read: FailureRecord = serde_json::from_str(stored).unwrap();
+        assert_eq!(read, record);
+        let InvocationOutcome::Failed { error } = read.outcome() else {
+            panic!("expected a failure");
+        };
+        assert_eq!(
+            serde_json::to_string(&error).unwrap(),
+            r#"{"kind":"overloaded","message":"provider overloaded: busy","request_id":"req_1"}"#
+        );
+
+        // A failure without an id writes no key, and reads back without one.
+        let bare = r#"{"message":"provider overloaded: busy","kind":"overloaded"}"#;
+        let read: FailureRecord = serde_json::from_str(bare).unwrap();
+        assert_eq!(read.request_id, None);
+        assert_eq!(serde_json::to_string(&read).unwrap(), bare);
+    }
 
     /// Reads a file that always says hello, in the environment the loop
     /// supplies.
@@ -1651,16 +2018,18 @@ mod tests {
                 .register(ToolOrigin::Builtin, Arc::new(Read))
                 .expect("register read");
             tools
-                .register(ToolOrigin::Builtin, meddle.clone())
+                .register(ToolOrigin::Builtin, Arc::<Meddle>::clone(&meddle))
                 .expect("register meddle");
             let preamble = RequestPreamble::from(Preamble {
-                system: vec![SystemBlock::new("preamble:system:0", "Be brief.")],
+                system: vec![SystemBlock::new(PreambleSource::System(0), "Be brief.")],
                 tools: tools
                     .definitions()
                     .into_iter()
                     .map(|tool| {
+                        let source =
+                            RequestSourceRef::preamble(PreambleSource::Tool(tool.name.as_str()));
                         ToolDefinition::function(
-                            format!("preamble:tool:{}", tool.name),
+                            source,
                             tool.name,
                             tool.description,
                             tool.input_schema,
@@ -1672,7 +2041,7 @@ mod tests {
             let session = Session::create(env.clone()).expect("create");
             *meddle.target.lock().expect("lock") = Some((env.clone(), session.id()));
             let setup = LoopSetup {
-                adapter: provider.clone(),
+                adapter: Arc::<ScriptedProvider>::clone(&provider),
                 credentials: Credentials::None,
                 tools: Arc::new(tools),
                 preamble,
@@ -1704,7 +2073,7 @@ mod tests {
         fn journal_head(&self) -> Seq {
             self.env
                 .journal
-                .head(&self.agent.session().id().to_string())
+                .head(&self.agent.session().id())
                 .expect("head")
         }
 
@@ -1888,6 +2257,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn loop_events_follow_each_transition_with_the_canonical_session_id() {
+        use crate::diagnostics::tests::{ALL_EVENTS, observe};
+        let mut h = Harness::new(two_round_trips(), 10);
+        let check = observe(ALL_EVENTS, "verona_core::r#loop", "DEBUG");
+        h.agent.enter(LoopState::Idle);
+        assert_eq!(h.agent.run().await.expect("run").stop, LoopStop::EndTurn);
+        let session = h.agent.session().id().to_string();
+        let states = [
+            "Idle",
+            "Preparing",
+            "Streaming",
+            "Committing",
+            "RunningOperations",
+            "Preparing",
+            "Streaming",
+            "Committing",
+            "RunningOperations",
+            "Preparing",
+            "Streaming",
+            "Committing",
+            "Idle",
+        ];
+        let events: Vec<_> = states
+            .windows(2)
+            .map(|pair| {
+                json!({
+                    "message": "loop state", "session": session, "from": pair[0], "to": pair[1],
+                })
+            })
+            .collect();
+        check(&events, &["a.txt", "b.txt"]);
+    }
+
+    #[tokio::test]
     async fn two_tool_round_trips_then_a_final_answer() {
         let mut h = Harness::new(two_round_trips(), 10);
         let outcome = h.agent.run().await.expect("run");
@@ -1943,7 +2346,7 @@ mod tests {
         assert_eq!(live[5].1, None);
 
         let result = tool_result(&live[2].2);
-        assert_eq!(result.call_id, "call_1");
+        assert_eq!(result.call_id.as_str(), "call_1");
         assert_eq!(result.content, [ContentBlock::text("a.txt says hello")]);
         assert!(!result.is_error);
         assert_eq!(
@@ -2015,10 +2418,9 @@ mod tests {
 
         let mut receiver = h.agent.subscribe();
         let error = h.agent.run().await.expect_err("the head moved");
-        assert!(
-            receiver.try_recv().is_err(),
-            "a refused append published a start"
-        );
+        let event = receiver.try_recv().expect("the error of the turn");
+        assert_eq!(event.kind(), "error", "a refused append published a start");
+        assert!(receiver.try_recv().is_err(), "the error came twice");
         assert!(error.is_head_conflict(), "{error}");
         assert_eq!(h.agent.state(), LoopState::Idle);
         assert_eq!(h.state(), &before);
@@ -2090,8 +2492,9 @@ mod tests {
 
     #[test]
     fn transient_oauth_refresh_errors_enter_the_transport_retry_policy() {
-        use verona_credentials::oauth::OAuthError;
-        for error in [OAuthError::Transport, OAuthError::Unavailable] {
+        use verona_credentials::oauth::{OAuthError, TransportFailure};
+        let refused = OAuthError::Transport(TransportFailure::Refused);
+        for error in [refused, OAuthError::Unavailable] {
             assert!(oauth_failure(&error).is_retryable());
         }
         for error in [OAuthError::Denied, OAuthError::Expired, OAuthError::Refresh] {
@@ -2099,6 +2502,85 @@ mod tests {
             assert!(matches!(error, ProviderError::Auth(_)));
             assert!(!error.is_retryable());
         }
+    }
+
+    /// The text that clients and the journal get says why the account could
+    /// not be used (#791).
+    #[test]
+    fn an_oauth_account_that_cannot_be_read_says_why() {
+        use verona_credentials::{
+            keychain::{KeychainFailure, StoreError},
+            oauth::OAuthError,
+        };
+        let locked = StoreError::Keychain(KeychainFailure::NoAccess);
+        let refused = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        for (error, reason) in [
+            (locked.into(), "the OS keychain is locked or denied access"),
+            (
+                StoreError::Files(refused).into(),
+                "cannot access private credential storage: permission denied",
+            ),
+            (
+                OAuthError::Record,
+                "the stored OAuth credential is invalid; sign in again",
+            ),
+        ] {
+            let failure = InvocationFailure::Provider(oauth_failure(&error));
+            let info = stream::failure_info(&failure);
+            assert_eq!(info.kind, ErrorKind::InvalidRequest);
+            assert_eq!(
+                info.message,
+                format!("invalid request: could not use the configured OAuth account: {reason}")
+            );
+        }
+    }
+
+    /// A message leaves its cause to `source()`, and the text that the
+    /// journal and clients get still names it once.
+    #[test]
+    fn failures_show_their_causes_once() {
+        let sequence = InvocationFailure::Sequence(EventSequenceError::UnknownBlock {
+            index: BlockIndex::new(3),
+        });
+        assert_eq!(
+            sequence.to_string(),
+            "the response stream broke its contract"
+        );
+        let interrupted = InvocationFailure::Provider(ProviderError::StreamInterrupted {
+            cause: Box::new(ProviderError::Network {
+                detail: ErrorDetail::new("connection reset"),
+                should_retry: None,
+            }),
+            decoded: Box::default(),
+        });
+        for (failure, shown) in [
+            (
+                sequence,
+                "the response stream broke its contract: block 3 was never started",
+            ),
+            (
+                interrupted,
+                "stream interrupted: network error: connection reset",
+            ),
+        ] {
+            assert_eq!(FailureRecord::of(&failure, None).message, shown);
+            let invocation = SequentialIdGen::new().next_id();
+            let error = LoopError::Invocation {
+                invocation,
+                reason: failure,
+            };
+            assert_eq!(error.to_string(), format!("invocation {invocation} failed"));
+            assert_eq!(
+                ErrorChain::new(&error).to_string(),
+                format!("invocation {invocation} failed: {shown}")
+            );
+        }
+        let lock = LoopError::BudgetLock(std::io::Error::other("access denied"));
+        assert_eq!(lock.to_string(), "could not lock the session family budget");
+        assert_eq!(
+            ErrorChain::new(&lock).to_string(),
+            "could not lock the session family budget: access denied"
+        );
     }
 
     #[tokio::test]
@@ -2134,6 +2616,32 @@ mod tests {
         assert_eq!(outcome.stop, LoopStop::EndTurn);
     }
 
+    #[tokio::test]
+    async fn a_refusal_for_data_retention_names_the_setting_of_its_provider() {
+        let refusal = ProviderError::InvalidRequest(ErrorDetail {
+            code: Some(DATA_RETENTION_REQUIRED.to_owned()),
+            request_id: Some("req_1".into()),
+            ..ErrorDetail::new("turn retention on")
+        });
+        let mut h = Harness::new(Script::new().turn(Turn::error(refusal)), 10);
+        let error = h.agent.run().await.expect_err("the model was refused");
+        let LoopError::Invocation { invocation, .. } = error else {
+            panic!("not an invocation failure: {error}");
+        };
+        let failed = h.state().invocations.get(invocation).expect("invocation");
+        let reference = failed.error_ref.expect("a failure record");
+        let record: FailureRecord = read_object(h.agent.session(), reference).expect("readable");
+        assert_eq!(
+            record.message,
+            "the provider must keep data to serve this model; a new session avoids such models \
+             when your user configuration sets providers.scripted.data_policy.retention = \
+             \"zero\", unless providers.scripted.data_policy.zero_retention_models lists them: \
+             invalid request: turn retention on"
+        );
+        assert_eq!(record.kind, ErrorKind::InvalidRequest);
+        assert_eq!(record.request_id, Some("req_1".into()));
+    }
+
     fn budget(agent: &mut AgentLoop, setting: &str) {
         let config = verona_config::load::Loader::new()
             .flag(setting)
@@ -2147,13 +2655,14 @@ mod tests {
         let reader = crate::api::SessionReader::open(&h.env, h.agent.session.id()).unwrap();
         reader
             .subscribe(Seq::ZERO)
+            .await
             .unwrap()
             .try_collect::<Vec<_>>()
             .await
             .unwrap()
             .into_iter()
             .filter_map(|event| match event {
-                verona_protocol::event::ClientEvent::Durable(e) => match e.event {
+                ClientEvent::Durable(e) => match e.event {
                     verona_protocol::event::Durable::Notice(n) => Some(n.text),
                     _ => None,
                 },
@@ -2167,9 +2676,9 @@ mod tests {
         use crate::budgets::{BudgetStop, Metric};
         use verona_provider::event::Usage;
         let counts = |input, output, cache| Usage {
-            input_tokens: Some(input),
-            output_tokens: Some(output),
-            cache_read_tokens: Some(cache),
+            input_tokens: Some(BilledTokens::new(input)),
+            output_tokens: Some(BilledTokens::new(output)),
+            cache_read_tokens: Some(BilledTokens::new(cache)),
             ..Default::default()
         };
         let turn = Turn::new().usage(counts(3, 2, 3)).text("first");
@@ -2252,7 +2761,7 @@ mod tests {
                         h.agent = AgentLoop::start(s, h.agent.setup.clone()).unwrap();
                     }
                     h.provider.push(Turn::new().usage(verona_provider::event::Usage {
-                        input_tokens: Some(input), output_tokens: Some(output), ..Default::default()
+                        input_tokens: Some(BilledTokens::new(input)), output_tokens: Some(BilledTokens::new(output)), ..Default::default()
                     }).text("done"));
                     h.agent.submit(&Item::text(Role::User, "another run")).unwrap();
                     assert_eq!(h.agent.run().await.unwrap().stop, LoopStop::EndTurn);
@@ -2302,12 +2811,14 @@ mod tests {
 
     #[tokio::test]
     async fn session_usage_prices_recorded_responses_and_partial_failures_once() {
+        use crate::api::SessionReader;
         use verona_catalog::snapshot::from_models_dev_value;
         use verona_provider::event::Usage;
+        use verona_types::Usd;
         let counts = Usage {
-            input_tokens: Some(250_000),
-            cache_read_tokens: Some(500_000),
-            output_tokens: Some(1),
+            input_tokens: Some(BilledTokens::new(250_000)),
+            cache_read_tokens: Some(BilledTokens::new(500_000)),
+            output_tokens: Some(BilledTokens::new(1)),
             ..Usage::default()
         };
         let script = Script::new()
@@ -2316,7 +2827,7 @@ mod tests {
                     .model("served")
                     .usage(counts.clone())
                     .usage(Usage {
-                        output_tokens: Some(125_000),
+                        output_tokens: Some(BilledTokens::new(125_000)),
                         ..Usage::default()
                     })
                     .text("first"),
@@ -2325,8 +2836,8 @@ mod tests {
                 Turn::new()
                     .model("served")
                     .usage(Usage {
-                        input_tokens: Some(0),
-                        output_tokens: Some(125_000),
+                        input_tokens: Some(BilledTokens::ZERO),
+                        output_tokens: Some(BilledTokens::new(125_000)),
                         ..Usage::default()
                     })
                     .interrupt_after(
@@ -2341,14 +2852,18 @@ mod tests {
         let catalog = from_models_dev_value(json!({"scripted":{"models":{
             "served": {"limit":{"context":1000,"output":20},"cost":{"input":4,"output":16,"cache_read":1}}
         }}}), None).unwrap();
-        let usage = reader.usage().unwrap();
+        let usage = reader.offload(SessionReader::usage).await.unwrap();
         let first = &usage.invocations[&a.invocations[0]];
         assert_eq!(
-            (&*first.role, &*first.provider, &*first.model),
+            (
+                first.role.as_str(),
+                first.provider.as_str(),
+                first.model.as_str()
+            ),
             ("main", "scripted", "served")
         );
-        assert_eq!(first.usage.output_tokens, Some(125_000));
-        assert_eq!(usage.total(&catalog).cost_usd, Some(3.5));
+        assert_eq!(first.usage.output_tokens, Some(BilledTokens::new(125_000)));
+        assert_eq!(usage.total(&catalog).cost_usd.map(Usd::get), Some(3.5));
         h.agent.submit(&Item::text(Role::User, "again")).unwrap();
         let LoopError::Invocation {
             invocation: failed, ..
@@ -2356,20 +2871,29 @@ mod tests {
         else {
             panic!("expected a recorded partial failure")
         };
-        let usage = reader.usage().unwrap();
-        assert_eq!(usage.invocations[&failed].cost_usd(&catalog), Some(2.0));
-        assert_eq!(usage.total(&catalog).cost_usd, Some(5.5));
+        let usage = reader.offload(SessionReader::usage).await.unwrap();
+        assert_eq!(
+            usage.invocations[&failed].cost_usd(&catalog).map(Usd::get),
+            Some(2.0)
+        );
+        assert_eq!(usage.total(&catalog).cost_usd.map(Usd::get), Some(5.5));
         h.agent.submit(&Item::text(Role::User, "one more")).unwrap();
         let c = h.agent.run().await.unwrap();
-        let usage = reader.usage().unwrap();
-        assert_eq!(usage.invocations[&c.invocations[0]].model, "unlisted");
+        let usage = reader.offload(SessionReader::usage).await.unwrap();
         assert_eq!(
-            usage.for_invocations(&catalog, &a.invocations).cost_usd,
+            usage.invocations[&c.invocations[0]].model.as_str(),
+            "unlisted"
+        );
+        assert_eq!(
+            usage
+                .for_invocations(&catalog, &a.invocations)
+                .cost_usd
+                .map(Usd::get),
             Some(3.5)
         );
         assert_eq!(usage.by_role(&catalog)["main"].cost_usd, None);
-        let cold = crate::api::SessionReader::open(&h.env, h.agent.session().id()).unwrap();
-        assert_eq!(cold.usage().unwrap(), usage);
+        let cold = SessionReader::open(&h.env, h.agent.session().id()).unwrap();
+        assert_eq!(cold.offload(SessionReader::usage).await.unwrap(), usage);
     }
 
     #[tokio::test]
@@ -2383,11 +2907,11 @@ mod tests {
                     .text("Hi")
                     .tool_call("c1", "read", json!({"path":"a"}))
                     .usage(Usage {
-                        input_tokens: Some(5),
+                        input_tokens: Some(BilledTokens::new(5)),
                         ..Usage::default()
                     })
                     .usage(Usage {
-                        output_tokens: Some(2),
+                        output_tokens: Some(BilledTokens::new(2)),
                         ..Usage::default()
                     })
                     .delay(std::time::Duration::from_millis(20)),
@@ -2423,7 +2947,7 @@ mod tests {
                     .find(|r| r.seq == durable.seq)
                     .expect("journal row");
                 assert_eq!(durable.id, row.id);
-                assert_eq!(durable.recorded_at_ms, row.recorded_at.as_millis());
+                assert_eq!(durable.recorded_at_ms, row.recorded_at);
                 assert_eq!(
                     row.kind.as_str(),
                     match event.kind() {
@@ -2512,59 +3036,69 @@ mod tests {
 
     #[tokio::test]
     async fn steering_receives_now_and_presents_in_order_after_the_turn() {
-        let script = Script::new()
-            .turn(
-                Turn::new()
-                    .text("First answer")
-                    .delay(std::time::Duration::from_millis(80)),
-            )
-            .turn(
-                Turn::new()
-                    .expect(Matcher::contains_text("Revise the plan"))
-                    .text("Revised."),
-            );
-        let mut h = Harness::new(script, 4);
-        let steering = h.agent.steering();
-        let env = h.env.clone();
-        let session = h.agent.session.id();
-        let (run, message) = tokio::join!(h.agent.run(), async {
-            let id = steering
-                .send(
-                    Item::text(Role::User, "Revise the plan"),
-                    Some("revision".into()),
+        // A stop sequence ends the turn as `EndTurn` does, so a message
+        // queued during either continues the same run.
+        for stop in [
+            StopReason::EndTurn,
+            StopReason::StopSequence {
+                sequence: Some("</answer>".into()),
+            },
+        ] {
+            let script = Script::new()
+                .turn(
+                    Turn::new()
+                        .text("First answer")
+                        .stop(stop)
+                        .delay(std::time::Duration::from_millis(80)),
                 )
-                .await
+                .turn(
+                    Turn::new()
+                        .expect(Matcher::contains_text("Revise the plan"))
+                        .text("Revised."),
+                );
+            let mut h = Harness::new(script, 4);
+            let steering = h.agent.steering();
+            let env = h.env.clone();
+            let session = h.agent.session.id();
+            let (run, message) = tokio::join!(h.agent.run(), async {
+                let id = steering
+                    .send(
+                        Item::text(Role::User, "Revise the plan"),
+                        Some("revision".into()),
+                    )
+                    .await
+                    .unwrap();
+                let observing = Session::open(env, session).unwrap();
+                let queued = observing.state().inbox.get(id).unwrap();
+                assert_eq!(queued.presented_in, []);
+                assert!(queued.handled.is_none());
+                assert!(
+                    observing
+                        .state()
+                        .invocations
+                        .records()
+                        .any(|r| is_active(r.status))
+                );
+                id
+            });
+            let outcome = run.unwrap();
+            assert_eq!(outcome.stop, LoopStop::EndTurn);
+            assert_eq!(outcome.invocations.len(), 2);
+            let message = h.state().inbox.get(message).unwrap();
+            assert_eq!(message.presented_in, outcome.invocations[1..]);
+            assert!(message.handled.is_none());
+            let row = h
+                .env
+                .journal
+                .read_events(&session, Seq::ZERO)
+                .unwrap()
+                .into_iter()
+                .find(|r| r.id == message.received_by.event_id)
                 .unwrap();
-            let observing = Session::open(env, session).unwrap();
-            let queued = observing.state().inbox.get(id).unwrap();
-            assert_eq!(queued.presented_in, []);
-            assert!(queued.handled.is_none());
-            assert!(
-                observing
-                    .state()
-                    .invocations
-                    .records()
-                    .any(|r| is_active(r.status))
-            );
-            id
-        });
-        let outcome = run.unwrap();
-        assert_eq!(outcome.stop, LoopStop::EndTurn);
-        assert_eq!(outcome.invocations.len(), 2);
-        let message = h.state().inbox.get(message).unwrap();
-        assert_eq!(message.presented_in, outcome.invocations[1..]);
-        assert!(message.handled.is_none());
-        let row = h
-            .env
-            .journal
-            .read_events(&session, Seq::ZERO)
-            .unwrap()
-            .into_iter()
-            .find(|r| r.id == message.received_by.event_id)
-            .unwrap();
-        assert!(row.command_id.is_some());
-        assert_eq!(row.unknown_fields["client_command_id"], "revision");
-        h.provider.assert_finished();
+            assert!(row.command_id.is_some());
+            assert_eq!(row.unknown_fields["client_command_id"], "revision");
+            h.provider.assert_finished();
+        }
     }
 
     #[tokio::test]
@@ -2574,11 +3108,11 @@ mod tests {
             .text("So far")
             .tool_call("completed", "read", json!({"path":"a"}))
             .event(ProviderEvent::BlockStart {
-                index: 2,
+                index: BlockIndex::new(2),
                 block: ToolCallBlock::new("unfinished", "read", json!({})).into(),
             })
             .event(ProviderEvent::BlockDelta {
-                index: 2,
+                index: BlockIndex::new(2),
                 delta: Delta::ToolArguments {
                     json: r#"{"path":"#.into(),
                 },
@@ -2598,7 +3132,7 @@ mod tests {
         let record: FailureRecord =
             read_object(h.agent.session(), invocation.error_ref.unwrap()).unwrap();
         let reader = crate::api::SessionReader::open(&h.env, h.agent.session().id()).unwrap();
-        let mut history = reader.subscribe(Seq::ZERO).unwrap();
+        let mut history = reader.subscribe(Seq::ZERO).await.unwrap();
         let mut finished = Vec::new();
         while let Some(event) = history.next().await {
             let event = event.unwrap();
@@ -2611,7 +3145,7 @@ mod tests {
         }
         assert_eq!(finished, [InvocationOutcome::Interrupted]);
         assert!(record.interrupted);
-        assert_eq!(record.partial.unwrap().incomplete, [2]);
+        assert_eq!(record.partial.unwrap().incomplete, [BlockIndex::new(2)]);
         assert!(!h.kinds().iter().any(|k| k == "operation.started"));
         assert!(matches!(
             steering.interrupt(None).await,
@@ -2624,7 +3158,7 @@ mod tests {
                     r.items
                         .iter()
                         .flat_map(|i| i.item.tool_calls())
-                        .all(|c| c.id != "unfinished")
+                        .all(|c| c.id.as_str() != "unfinished")
                 }))
                 .text("Continuing."),
         );
@@ -2639,7 +3173,13 @@ mod tests {
                 Turn::new()
                     .text("Partial answer")
                     .chunking(verona_testkit::scripted::Chunking::chars(4))
-                    .interrupt_after(3, ProviderError::Network(ErrorDetail::new("reset"))),
+                    .interrupt_after(
+                        3,
+                        ProviderError::Network {
+                            detail: ErrorDetail::new("reset"),
+                            should_retry: None,
+                        },
+                    ),
             ),
             10,
         );
@@ -2661,15 +3201,13 @@ mod tests {
             .expect("retained failure");
         let bytes = reopened
             .store()
-            .get(&verona_store::objects::Digest::from_bytes(
-                *error_ref.digest(),
-            ))
+            .get(error_ref.as_digest())
             .expect("failure object")
             .bytes;
         let failure: FailureRecord = serde_json::from_slice(&bytes).expect("decode failure");
         let partial = failure.partial.expect("partial");
         assert_eq!(partial.blocks, [ContentBlock::text("Part")]);
-        assert_eq!(partial.incomplete, [0]);
+        assert_eq!(partial.incomplete, [BlockIndex::FIRST]);
         let mut events = Vec::new();
         while let Ok(event) = receiver.try_recv() {
             events.push(event);
@@ -2740,6 +3278,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_stop_sequence_ends_the_turn_and_keeps_its_sequence() {
+        let stop = StopReason::StopSequence {
+            sequence: Some("</answer>".into()),
+        };
+        let mut h = Harness::new(
+            Script::new().turn(Turn::new().text("Both say hello.").stop(stop.clone())),
+            10,
+        );
+        let outcome = h.agent.run().await.expect("run");
+        assert_eq!(outcome.stop, LoopStop::EndTurn);
+        assert_eq!(outcome.invocations.len(), 1);
+        h.provider.assert_finished();
+        let record = h.state().invocations.get(outcome.invocations[0]).unwrap();
+        let output: DecodedResponse =
+            read_object(h.agent.session(), record.output_ref.unwrap()).unwrap();
+        assert_eq!(output.stop, Some(stop));
+    }
+
+    #[tokio::test]
     async fn an_empty_context_is_refused() {
         let journal = SqliteJournal::open_in_memory().expect("journal");
         let env = SessionEnv::new(Arc::new(journal), Arc::new(MemoryObjectStore::new()));
@@ -2759,5 +3316,33 @@ mod tests {
         .expect("start");
         assert!(matches!(agent.run().await, Err(LoopError::EmptyContext)));
         assert_eq!(agent.state(), LoopState::Idle);
+    }
+
+    #[test]
+    fn result_blocks_show_the_model_every_content_variant() {
+        use base64::prelude::{BASE64_STANDARD, Engine as _};
+        use verona_content::block::DocumentBlock;
+
+        let expected = vec![
+            ContentBlock::text(format!("text {FIXTURE_SECRET}")),
+            ContentBlock::Image(ImageBlock {
+                source: MediaSource::Base64 {
+                    media_type: verona_types::MediaType::IMAGE_PNG,
+                    data: BASE64_STANDARD.encode(format!("image {FIXTURE_SECRET}")),
+                },
+            }),
+            ContentBlock::Document(DocumentBlock {
+                source: MediaSource::Base64 {
+                    media_type: verona_types::MediaType::TEXT_PLAIN,
+                    data: BASE64_STANDARD.encode("plain document"),
+                },
+                title: Some(format!("{FIXTURE_SECRET}.txt")),
+                context: None,
+                enable_citations: false,
+            }),
+        ];
+        for result in every_tool_output() {
+            assert_eq!(result_blocks(&result), expected);
+        }
     }
 }

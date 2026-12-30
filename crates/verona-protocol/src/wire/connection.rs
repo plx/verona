@@ -3,16 +3,22 @@
 use std::{collections::BTreeMap, io, sync::Arc};
 
 use futures::{
-    FutureExt, StreamExt, future,
-    stream::{self, AbortHandle, BoxStream, FuturesUnordered, SelectAll},
+    FutureExt, StreamExt,
+    future::{self, BoxFuture},
+    stream::{self, AbortHandle, BoxStream, FuturesOrdered, FuturesUnordered, SelectAll},
 };
-use jsonrpsee::types::{ErrorCode, ErrorObjectOwned, Notification};
+use jsonrpsee::types::{ErrorCode, Notification};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio_util::codec::{FramedRead, LinesCodec, LinesCodecError};
 use verona_model::id::SessionId;
 
-use super::{FeedItem, Initialized, MAX_FRAME_LEN, Subscribe, WireEngine, WireSession, rpc};
+use super::{
+    EVENT, FeedItem, Initialized, LIVE_PREVIEWS, MAX_FRAME_LEN, SUBSCRIPTION_CLOSED,
+    SUBSCRIPTION_ERROR, Subscription, WireEngine, WireSession,
+    rpc::{self, Attached, Step},
+};
+use crate::command::Interaction;
 
 pub(super) struct Connection<'a, E: WireEngine> {
     pub(super) engine: &'a E,
@@ -28,6 +34,75 @@ fn note(method: &'static str, params: impl serde::Serialize) -> Value {
     json!(Notification::new(method.into(), params))
 }
 
+/// Frames that could not finish when they arrived.
+struct Parked<'a, E: WireEngine> {
+    /// Dispatched frames whose replies wait for a writer.
+    replies: FuturesUnordered<BoxFuture<'a, Option<Value>>>,
+    attaching: Attaching<'a, E::Session>,
+}
+
+/// Frames whose remaining requests wait for a session.
+struct Attaching<'a, S> {
+    /// Frames whose session is opening.
+    opening: FuturesUnordered<BoxFuture<'a, Attached<'a, S>>>,
+    /// Frames whose subscription is being set up. Subscriptions take effect
+    /// in the order they started, and no new frame is read until then.
+    following: FuturesOrdered<BoxFuture<'a, Attached<'a, S>>>,
+}
+
+impl<'a, S> Attaching<'a, S> {
+    /// Waits for an open or a subscribe to finish. Returns `None` when there
+    /// is none.
+    async fn next(&mut self) -> Option<Attached<'a, S>> {
+        tokio::select! {
+            Some(followed) = self.following.next() => Some(followed),
+            Some(opened) = self.opening.next() => Some(opened),
+            else => None,
+        }
+    }
+}
+
+impl<'a, E: WireEngine> Parked<'a, E> {
+    /// Advances a frame as far as it goes without waiting and parks the rest.
+    /// Returns the frame's reply if it is already complete.
+    fn advance(
+        &mut self,
+        connection: &mut Connection<'a, E>,
+        mut step: Step<'a, E::Session>,
+    ) -> Option<Value> {
+        loop {
+            match step {
+                Step::Reply(mut reply) => {
+                    // Complete ordinary synchronous requests in input order. Park
+                    // a receipt that needs more time and keep serving this client.
+                    return if let Some(frame) = reply.as_mut().now_or_never() {
+                        frame
+                    } else {
+                        self.replies.push(reply);
+                        None
+                    };
+                }
+                Step::Open(mut open) => {
+                    // An open that is ready at once continues the frame now.
+                    // Verona's engine opens on a blocking thread, so it parks.
+                    let Some(opened) = open.as_mut().now_or_never() else {
+                        self.attaching.opening.push(open);
+                        return None;
+                    };
+                    step = connection.resume(opened);
+                }
+                Step::Follow(mut follow) => {
+                    let Some(followed) = follow.as_mut().now_or_never() else {
+                        self.attaching.following.push_back(follow);
+                        return None;
+                    };
+                    step = connection.resume(followed);
+                }
+            }
+        }
+    }
+}
+
 impl<E: WireEngine> Connection<'_, E> {
     pub(super) fn stop(&mut self, session: SessionId) {
         if let Some(handle) = self.subscriptions.remove(&session) {
@@ -35,25 +110,27 @@ impl<E: WireEngine> Connection<'_, E> {
         }
     }
 
-    pub(super) fn follow(&mut self, sub: Subscribe) -> Result<(), ErrorObjectOwned> {
-        let negotiated = |cap| {
-            self.initialized
-                .as_ref()
-                .is_some_and(|h| h.capabilities.iter().any(|name| name == cap))
-        };
-        let previews = negotiated("live_previews");
-        let mut subscription = self
-            .engine
-            .subscribe(sub, negotiated("pending_approvals"))
-            .map_err(|e| ErrorObjectOwned::owned(-32004, &e.message, Some(&e)))?;
-        let session = sub.session;
+    pub(super) fn negotiated(&self, capability: &str) -> bool {
+        self.initialized
+            .as_ref()
+            .is_some_and(|h| h.capabilities.iter().any(|name| name == capability))
+    }
+
+    /// Replaces the session's feed on this connection with a new subscription
+    /// and attaches its writer, if it has one.
+    pub(super) fn follow(
+        &mut self,
+        session: SessionId,
+        mut subscription: Subscription<E::Session>,
+    ) {
+        let previews = self.negotiated(LIVE_PREVIEWS);
+        let approvals = self.negotiated(Interaction::Approvals.capability());
+        let questions = self.negotiated(Interaction::Questions.capability());
         if let Some(handle) = subscription.active {
-            if negotiated("structured_questions")
-                && let Some(questions) = handle.questions()
-            {
+            if questions && let Some(updates) = handle.questions() {
                 subscription.feed = stream::select(
                     subscription.feed,
-                    questions.map(|updates| Ok(FeedItem::Questions(updates))),
+                    updates.map(|snapshot| Ok(FeedItem::Questions(snapshot))),
                 )
                 .boxed();
             }
@@ -71,13 +148,17 @@ impl<E: WireEngine> Connection<'_, E> {
             .filter_map(move |item| {
                 let frame = match item {
                     Ok(FeedItem::Event(event)) if event.is_durable() || previews => {
-                        Some(note("session/event", event))
+                        Some(note(EVENT, event))
                     }
                     Ok(FeedItem::Event(_) | FeedItem::PreviewGap) => None,
-                    Ok(FeedItem::Questions(snapshot)) => Some(note("session/questions", snapshot)),
-                    Ok(FeedItem::Approvals(snapshot)) => Some(note("session/approvals", snapshot)),
+                    Ok(FeedItem::Questions(snapshot)) => {
+                        questions.then(|| note(Interaction::Questions.notification(), snapshot))
+                    }
+                    Ok(FeedItem::Approvals(snapshot)) => {
+                        approvals.then(|| note(Interaction::Approvals.notification(), snapshot))
+                    }
                     Err(error) => Some(note(
-                        "session/subscription_error",
+                        SUBSCRIPTION_ERROR,
                         json!({ "session":session, "error":error }),
                     )),
                 };
@@ -88,12 +169,17 @@ impl<E: WireEngine> Connection<'_, E> {
         let (feed, abort) = stream::abortable(frames);
         self.subscriptions.insert(session, abort);
         self.feeds.push(feed.boxed());
-        Ok(())
     }
 }
 
-/// Serves JSON-RPC until the peer closes its input. Replies and event frames
-/// share one flushed writer. Dropping this future releases its subscriptions.
+/// Serves JSON-RPC until the peer closes its input, then finishes the opens
+/// still in flight, and the rest of their frames, so each gets its reply.
+/// Replies and event frames share one flushed writer. Dropping this future
+/// releases its subscriptions and cancels those opens.
+///
+/// A subscribe reads the journal. Until it is ready, the connection reads no
+/// further frame, so a later request finds the session attached. Other
+/// subscriptions keep delivering meanwhile.
 ///
 /// # Errors
 ///
@@ -113,13 +199,27 @@ pub async fn serve<E: WireEngine>(
         subscriptions: BTreeMap::new(),
         feeds: SelectAll::new(),
     };
-    let mut replies = FuturesUnordered::new();
+    let mut parked = Parked {
+        replies: FuturesUnordered::new(),
+        attaching: Attaching {
+            opening: FuturesUnordered::new(),
+            following: FuturesOrdered::new(),
+        },
+    };
     let mut input = FramedRead::new(input, LinesCodec::new_with_max_length(MAX_FRAME_LEN));
     loop {
         let frame = tokio::select! {
-            item = input.next() => match item {
+            item = input.next(), if parked.attaching.following.is_empty() => match item {
                 None => {
-                    while let Some(Some(frame)) = replies.next().now_or_never() {
+                    // Each open the client sent still gets its reply, and so
+                    // does a subscribe that waited for one.
+                    while let Some(attached) = parked.attaching.next().await {
+                        let step = connection.resume(attached);
+                        if let Some(frame) = parked.advance(&mut connection, step) {
+                            write(&mut output, &frame).await?;
+                        }
+                    }
+                    while let Some(Some(frame)) = parked.replies.next().now_or_never() {
                         if let Some(frame) = frame {
                             write(&mut output, &frame).await?;
                         }
@@ -128,15 +228,8 @@ pub async fn serve<E: WireEngine>(
                 },
                 Some(Ok(line)) => match serde_json::from_str(&line) {
                     Ok(value) => {
-                        let mut response = connection.frame(value);
-                        // Complete ordinary synchronous requests in input order. Park
-                        // a receipt that needs more time and keep serving this client.
-                        if let Some(frame) = response.as_mut().now_or_never() {
-                            frame
-                        } else {
-                            replies.push(response);
-                            None
-                        }
+                        let step = connection.frame(value);
+                        parked.advance(&mut connection, step)
                     },
                     Err(_) => Some(rpc::failure(&Value::Null, &rpc::standard(ErrorCode::ParseError))),
                 },
@@ -150,12 +243,16 @@ pub async fn serve<E: WireEngine>(
                     return output.shutdown().await;
                 }
             },
-            frame = replies.next(), if !replies.is_empty() => frame.flatten(),
+            frame = parked.replies.next(), if !parked.replies.is_empty() => frame.flatten(),
+            Some(attached) = parked.attaching.next() => {
+                let step = connection.resume(attached);
+                parked.advance(&mut connection, step)
+            }
             item = connection.feeds.next(), if !connection.feeds.is_empty() => match item {
                 Some((_, Some(frame))) => Some(frame),
                 Some((session, None)) => {
                     connection.subscriptions.remove(&session);
-                    Some(note("session/subscription_closed", json!({ "session":session })))
+                    Some(note(SUBSCRIPTION_CLOSED, json!({ "session":session })))
                 }
                 None => None,
             }

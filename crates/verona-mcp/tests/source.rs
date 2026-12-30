@@ -1,28 +1,36 @@
 //! Real child processes and loopback HTTP exercise both MCP protocol eras (#206, #648).
 
+#![cfg(test)]
+
 #[path = "source/elicitation.rs"]
 mod elicitation;
+#[path = "source/private_url.rs"]
+mod private_url;
 #[path = "source/resources.rs"]
 mod resources;
 
 use serde_json::{Value, json};
 use std::{
+    error::Error,
     ffi::OsString,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
 use verona_mcp::{Endpoint, Health, Lifecycle, McpSource};
+use verona_testkit::checkout::config_root;
 use verona_tools::{
-    context::{CancellationToken, ToolContext},
+    context::{ToolContext, test_operation_id},
     registry::{ToolOrigin, ToolRegistry},
     result::ToolError,
-    source::{SourceTrust, ToolSource},
+    source::{SourceError, SourceTrust, ToolSource},
 };
+use verona_types::{error::ErrorChain, escape::Escaped};
 use wiremock::{
     Mock, MockServer, Request, ResponseTemplate,
-    matchers::{method, path},
+    matchers::{header, method, path},
 };
 
 const LIMIT: Duration = Duration::from_secs(10);
@@ -41,17 +49,23 @@ async fn metadata_uses_remote_hints_only_for_host_trusted_sources() {
         (SourceTrust::Untrusted, ToolMeta::conservative()),
     ] {
         let mut registry = ToolRegistry::new();
-        let origin = ToolOrigin::mcp("fixture");
+        let origin = ToolOrigin::mcp("fixture".parse().unwrap());
         registry
-            .attach_source(origin.clone(), trust, source.clone())
+            .attach_source(origin.clone(), trust, Arc::<McpSource>::clone(&source))
             .await
             .unwrap();
         assert_eq!(
-            *registry.get(&origin.qualify("echo")).unwrap().meta(),
+            *registry
+                .get(origin.qualify("echo").as_str())
+                .unwrap()
+                .meta(),
             expected
         );
         assert_eq!(
-            *registry.get(&origin.qualify("crash")).unwrap().meta(),
+            *registry
+                .get(origin.qualify("crash").as_str())
+                .unwrap()
+                .meta(),
             ToolMeta::conservative()
         );
     }
@@ -89,7 +103,66 @@ async fn wait_file(path: &Path) -> String {
     .expect("fixture should have recorded the request before the deadline")
 }
 
+/// A stdio server that starts a background job before it serves. The shell
+/// writes the job's process ID to `grandchild`, and the job creates
+/// `survived` if it is still running two seconds later.
+#[cfg(unix)]
+fn stdio_with_grandchild(dir: &Path) -> Endpoint {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/server.py");
+    Endpoint::Stdio {
+        program: "/bin/sh".into(),
+        // `exec` replaces the shell, so the job becomes a child of the server.
+        args: vec![
+            "-c".into(),
+            r#"(sleep 2; touch survived) </dev/null >/dev/null 2>&1 & echo $! > grandchild; exec python3 "$0" modern"#.into(),
+            script.into(),
+        ],
+        cwd: dir.into(),
+        secrets: verona_credentials::environment::SecretEnvironment::default(),
+    }
+}
+
+/// Start [`stdio_with_grandchild`], stop the source with `stop`, and check
+/// that the server's background job did not outlive it.
+#[cfg(unix)]
+async fn assert_stopping_kills_the_server_tree<F: Future<Output = ()>>(
+    stop: impl FnOnce(McpSource) -> F,
+) {
+    let dir = tempfile::tempdir().expect("create a scratch directory");
+    let source = McpSource::connect(
+        stdio_with_grandchild(dir.path()),
+        Lifecycle::Discover,
+        LIMIT,
+    )
+    .await
+    .expect("start the server");
+    let pid = wait_file(&dir.path().join("grandchild")).await;
+    assert!(pid.trim().parse::<u32>().is_ok(), "{pid:?}");
+    stop(source).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(
+        !dir.path().join("survived").exists(),
+        "the server's background job outlived the source"
+    );
+}
+
+#[cfg(unix)]
 #[tokio::test]
+async fn dropping_a_stdio_source_kills_the_servers_process_tree() {
+    assert_stopping_kills_the_server_tree(|source| async move { drop(source) }).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn shutting_down_a_stdio_source_kills_the_servers_process_tree() {
+    assert_stopping_kills_the_server_tree(|source| async move { source.shutdown().await }).await;
+}
+
+#[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test awaits the call it cancels"
+)]
 async fn legacy_source_lists_pages_calls_notifies_cancels_and_reconnects_after_exit() {
     let dir = tempfile::tempdir().unwrap();
     let source = Arc::new(
@@ -97,16 +170,20 @@ async fn legacy_source_lists_pages_calls_notifies_cancels_and_reconnects_after_e
             .await
             .unwrap(),
     );
-    let origin = ToolOrigin::mcp("fixture");
+    let origin = ToolOrigin::mcp("fixture".parse().unwrap());
     let mut registry = ToolRegistry::new();
     registry
-        .attach_source(origin.clone(), SourceTrust::Untrusted, source.clone())
+        .attach_source(
+            origin.clone(),
+            SourceTrust::Untrusted,
+            Arc::<McpSource>::clone(&source),
+        )
         .await
         .unwrap();
     let echo = registry
         .try_call(
-            &origin.qualify("echo"),
-            &ToolContext::new("echo"),
+            origin.qualify("echo").as_str(),
+            &ToolContext::new(test_operation_id(1)),
             json!({"value":5}),
         )
         .await
@@ -114,17 +191,17 @@ async fn legacy_source_lists_pages_calls_notifies_cancels_and_reconnects_after_e
     assert_eq!(echo.structured, Some(json!({"value":5})));
     assert_eq!(echo.joined_text(), "from fixture");
     assert_eq!(echo.mcp_tool.as_deref(), Some("echo"));
-    assert!(registry.contains(&origin.qualify("crash")));
+    assert!(registry.contains(origin.qualify("crash").as_str()));
     let mut changes = source.subscribe().unwrap();
     source
-        .call("change", &ToolContext::new("change"), json!({}))
+        .call("change", &ToolContext::new(test_operation_id(1)), json!({}))
         .await
         .unwrap();
     timeout(LIMIT, changes.changed()).await.unwrap().unwrap();
     let cancel = CancellationToken::new();
     let pending = {
-        let source = source.clone();
-        let ctx = ToolContext::new("hold").with_cancellation(cancel.clone());
+        let source = Arc::clone(&source);
+        let ctx = ToolContext::new(test_operation_id(1)).with_cancellation(cancel.clone());
         tokio::spawn(async move { source.call("hold", &ctx, json!({})).await })
     };
     let expected = wait_file(&dir.path().join("waiting")).await;
@@ -133,7 +210,7 @@ async fn legacy_source_lists_pages_calls_notifies_cancels_and_reconnects_after_e
     assert_eq!(wait_file(&dir.path().join("cancelled")).await, expected);
     assert!(
         source
-            .call("crash", &ToolContext::new("first"), json!({}))
+            .call("crash", &ToolContext::new(test_operation_id(1)), json!({}))
             .await
             .is_err()
     );
@@ -192,7 +269,7 @@ async fn modern_subscriptions_invalidate_the_catalogue_and_unresponsive_startup_
         .unwrap();
     let mut changes = source.subscribe().unwrap();
     source
-        .call("change", &ToolContext::new("notification"), json!({}))
+        .call("change", &ToolContext::new(test_operation_id(1)), json!({}))
         .await
         .unwrap();
     timeout(LIMIT, changes.changed()).await.unwrap().unwrap();
@@ -255,13 +332,13 @@ async fn http_failures_identify_the_transport_before_and_after_startup() {
         .unwrap();
     let list = source.list().await.unwrap_err();
     let call = source
-        .call("probe", &ToolContext::new("call"), json!({}))
+        .call("probe", &ToolContext::new(test_operation_id(1)), json!({}))
         .await
         .unwrap_err();
     let resources = source
         .call(
             "verona_list_resources",
-            &ToolContext::new("list"),
+            &ToolContext::new(test_operation_id(1)),
             json!({}),
         )
         .await
@@ -283,6 +360,99 @@ async fn http_failures_identify_the_transport_before_and_after_startup() {
 }
 
 #[tokio::test]
+async fn a_failed_attachment_names_the_server_and_keeps_its_cause() {
+    use verona_config::load::Loader;
+    use verona_credentials::environment::SecretEnvironment;
+    use verona_mcp::config::{Servers, ServersError};
+
+    const DEADLINE: Duration = Duration::from_secs(2);
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(|req: &Request| {
+            if req.url.path() == "/rejected" {
+                return ResponseTemplate::new(400);
+            }
+            let request: Value = req.body_json().unwrap();
+            if request["method"] == "server/discover" {
+                let result = json!({
+                    "resultType":"complete","supportedVersions":["2026-07-28"],
+                    "capabilities":{"tools":{}},"ttlMs":0,"cacheScope":"private"
+                });
+                let found = ResponseTemplate::new(200)
+                    .set_body_json(json!({"jsonrpc":"2.0","id":request["id"],"result":result}));
+                if req.url.path() == "/silent" {
+                    // The listing has a deadline as long as the whole
+                    // attachment's, from the end of the handshake. If a busy
+                    // machine sees both pass at once, the listing's error
+                    // comes first, so keep the two far apart.
+                    return found.set_delay(DEADLINE / 2);
+                }
+                return found;
+            }
+            let failed = ResponseTemplate::new(500);
+            if req.url.path() == "/silent" {
+                return failed.set_delay(LIMIT);
+            }
+            failed
+        })
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let user = dir.path().join("user.toml");
+    let attach = async |path: &str, limit| {
+        std::fs::write(
+            &user,
+            format!("[mcp.servers.docs]\nurl = '{}/{path}'\n", server.uri()),
+        )
+        .unwrap();
+        let config = Loader::new().user_file(&user).load().unwrap();
+        let secrets = SecretEnvironment::default();
+        let servers = Servers::discover(
+            &config,
+            &config_root(dir.path()),
+            dir.path(),
+            false,
+            None,
+            &secrets,
+        )
+        .unwrap();
+        let mut tools = ToolRegistry::new();
+        let error = servers.attach(&mut tools, limit).await.unwrap_err();
+        assert_eq!(tools.definitions().len(), 0);
+        error
+    };
+
+    let error = attach("rejected", LIMIT).await;
+    assert!(
+        matches!(&error, ServersError::Start { name, .. } if name.as_str() == "docs"),
+        "{error:?}"
+    );
+    assert_eq!(error.to_string(), "starting MCP server docs");
+    let cause = error.source().expect("why the server did not start");
+    assert!(cause.is::<Escaped<ToolError>>(), "{cause:?}");
+
+    let error = attach("unlisted", LIMIT).await;
+    assert!(
+        matches!(&error, ServersError::Catalogue { name, .. } if name.as_str() == "docs"),
+        "{error:?}"
+    );
+    assert_eq!(error.to_string(), "starting MCP server docs");
+    let cause = error.source().expect("why the tools were not listed");
+    assert!(cause.is::<Escaped<SourceError>>(), "{cause:?}");
+
+    let error = attach("silent", DEADLINE).await;
+    assert!(
+        matches!(&error, ServersError::TimedOut { name, .. } if name.as_str() == "docs"),
+        "{error:?}"
+    );
+    assert_eq!(
+        ErrorChain::new(&error).to_string(),
+        "MCP server docs timed out: deadline has elapsed"
+    );
+}
+
+#[tokio::test]
 async fn stateless_http_lists_then_calls_with_the_negotiated_request_metadata() {
     let server = MockServer::start().await;
     Mock::given(method("POST")).and(path("/mcp")).respond_with(|req: &Request| {
@@ -299,9 +469,9 @@ async fn stateless_http_lists_then_calls_with_the_negotiated_request_metadata() 
     let source = McpSource::connect(Endpoint::Http(url), Lifecycle::Auto, LIMIT)
         .await
         .unwrap();
-    assert_eq!(source.list().await.unwrap()[0].name, "probe");
+    assert_eq!(source.list().await.unwrap()[0].name.as_str(), "probe");
     let output = source
-        .call("probe", &ToolContext::new("http"), json!({}))
+        .call("probe", &ToolContext::new(test_operation_id(1)), json!({}))
         .await
         .unwrap();
     assert!(output.is_error);
@@ -315,4 +485,31 @@ async fn stateless_http_lists_then_calls_with_the_negotiated_request_metadata() 
             "2026-07-28"
         );
     }
+}
+
+#[tokio::test]
+async fn streamable_http_requests_send_the_verona_user_agent() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(header("user-agent", verona_provider::http::USER_AGENT))
+        .respond_with(|req: &Request| {
+            let request: Value = req.body_json().unwrap();
+            let result = match request["method"].as_str().unwrap() {
+                "server/discover" => json!({"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},"ttlMs":0,"cacheScope":"private"}),
+                "tools/list" => json!({"resultType":"complete","tools":[{"name":"probe","inputSchema":{"type":"object"}}]}),
+                other => panic!("unexpected method {other}"),
+            };
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"jsonrpc":"2.0","id":request["id"],"result":result}))
+        })
+        .expect(2)
+        .mount(&server)
+        .await;
+    let url = format!("{}/mcp", server.uri()).parse().unwrap();
+    let source = McpSource::connect(Endpoint::Http(url), Lifecycle::Discover, LIMIT)
+        .await
+        .unwrap();
+    assert_eq!(source.list().await.unwrap()[0].name.as_str(), "probe");
+    source.shutdown().await;
 }

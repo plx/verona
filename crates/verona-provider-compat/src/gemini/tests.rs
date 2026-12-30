@@ -1,5 +1,7 @@
 //! Native stream boundaries and incomplete calls (#158).
 
+use std::time::Duration;
+
 use super::*;
 use futures::stream::iter;
 use proptest::prelude::*;
@@ -10,16 +12,47 @@ use verona_content::{
 };
 use verona_provider::{
     adapter::SourceMap,
+    error::ErrorDetail,
     event::{DecodedResponse, ResponseAccumulator, StopReason},
+    http::HttpStatusError,
     request::RequestItem,
 };
+use verona_types::BilledTokens;
 
 const ANSWER: &str = concat!(include_str!("../../tests/fixtures/gemini/answer.sse"), "\n");
 const CALL: &str = concat!(include_str!("../../tests/fixtures/gemini/read.sse"), "\n");
 
+#[test]
+fn native_output_limit_overrides_the_shared_reservation() {
+    for (body, expected) in [
+        (r#"{"generationConfig":{"maxOutputTokens":17}}"#, 17),
+        (
+            r#"{"max_tokens":7,"generationConfig":{"maxOutputTokens":0}}"#,
+            0,
+        ),
+        (
+            r#"{"max_tokens":7,"generationConfig":{"maxOutputTokens":null}}"#,
+            7,
+        ),
+        ("{}", 1024),
+    ] {
+        let request = LoweredRequest::new(
+            AdapterInfo::new(GOOGLE_ADAPTER.clone(), "test"),
+            ModelId::new("gemini-4-carbon"),
+            body,
+            SourceMap::new(),
+        );
+        assert_eq!(
+            budget(&request).input,
+            TokenBudget::for_request(&request).input
+        );
+        assert_eq!(budget(&request).output, expected, "{body}");
+    }
+}
+
 fn decoder() -> stream::Decoder {
     let frozen = LoweredRequest::new(
-        AdapterInfo::new(PROVIDER, "test"),
+        AdapterInfo::new(GOOGLE_ADAPTER.clone(), "test"),
         ModelId::new("gemini-4-carbon"),
         b"{}".as_slice(),
         SourceMap::new(),
@@ -31,7 +64,7 @@ async fn decode(chunks: Vec<Vec<u8>>) -> Result<DecodedResponse, ProviderError> 
     let mut stream = decoded_stream(
         decoder(),
         iter(chunks.into_iter().map(Ok)),
-        CancelToken::new(),
+        CancellationToken::new(),
     );
     let mut output = ResponseAccumulator::new();
     while let Some(event) = stream.try_next().await? {
@@ -94,7 +127,7 @@ proptest! {
     }
 }
 
-async fn one_frame(body: serde_json::Value) -> Result<DecodedResponse, ProviderError> {
+async fn one_frame(body: Value) -> Result<DecodedResponse, ProviderError> {
     decode(vec![format!("data: {body}\n\n").into_bytes()]).await
 }
 
@@ -169,7 +202,7 @@ async fn parallel_calls_keep_the_first_signature_and_omit_generated_pairing_ids_
     ));
     let adapter = GeminiClient::new().unwrap();
     let result = adapter.lower(&request).unwrap();
-    let body: serde_json::Value = serde_json::from_slice(&result.body).unwrap();
+    let body: Value = serde_json::from_slice(&result.body).unwrap();
     assert_eq!(body["contents"][1]["parts"], json!([first, second]));
     assert_eq!(
         body["contents"][2]["parts"],
@@ -204,9 +237,9 @@ async fn signed_text_keeps_its_own_part_and_counters_can_arrive_across_frames() 
     ])
     .await
     .unwrap();
-    assert_eq!(reply.usage.input_tokens, Some(88));
-    assert_eq!(reply.usage.total_input_tokens(), 100);
-    assert_eq!(reply.usage.output_tokens, Some(10));
+    assert_eq!(reply.usage.input_tokens, Some(BilledTokens::new(88)));
+    assert_eq!(reply.usage.total_input_tokens(), BilledTokens::new(100));
+    assert_eq!(reply.usage.output_tokens, Some(BilledTokens::new(10)));
     let mut request = CanonicalRequest::new("gemini-4-carbon");
     request.items.push(RequestItem::new(
         "start",
@@ -245,8 +278,30 @@ async fn unknown_data_alongside_a_tool_and_hidden_only_answers_fail_closed() {
 }
 
 #[test]
+fn gemini_speaks_its_own_dialect_and_accepts_no_request_extras() {
+    let adapter = GeminiClient::new().unwrap();
+    let mut request = CanonicalRequest::new("gemini-2.5-flash");
+    request
+        .items
+        .push(RequestItem::new("q", Item::text(Role::User, "Hi.")));
+    let dialect = adapter.dialect(&request.model);
+    assert_eq!(dialect, WireDialect::Gemini);
+    let key = dialect.extras_key(&adapter.info().id);
+    assert_eq!(key, *verona_types::GOOGLE_NAMESPACE);
+    request
+        .extras
+        .entry(key)
+        .or_default()
+        .insert("temperature".into(), json!(0.25));
+    assert!(matches!(
+        adapter.lower(&request),
+        Err(LowerError::Unsupported { .. })
+    ));
+}
+
+#[test]
 fn google_rpc_errors_classify_keys_context_and_retry_without_echoing_untrusted_details() {
-    let classify = |body| error::response(&body, None, Some("request".into()), None);
+    let classify = |body| error::response(&body, None, Some("request".into()));
     let invalid_key = classify(
         json!({"code":400,"status":"INVALID_ARGUMENT","details":[{"reason":"API_KEY_INVALID"}],"message":"test-private-value"}),
     );
@@ -264,12 +319,114 @@ fn google_rpc_errors_classify_keys_context_and_retry_without_echoing_untrusted_d
     ));
     assert!(matches!(
         classify(json!({"code":500})),
-        ProviderError::Server(_)
+        ProviderError::Server { .. }
     ));
     assert!(matches!(
         classify(json!({"status":"DEADLINE_EXCEEDED"})),
-        ProviderError::Network(_)
+        ProviderError::Network { .. }
     ));
+}
+
+/// Maps a rejected request whose error object is `error`.
+fn rejected(status: u16, error: &Value, should_retry: Option<bool>) -> ProviderError {
+    error::http(HttpError::Status(Box::new(HttpStatusError {
+        status: status.try_into().unwrap(),
+        headers: reqwest::header::HeaderMap::new(),
+        request_id: Some("request".into()),
+        retry_after: Some(Duration::from_secs(9)),
+        should_retry,
+        body: json!({ "error": error }).to_string(),
+    })))
+}
+
+#[test]
+fn a_rejection_without_a_known_tag_takes_the_shared_default_for_its_status() {
+    for should_retry in [None, Some(true), Some(false)] {
+        for code in 300..=599_u16 {
+            // Google sends ABORTED with a 409 for a conflict that can clear.
+            let payload = json!({"code": code, "status": "ABORTED", "message": "private"});
+            let error = rejected(code, &payload, should_retry);
+            let detail = error.detail().unwrap().clone();
+            assert_eq!(detail.message, "Gemini request failed");
+            assert_eq!(detail.code, None);
+            assert_eq!(detail.request_id, Some("request".into()));
+            let after = Some(Duration::from_secs(9));
+            let status = code.try_into().unwrap();
+            let expected = ProviderError::from_status(status, detail, after, should_retry);
+            assert_eq!(error, expected, "{code} {should_retry:?}");
+        }
+    }
+}
+
+#[test]
+fn a_status_tag_or_a_message_decides_the_class_whatever_the_status_and_the_header() {
+    let too_long = "The input token count (200) exceeds the maximum (100).";
+    for (status, tag, message, kind) in [
+        (400, "INVALID_ARGUMENT", "private", "invalid_request"),
+        (400, "INVALID_ARGUMENT", too_long, "context_too_long"),
+        (500, "INTERNAL", too_long, "context_too_long"),
+        (400, "FAILED_PRECONDITION", "private", "invalid_request"),
+        (404, "NOT_FOUND", "private", "invalid_request"),
+        (400, "PERMISSION_DENIED", "private", "auth"),
+        (429, "RESOURCE_EXHAUSTED", too_long, "rate_limited"),
+        (500, "UNAVAILABLE", "private", "overloaded"),
+        (504, "DEADLINE_EXCEEDED", "private", "network"),
+    ] {
+        for should_retry in [None, Some(true), Some(false)] {
+            let error = rejected(
+                status,
+                &json!({"status": tag, "message": message}),
+                should_retry,
+            );
+            assert_eq!(error.kind(), kind, "{status} {tag} {should_retry:?}");
+            assert_eq!(error.detail().unwrap().code.as_deref(), Some(tag));
+            // The header stops the retry of a temporary failure.
+            let temporary = matches!(kind, "rate_limited" | "overloaded" | "network");
+            let retried = temporary && should_retry != Some(false);
+            assert_eq!(error.is_retryable(), retried, "{tag} {should_retry:?}");
+        }
+    }
+    // A quota or a capacity limit can also count input tokens.
+    for (status, kind) in [(429, "rate_limited"), (503, "overloaded")] {
+        let error = rejected(status, &json!({ "message": too_long }), None);
+        assert_eq!(error.kind(), kind);
+    }
+}
+
+#[test]
+fn an_error_frame_maps_by_its_own_code() {
+    for (code, kind) in [
+        (409, "server"),
+        (413, "invalid_request"),
+        (501, "invalid_request"),
+        (504, "server"),
+        (529, "overloaded"),
+        // Neither is an HTTP status.
+        (7, "server"),
+        (70_000, "server"),
+    ] {
+        let error = error::response(&json!({ "code": code }), None, None);
+        assert_eq!(error.kind(), kind, "{code}");
+    }
+}
+
+#[test]
+fn transport_failures_keep_the_request_id_and_a_fixed_message() {
+    let error = error::http(HttpError::IdleTimeout {
+        after: Duration::from_secs(9),
+        request_id: Some("request".into()),
+    });
+    let detail = ErrorDetail {
+        request_id: Some("request".into()),
+        ..ErrorDetail::new("Gemini transport failed")
+    };
+    assert_eq!(
+        error,
+        ProviderError::Network {
+            detail,
+            should_retry: None
+        }
+    );
 }
 
 #[tokio::test]
@@ -277,7 +434,7 @@ async fn cancellation_between_native_frames_retains_the_partial_answer() {
     let part = json!({"candidates":[{"content":{"parts":[{"text":"partial"}]}}]});
     let chunks =
         iter([Ok(format!("data: {part}\n\n").into_bytes())]).chain(futures::stream::pending());
-    let cancel = CancelToken::new();
+    let cancel = CancellationToken::new();
     let mut stream = decoded_stream(decoder(), chunks, cancel.clone());
     while let Some(Ok(event)) = stream.next().await {
         if matches!(
@@ -351,8 +508,8 @@ async fn exhausting_the_output_budget_while_thinking_still_counts_billed_tokens(
     .unwrap();
     assert_eq!(response.stop, Some(StopReason::MaxOutputTokens));
     assert_eq!(response.blocks, []);
-    assert_eq!(response.usage.output_tokens, Some(42));
-    assert_eq!(response.usage.reasoning_tokens, Some(42));
+    assert_eq!(response.usage.output_tokens, Some(BilledTokens::new(42)));
+    assert_eq!(response.usage.reasoning_tokens, Some(BilledTokens::new(42)));
 }
 
 #[tokio::test]

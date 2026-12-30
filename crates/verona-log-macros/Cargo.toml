@@ -1,0 +1,25 @@
+[package]
+name = "verona-log-macros"
+description = "Checked syntax for the Verona logging facade."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+proc-macro = true
+
+[features]
+test-support = []
+
+[dependencies]
+proc-macro-crate.workspace = true
+proc-macro2 = { workspace = true, features = ["proc-macro"] }
+quote = { workspace = true, features = ["proc-macro"] }
+syn = { workspace = true, features = ["clone-impls", "derive", "proc-macro"] }
+unicode-general-category.workspace = true
+
+[lints]
+workspace = true

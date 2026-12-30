@@ -1,21 +1,31 @@
 //! Exercise the portable Responses profile through its provider interface (#221).
 
+#![cfg(test)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the opt-in acceptance suites run bun from OPEN_RESPONSES_SOURCE, and a state test reruns this binary as its server"
+)]
+
 use futures::StreamExt;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 use verona_content::{
-    block::{ContentBlock, ImageBlock, MediaSource, OpaqueBlock, ProviderBinding, ToolResultBlock},
+    block::{
+        ContentBlock, ImageBlock, MediaSource, NativePayload, OpaqueBlock, ProviderBinding,
+        TextBlock, ToolResultBlock,
+    },
     item::{Item, Role},
 };
 use verona_provider::{
-    adapter::{CancelToken, Change, Credentials, LoweredRequest, ProviderAdapter, Secret},
+    adapter::{Change, Credentials, LoweredRequest, ProviderAdapter, WireDialect},
     error::ProviderError,
     event::{DecodedResponse, ResponseAccumulator, StopReason},
     http::{HttpClient, HttpConfig, ProxyConfig},
-    request::{
-        CanonicalRequest, ReasoningControls, ReasoningEffort, RequestItem, ToolDefinition, ToolLoad,
-    },
+    request::{CanonicalRequest, ReasoningControls, RequestItem, ToolDefinition, ToolLoad},
 };
 use verona_provider_compat::responses::{Feature, OpenResponsesClient};
+use verona_types::secret::Secret;
+use verona_types::{BilledTokens, ReasoningEffort};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{body_bytes, header, method, path},
@@ -48,7 +58,7 @@ async fn send(
     request: LoweredRequest,
     credentials: Credentials,
 ) -> Result<DecodedResponse, ProviderError> {
-    let mut stream = client.stream(request, credentials, CancelToken::new());
+    let mut stream = client.stream(request, credentials, CancellationToken::new());
     let mut response = ResponseAccumulator::new();
     while let Some(event) = stream.next().await {
         response
@@ -82,11 +92,15 @@ fn portable_history_preserves_roles_and_uses_only_the_deployments_options() {
         .insert("temperature".into(), json!(0.25));
     request.preamble.tools.push(ToolDefinition::function(
         ToolLoad::SEARCH_SOURCE,
-        ToolLoad::SEARCH,
+        "tool_search",
         "Discover",
         json!({"type":"object"}),
     ));
+    let dialect = client.dialect(&request.model);
+    assert_eq!(dialect, WireDialect::Responses);
+    assert_eq!(dialect.extras_key(&client.info().id).as_str(), "lab");
     let frozen = client.lower(&request).unwrap();
+    assert_eq!(frozen.adapter.version, "open-responses-v3");
     assert_eq!(frozen.unaccounted_sources(&request).len(), 0);
     let wire = body(&frozen);
     assert_eq!(wire["store"], false);
@@ -106,6 +120,33 @@ fn portable_history_preserves_roles_and_uses_only_the_deployments_options() {
     );
     request.model = "another".into();
     assert!(client.lower(&request).is_err());
+}
+
+#[test]
+fn chat_and_responses_accept_checked_proxy_roots_and_hide_rejected_values() {
+    use verona_provider_compat::chat::ChatClient;
+    use verona_types::{HttpEndpoint, endpoint::ApiRoot, error::ErrorChain};
+
+    let checked = HttpEndpoint::<ApiRoot>::new("http://proxy.example/v1").unwrap();
+    ChatClient::new("chat", checked.clone()).unwrap();
+    OpenResponsesClient::new("responses", checked).unwrap();
+    for bad in [
+        "http:///x",
+        "https://private@proxy.example",
+        "http://proxy.example?private",
+    ] {
+        let chat = ChatClient::new("chat", bad).unwrap_err();
+        let responses = OpenResponsesClient::new("responses", bad).unwrap_err();
+        for diagnostic in [ErrorChain::new(&chat), ErrorChain::new(&responses)] {
+            let message = diagnostic.to_string();
+            assert!(
+                message.contains("expected an explicit host")
+                    || message.contains("must not include"),
+                "{message}"
+            );
+            assert!(!message.contains("private"));
+        }
+    }
 }
 
 #[test]
@@ -214,13 +255,16 @@ async fn tool_round_and_original_only_native_replay_use_the_registered_namespace
     .await
     .unwrap();
     assert_eq!(response.stop, Some(StopReason::ToolUse));
-    assert_eq!(response.usage.total_input_tokens(), 4);
-    assert_eq!(response.passthrough[0].provider, "lab");
+    assert_eq!(response.usage.total_input_tokens(), BilledTokens::new(4));
+    assert_eq!(response.passthrough[0].provider.as_str(), "lab");
     let ContentBlock::Reasoning(reasoning) = &response.blocks[0] else {
         panic!("missing reasoning")
     };
-    assert_eq!(reasoning.native.as_ref().unwrap().provider, "lab");
-    assert_eq!(response.blocks[1].binding().unwrap().provider, "lab");
+    assert_eq!(reasoning.native.as_ref().unwrap().provider.as_str(), "lab");
+    assert_eq!(
+        response.blocks[1].binding().unwrap().provider.as_str(),
+        "lab"
+    );
     let answer = Item::assistant(response.blocks);
     assert_eq!(
         answer.tool_calls().next().unwrap().arguments,
@@ -281,7 +325,7 @@ async fn nested_wire_errors_cancellation_and_misrouted_requests_do_not_retry() {
         .await
         .unwrap_err();
     assert_eq!(err.detail().unwrap().code.as_deref(), Some("invalid_type"));
-    let cancel = CancelToken::new();
+    let cancel = CancellationToken::new();
     cancel.cancel();
     assert!(matches!(
         client
@@ -326,16 +370,43 @@ async fn phase_tagged_history_preserves_native_boundaries_without_duplicating_vi
     let answer = send(&lab, lab.lower(&request).unwrap(), Credentials::None)
         .await
         .unwrap();
+    let labeled = |phase: &str, text: &str| -> ContentBlock {
+        TextBlock {
+            native: Some(NativePayload {
+                provider: "lab".into(),
+                value: json!({"phase":phase}),
+            }),
+            ..TextBlock::new(text)
+        }
+        .into()
+    };
     assert_eq!(
         answer.blocks,
         [
-            ContentBlock::text("Looking."),
-            ContentBlock::text("Found it.")
+            labeled("commentary", "Looking."),
+            labeled("final_answer", "Found it.")
         ]
     );
+    // The engine sends the blocks back, each in a message with its phase.
+    let mut next = request.clone();
+    next.items
+        .push(RequestItem::new("answer", Item::assistant(answer.blocks)));
+    let wire = body(&lab.lower(&next).unwrap());
+    let sent = |phase: &str, text: &str| {
+        json!({"type":"message","role":"assistant","phase":phase,
+            "content":[{"type":"output_text","text":text}]})
+    };
+    assert_eq!(
+        wire["input"].as_array().unwrap()[1..],
+        [
+            sent("commentary", "Looking."),
+            sent("final_answer", "Found it.")
+        ]
+    );
+    // A host can still replay the original messages instead.
     assert_eq!(answer.passthrough.len(), 1);
     let terminal = &answer.passthrough[0];
-    assert_eq!(terminal.provider, "lab");
+    assert_eq!(terminal.provider.as_str(), "lab");
     let parts = terminal.data["response"]["output"]
         .as_array()
         .unwrap()
@@ -343,7 +414,7 @@ async fn phase_tagged_history_preserves_native_boundaries_without_duplicating_vi
         .map(|item| {
             OpaqueBlock {
                 provider: terminal.provider.clone(),
-                binding: Some(ProviderBinding::provider(&terminal.provider)),
+                binding: Some(ProviderBinding::provider(terminal.provider.clone())),
                 raw: item.clone(),
             }
             .into()
@@ -383,4 +454,10 @@ proptest::proptest! {
             proptest::prop_assert_eq!(&item["content"][0]["type"], part);
         }
     }
+}
+
+#[tokio::test]
+async fn a_redirect_never_receives_the_key_or_the_conversation() {
+    let key = Credentials::ApiKey(Secret::new("fixture-key"));
+    verona_testkit::redirect::refused_by_adapter(client, &question(), &key).await;
 }

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use proptest::prelude::*;
 use verona_context::tool_catalog::ToolReceipt;
 use verona_model::invocation::InvocationProgress;
+use verona_tools::context::{ToolContext, test_operation_id};
 
 use super::*;
 
@@ -19,12 +20,15 @@ fn a_single_declared_editing_interface_survives_model_selection() {
     let files = Arc::new(FileStateTracker::default());
     let mut tools = ToolRegistry::new();
     tools
-        .register(ToolOrigin::Builtin, Arc::new(EditTool::new(files.clone())))
+        .register(
+            ToolOrigin::Builtin,
+            Arc::new(EditTool::new(Arc::clone(&files))),
+        )
         .unwrap();
     tools
         .register(
             ToolOrigin::Builtin,
-            Arc::new(MultiEditTool::new(files.clone())),
+            Arc::new(MultiEditTool::new(Arc::clone(&files))),
         )
         .unwrap();
     tools
@@ -69,7 +73,10 @@ fn catalog(servers: impl IntoIterator<Item = u8>) -> RequestPreamble {
     let tool = Arc::new(variants::Echo::default());
     for server in servers {
         tools
-            .register(ToolOrigin::mcp(format!("s{server}")), tool.clone())
+            .register(
+                ToolOrigin::mcp(format!("s{server}").parse().unwrap()),
+                Arc::<variants::Echo>::clone(&tool),
+            )
             .unwrap();
     }
     tools.register(ToolOrigin::Builtin, tool).unwrap();
@@ -93,7 +100,7 @@ proptest! {
         prop_assert_eq!(&preamble,&empty);
         tool_search::install(&preamble,epoch.deferred_tools(),&mut registry).unwrap();
         let outcome = futures::executor::block_on(registry.call(
-            "tool_search", &verona_tools::context::ToolContext::new("query"),
+            "tool_search", &ToolContext::new(test_operation_id(1)),
             json!({"query":"eCHO"})));
         let expected:Vec<_> = epoch.deferred_tools().definitions().iter()
             .take(3).map(|tool|tool.name.as_str()).collect();

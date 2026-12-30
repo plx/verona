@@ -170,7 +170,7 @@ fn changed_backup_evidence_requires_a_new_confirmation() -> Result<()> {
     manifest.entries.last_mut().unwrap().input_hash = changed.fingerprint()?;
     assert!(Corpus::new(corpus.manifest().clone(), cases.clone()).is_err());
     let updated = Corpus::new(manifest, cases)?;
-    assert_ne!(plan.freeze(&updated)?, FREEZE);
+    assert_ne!(plan.freeze(&updated)?.to_hex(), FREEZE);
     fs::write(
         dir.path().join("changed.json"),
         serde_json::to_vec(&updated)?,

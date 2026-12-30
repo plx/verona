@@ -3,15 +3,18 @@
 //!
 //! Open a [`ProjectStore`] with [`ModelIndexer`](crate::catalog::ModelIndexer)
 //! in the project's data directory. Creation and resumption commit ordinary
-//! model events. Listing reads only the project's rebuildable catalog.
+//! model events, whose ids and times come from the store's id source and
+//! clock ([`ProjectStore::with_ids`], [`ProjectStore::with_clock`]). Listing
+//! reads only the project's rebuildable catalog.
 
 use std::fs::{File, OpenOptions, TryLockError};
 
+use verona_config::lock::FileLock;
 use verona_model::apply::Payload;
 use verona_model::control::ConfigApplied;
 use verona_model::event::{EventPayload, RawEvent};
-use verona_model::id::{IdGen, Seq, SessionId, SystemIdGen};
-use verona_model::refs::{ActorRef, Timestamp};
+use verona_model::id::{EventId, Seq, SessionId};
+use verona_model::refs::ActorRef;
 use verona_model::session::{
     SealReason, SessionCreated, SessionProjectAssigned, SessionRenamed, SessionResumed,
     SessionSealed,
@@ -19,12 +22,12 @@ use verona_model::session::{
 use verona_model::state::SessionState;
 
 use crate::catalog::{CatalogError, SessionRecord};
-use crate::journal::{Journal, JournalError, UnixMillis};
+use crate::journal::{Journal, JournalError};
 use crate::layout::ProjectStore;
-use crate::objects::{Digest, ObjectError, ObjectStore};
+use crate::objects::{ObjectError, ObjectStore};
 use crate::projections::{ProjectionError, Projector};
 
-/// Recorded inputs for a new session (spec 3.1). The project key and
+/// Recorded inputs for a new session (spec 3.1). The project id and
 /// configuration values have already been resolved by the caller.
 #[derive(Debug, Clone)]
 pub struct SessionStart {
@@ -39,7 +42,6 @@ pub struct SessionStart {
 
 /// A session lifecycle or writer-lease operation failed.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum SessionError {
     /// No journaled events exist for this ID in the selected project.
     #[error("session {0} has no events in this project")]
@@ -48,7 +50,7 @@ pub enum SessionError {
     #[error("session {0} already has an active writer")]
     ActiveWriter(SessionId),
     /// The session lease could not be opened or locked.
-    #[error("session writer lease: {0}")]
+    #[error("session writer lease")]
     Lease(#[from] std::io::Error),
     /// A referenced configuration snapshot could not be read.
     #[error(transparent)]
@@ -61,21 +63,32 @@ pub enum SessionError {
     Projection(#[from] ProjectionError),
 }
 
+/// Exclusive writer lease on one session, taken by
+/// [`ProjectStore::try_session_writer`]. Dropping it unlocks the lock file
+/// and leaves the file in place, so every writer locks the same one.
+#[derive(Debug)]
+pub struct SessionLease(FileLock);
+
+impl SessionLease {
+    /// Duplicates the lock file's descriptor, as a fork does. Tests use it to
+    /// model a child process without depending on its timing.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the descriptor cannot be duplicated.
+    #[doc(hidden)]
+    pub fn duplicate_descriptor(&self) -> std::io::Result<File> {
+        self.0.file().try_clone()
+    }
+}
+
 /// Exclusive writer for a session ID, including while a host prepares its
 /// workspace (#216). Drop the reservation to release the lease.
 #[derive(Debug)]
 pub struct SessionReservation<'a> {
     store: &'a ProjectStore,
     session: SessionId,
-    lease: File,
-}
-
-impl Drop for SessionReservation<'_> {
-    fn drop(&mut self) {
-        // A concurrent process launch can temporarily inherit a descriptor.
-        // Closing our handle alone need not release the lock immediately.
-        let _ = self.lease.unlock();
-    }
+    _lease: SessionLease,
 }
 
 impl SessionReservation<'_> {
@@ -113,7 +126,7 @@ impl ProjectStore {
         Ok(SessionReservation {
             store: self,
             session,
-            lease: self.try_session_writer(session)?,
+            _lease: self.try_session_writer(session)?,
         })
     }
 
@@ -174,14 +187,14 @@ impl ProjectStore {
         self.commit_lifecycle(session, expected_head, &ActorRef::Harness, payloads)
     }
 
-    /// Acquires the session's exclusive writer lease. The file handle holds
-    /// the lease until dropped. Engine writers and offline management use the
-    /// same lock even when they open the project from different processes.
+    /// Acquires the session's exclusive writer lease. Dropping the returned
+    /// [`SessionLease`] releases it. Engine writers and offline management use
+    /// the same lock even when they open the project from different processes.
     ///
     /// # Errors
     ///
     /// Returns [`SessionError::ActiveWriter`] on contention, or a filesystem error.
-    pub fn try_session_writer(&self, id: SessionId) -> Result<File, SessionError> {
+    pub fn try_session_writer(&self, id: SessionId) -> Result<SessionLease, SessionError> {
         let path = self.sessions_dir().join(format!("{id}.writer-lock"));
         let lock = OpenOptions::new()
             .read(true)
@@ -193,7 +206,7 @@ impl ProjectStore {
             TryLockError::WouldBlock => SessionError::ActiveWriter(id),
             TryLockError::Error(e) => SessionError::Lease(e),
         })?;
-        Ok(lock)
+        Ok(SessionLease(FileLock::new(lock)))
     }
 
     /// Records the user's chosen session title at the expected journal head.
@@ -261,7 +274,7 @@ impl ProjectStore {
     }
 
     fn require_session(&self, session: SessionId) -> Result<(), SessionError> {
-        let head = self.head(&session.to_string())?;
+        let head = self.head(&session)?;
         if head == Seq::ZERO {
             return Err(SessionError::NotFound(session));
         }
@@ -279,17 +292,16 @@ impl ProjectStore {
         let mut events = Vec::new();
         for payload in payloads {
             if let Payload::ConfigApplied(config) = &payload {
-                self.objects()
-                    .meta(&Digest::from_bytes(*config.values_ref.digest()))?;
+                self.objects().meta(config.values_ref.as_digest())?;
             }
             seq = seq
                 .next()
                 .ok_or(JournalError::OutOfRange("sequence number"))?;
             events.push(RawEvent {
-                id: SystemIdGen.next_id(),
+                id: EventId::from_uuid(self.ids().next_uuid()),
                 session_id: session,
                 seq,
-                recorded_at: Timestamp::from_millis(UnixMillis::now().0),
+                recorded_at: self.clock().now(),
                 occurred_at: None,
                 kind: payload.kind(),
                 schema_version: payload.current_schema_version(),
@@ -311,42 +323,37 @@ impl ProjectStore {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::PathBuf, sync::Arc};
+    use std::{fs, sync::Arc};
 
+    use serde_json::json;
     use verona_model::{
         apply::AnyEvent,
         control::ConfigLayer,
         event::EventKind,
-        id::ObjectRef,
-        session::{ProjectBasis, SealReason, SessionSealed},
+        id::{IdGen, ObjectRef, SequentialIdGen, SystemIdGen},
+        refs::Timestamp,
+        session::ProjectBasis,
     };
+    use verona_types::time::ManualClock;
 
     use super::*;
     use crate::{
         catalog::ModelIndexer,
-        objects::MediaType,
         projections::{Projections, open_read_only},
         schema::StoreOptions,
     };
+    use verona_types::MediaType;
 
-    struct Projects(PathBuf);
+    /// Project directories under one temporary directory, removed on drop.
+    struct Projects(tempfile::TempDir);
 
     impl Projects {
         fn new() -> Self {
-            Self(std::env::temp_dir().join(format!(
-                "verona-sessions-{}",
-                SystemIdGen.next_id::<SessionId>()
-            )))
+            Self(tempfile::tempdir().unwrap())
         }
 
         fn open(&self, name: &str) -> ProjectStore {
-            ProjectStore::open(self.0.join(name), Arc::new(ModelIndexer)).unwrap()
-        }
-    }
-
-    impl Drop for Projects {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
+            ProjectStore::open(self.0.path().join(name), Arc::new(ModelIndexer)).unwrap()
         }
     }
 
@@ -356,7 +363,7 @@ mod tests {
                 project_id: "one".into(),
                 basis: ProjectBasis::Declared,
                 source: None,
-                working_directory: Some("/src/one".into()),
+                working_directory: serde_json::from_value(json!("/src/one")).unwrap(),
             },
             config: Vec::new(),
             title: Some("Build".into()),
@@ -367,7 +374,7 @@ mod tests {
         let stored = store.objects().put(&MediaType::JSON, bytes).unwrap();
         ConfigApplied {
             layer,
-            values_ref: ObjectRef::from_digest(*stored.meta.digest.as_bytes()),
+            values_ref: stored.meta.object_ref(),
             source: None,
         }
     }
@@ -379,7 +386,8 @@ mod tests {
         let other = dirs.open("one");
         let id = SystemIdGen.next_id();
         let writer = store.reserve_session(id).unwrap();
-        let inherited = writer.lease.try_clone().unwrap();
+        let SessionReservation { _lease: lease, .. } = &writer;
+        let inherited = lease.duplicate_descriptor().unwrap();
         assert!(matches!(
             other.reserve_session(id),
             Err(SessionError::ActiveWriter(_))
@@ -526,18 +534,88 @@ mod tests {
         assert_eq!(other.list_sessions().unwrap()[0].session_id, other_id);
         let store = dirs.open("one");
         // If listing scans a journal, it cannot produce this record.
-        fs::rename(store.session_path(&id), dirs.0.join("offline.db")).unwrap();
+        fs::rename(store.session_path(&id), dirs.0.path().join("offline.db")).unwrap();
         let listed = store.list_sessions().unwrap();
         assert_eq!(listed.len(), 1);
         let record = &listed[0];
         assert_eq!(record.session_id, id);
-        assert_eq!(record.created_at, Some(UnixMillis(created_at.as_millis())));
-        assert_eq!(
-            record.last_used_at,
-            Some(UnixMillis(last_used_at.as_millis()))
-        );
+        assert_eq!(record.created_at, Some(created_at));
+        assert_eq!(record.last_used_at, Some(last_used_at));
         assert_eq!(record.title.as_deref(), Some("Build"));
         assert_eq!(record.working_dir.as_deref(), Some("/src/one"));
+    }
+
+    #[test]
+    fn a_relative_working_directory_is_listed_as_recorded_and_is_no_path() {
+        let dirs = Projects::new();
+        let store = dirs.open("one");
+        let id = SystemIdGen.next_id();
+        let mut relative = start();
+        relative.project.working_directory = serde_json::from_value(json!("src/one")).unwrap();
+        let state = store.create_session(id, relative).unwrap();
+        assert_eq!(state.session.working_directory(), None);
+
+        store.sync_catalog().unwrap();
+        let listed = store.list_sessions().unwrap();
+        assert_eq!(listed[0].working_dir.as_deref(), Some("src/one"));
+        let conn = open_read_only(&store.session_path(&id), &StoreOptions::default()).unwrap();
+        let head = Projections::new(&conn).unwrap().head(&id).unwrap().unwrap();
+        assert_eq!(head.working_directory.as_deref(), Some("src/one"));
+    }
+
+    #[test]
+    fn lifecycle_events_take_their_ids_and_times_from_the_store() {
+        let dirs = Projects::new();
+        let clock = Arc::new(ManualClock::new(Timestamp::from_millis(1_000)));
+        let store = dirs
+            .open("one")
+            .with_ids(Arc::new(SequentialIdGen::new()))
+            .with_clock(Arc::<ManualClock>::clone(&clock));
+        let id = SystemIdGen.next_id();
+        let created = store.create_session(id, start()).unwrap();
+        clock.set(Timestamp::from_millis(5_000));
+        let resumed = store
+            .resume_session(id, created.applied_through_seq.unwrap(), [])
+            .unwrap();
+
+        let expected = SequentialIdGen::new();
+        let expected_id = || -> EventId { expected.next_id() };
+        let events = store.read_events(&id, Seq::ZERO).unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .map(|e| (&e.kind, e.id, e.recorded_at))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    &EventKind::SessionCreated,
+                    expected_id(),
+                    Timestamp::from_millis(1_000)
+                ),
+                (
+                    &EventKind::SessionProjectAssigned,
+                    expected_id(),
+                    Timestamp::from_millis(1_000)
+                ),
+                (
+                    &EventKind::SessionRenamed,
+                    expected_id(),
+                    Timestamp::from_millis(1_000)
+                ),
+                (
+                    &EventKind::SessionResumed,
+                    expected_id(),
+                    Timestamp::from_millis(5_000)
+                ),
+            ]
+        );
+        assert_eq!(
+            resumed.last_recorded_at,
+            Some(Timestamp::from_millis(5_000))
+        );
+        let listed = store.list_sessions().unwrap();
+        assert_eq!(listed[0].created_at, Some(Timestamp::from_millis(1_000)));
+        assert_eq!(listed[0].last_used_at, Some(Timestamp::from_millis(5_000)));
     }
 
     #[test]
@@ -569,7 +647,7 @@ mod tests {
             ),
             Err(SessionError::Object(ObjectError::NotFound(_)))
         ));
-        assert_eq!(store.head(&id.to_string()).unwrap(), Seq::ZERO);
+        assert_eq!(store.head(&id).unwrap(), Seq::ZERO);
         let state = store.create_session(id, start()).unwrap();
         let head = state.applied_through_seq.unwrap();
         assert!(matches!(

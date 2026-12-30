@@ -12,6 +12,8 @@
 //! The cut falls on a UTF-8 character boundary. Every discovered file is
 //! still listed, with its full digest and size and a truncation flag, and
 //! the snapshot carries a [`Truncation`] record whenever anything was cut.
+//! The text of a file goes through [`FileGate::clean`] before the cap counts
+//! and cuts it.
 //!
 //! # Text layout
 //!
@@ -23,26 +25,28 @@
 //!
 //! # Digest
 //!
-//! [`InstructionSnapshot::digest`] is a BLAKE3 hash, written
+//! [`InstructionSnapshot::digest`] is a BLAKE3 hash, serialized
 //! `blake3:<hex>`, over a versioned, length-prefixed encoding of the cap,
-//! every file record, every skipped record, and the text. It depends only
-//! on those values, so the same files at the same paths always give the
-//! same digest.
+//! every file record, every skipped record, and the text. The encoding
+//! writes each file's digest in that prefixed form. It depends only on
+//! those values, so the same files at the same paths always give the same
+//! digest.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use verona_types::{AbsolutePath, Blake3Digest, ByteSize};
 
-use crate::discover::{Candidate, DiscoverError, InstructionScope, SearchPlan, SkippedFile};
+use crate::discover::{
+    Candidate, DiscoverError, Discovery, InstructionScope, SearchPlan, SkippedFile,
+};
 
 /// The default cap on instruction content: 32 KiB.
 pub const DEFAULT_CAP_BYTES: u64 = 32 * 1024;
-
-/// The prefix of every digest this crate writes.
-pub const DIGEST_PREFIX: &str = "blake3:";
 
 /// Domain separator for the snapshot digest encoding. Change it when the
 /// encoding changes.
@@ -55,8 +59,10 @@ pub struct InstructionFile {
     pub path: PathBuf,
     /// Where the file came from.
     pub scope: InstructionScope,
-    /// BLAKE3 digest of the file's full raw bytes, as `blake3:<hex>`.
-    pub digest: String,
+    /// BLAKE3 digest of the file's full raw bytes, serialized as
+    /// `blake3:<hex>`.
+    #[serde(with = "verona_types::digest::prefixed")]
+    pub digest: Blake3Digest,
     /// The file's size in bytes.
     pub size: u64,
     /// Bytes of the file's decoded text placed in the snapshot text.
@@ -69,7 +75,7 @@ pub struct InstructionFile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Truncation {
     /// The cap that applied, in bytes.
-    pub cap_bytes: u64,
+    pub cap_bytes: ByteSize,
     /// Total decoded content bytes across all files before the cap.
     pub requested_bytes: u64,
     /// Content bytes placed in the text.
@@ -84,53 +90,64 @@ pub struct Truncation {
 pub struct InstructionSnapshot {
     /// Every file loaded, in load order, including files the cap cut.
     pub files: Vec<InstructionFile>,
-    /// Instruction file names that existed but could not be loaded.
+    /// The files, imports and entries of `external_imports` that could not be
+    /// used.
     pub skipped: Vec<SkippedFile>,
     /// The concatenated text with provenance headers.
     pub text: String,
     /// The size cap that applied, in bytes.
-    pub cap_bytes: u64,
+    pub cap_bytes: ByteSize,
     /// Present when the cap cut anything.
     pub truncation: Option<Truncation>,
-    /// Digest of the snapshot, as `blake3:<hex>`. See the module docs.
-    pub digest: String,
+    /// Digest of the snapshot, serialized as `blake3:<hex>`. See the module
+    /// docs.
+    #[serde(with = "verona_types::digest::prefixed")]
+    pub digest: Blake3Digest,
 }
 
 impl InstructionSnapshot {
     /// Builds a snapshot from already-read contents, in order, applying the
     /// cap and computing every digest.
     ///
-    /// Each entry is a discovered file and its raw bytes.
+    /// Each entry is a discovered file and its raw bytes. `gate` cleans the
+    /// text.
     #[must_use]
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     pub fn assemble(
         contents: Vec<(Candidate, Vec<u8>)>,
         skipped: Vec<SkippedFile>,
         cap_bytes: u64,
+        gate: &dyn FileGate,
     ) -> Self {
         let mut files = Vec::with_capacity(contents.len());
         let mut sections = Vec::new();
+        let cap_bytes = ByteSize::new(cap_bytes);
         let mut remaining = cap_bytes;
         let mut requested: u64 = 0;
         let mut included_total: u64 = 0;
 
         for (candidate, bytes) in contents {
             let decoded = String::from_utf8_lossy(&bytes);
-            let full_len = len_u64(decoded.len());
+            let decoded = gate.clean(&decoded);
+            let full_len = ByteSize::from_len(decoded.len()).get();
             requested = requested.saturating_add(full_len);
-            let take =
-                decoded.floor_char_boundary(usize::try_from(remaining).unwrap_or(usize::MAX));
+            let take = decoded.floor_char_boundary(remaining.to_usize().unwrap_or(usize::MAX));
             let included = &decoded[..take];
-            let included_bytes = len_u64(included.len());
-            remaining -= included_bytes;
+            let included_bytes = ByteSize::from_len(included.len()).get();
+            remaining = ByteSize::new(remaining.get() - included_bytes);
             included_total += included_bytes;
             let truncated = included_bytes < full_len;
 
             if !included.is_empty() {
-                let mut section = format!(
-                    "<!-- source: {} ({}) -->\n{included}",
+                let header = format!(
+                    "<!-- source: {} ({}) -->",
                     candidate.path.display(),
                     candidate.scope.as_str(),
                 );
+                let mut section = format!("{}\n{included}", gate.clean(&header));
                 if !section.ends_with('\n') {
                     section.push('\n');
                 }
@@ -147,7 +164,7 @@ impl InstructionSnapshot {
                 path: candidate.path,
                 scope: candidate.scope,
                 digest: digest_bytes(&bytes),
-                size: len_u64(bytes.len()),
+                size: ByteSize::from_len(bytes.len()).get(),
                 included_bytes,
                 truncated,
             });
@@ -160,16 +177,16 @@ impl InstructionSnapshot {
             omitted_bytes: requested - included_total,
         });
 
-        let mut snapshot = Self {
+        let text = sections.join("\n");
+        let digest = snapshot_digest(cap_bytes, &files, &skipped, &text);
+        Self {
             files,
             skipped,
-            text: sections.join("\n"),
+            text,
             cap_bytes,
             truncation,
-            digest: String::new(),
-        };
-        snapshot.digest = snapshot.compute_digest();
-        snapshot
+            digest,
+        }
     }
 
     /// Computes the snapshot digest from the snapshot's other fields.
@@ -177,27 +194,8 @@ impl InstructionSnapshot {
     /// [`InstructionSnapshot::digest`] holds this value for a snapshot built
     /// by this crate, so comparing the two detects a changed record.
     #[must_use]
-    pub fn compute_digest(&self) -> String {
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(SNAPSHOT_DIGEST_DOMAIN);
-        put_u64(&mut hasher, self.cap_bytes);
-        put_u64(&mut hasher, len_u64(self.files.len()));
-        for file in &self.files {
-            put_path(&mut hasher, &file.path);
-            put_scope(&mut hasher, file.scope);
-            put_str(&mut hasher, &file.digest);
-            put_u64(&mut hasher, file.size);
-            put_u64(&mut hasher, file.included_bytes);
-            hasher.update(&[u8::from(file.truncated)]);
-        }
-        put_u64(&mut hasher, len_u64(self.skipped.len()));
-        for skipped in &self.skipped {
-            put_path(&mut hasher, &skipped.path);
-            put_scope(&mut hasher, skipped.scope);
-            put_str(&mut hasher, &skipped.reason);
-        }
-        put_str(&mut hasher, &self.text);
-        format!("{DIGEST_PREFIX}{}", hasher.finalize().to_hex())
+    pub fn compute_digest(&self) -> Blake3Digest {
+        snapshot_digest(self.cap_bytes, &self.files, &self.skipped, &self.text)
     }
 
     /// Whether the snapshot loaded nothing.
@@ -216,10 +214,120 @@ impl InstructionSnapshot {
 
     /// The resolved paths of every file the snapshot lists.
     fn resolved_paths(&self) -> HashSet<PathBuf> {
-        self.files
-            .iter()
-            .map(|file| std::fs::canonicalize(&file.path).unwrap_or_else(|_| file.path.clone()))
-            .collect()
+        self.files.iter().map(|file| resolved(&file.path)).collect()
+    }
+}
+
+/// Where `path` leads now, or `path` itself when it cannot be resolved.
+fn resolved(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// One load of a session: where it looked, and what it loaded.
+///
+/// A session keeps the load at its start and each later one whose text is
+/// still in its context, and gives them to [`InstructionLoader::load_reached`],
+/// which then loads nothing twice. The record can be stored and read back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstructionLoad {
+    /// The project root at the time. A session that goes on in another
+    /// checkout has another one, and knows its files by their place below it.
+    pub root: PathBuf,
+    /// The working directory for the load at the start. For a later one, the
+    /// closest directory to the reached path that had something new.
+    pub directory: PathBuf,
+    /// The instruction file names that the load followed, in load order. One
+    /// of them can be another name for a file that was loaded before. A name
+    /// that was skipped is not here, so a later load tries it again.
+    pub names: Vec<PathBuf>,
+    /// What the load produced.
+    pub snapshot: InstructionSnapshot,
+}
+
+/// Decides about each file that an [`InstructionLoader`] finds.
+///
+/// Most of the files come from a checkout, which nobody has to have looked at,
+/// so a file can lead to anything on the disk. A closure that takes the file is
+/// a gate too.
+pub trait FileGate {
+    /// Whether to load `file`, which is an instruction file or an import.
+    ///
+    /// The loader asks before it opens the file and acts on the answer
+    /// alone. It neither shows a skipped file nor follows its imports. Text
+    /// that is loaded already can get another name without a question.
+    fn verdict(&self, file: &Candidate) -> Verdict;
+
+    /// Whether `entry` may allow the file that it leads to. It is one of the
+    /// `external_imports` of the host, with `~` expanded.
+    ///
+    /// The loader reports an entry that is skipped, and the entry then allows
+    /// nothing. The reason completes a sentence that ends in "because". An entry
+    /// that may allow its file decides nothing about it: the loader still asks
+    /// for a [`verdict`](Self::verdict). By default every entry may.
+    fn entry_verdict(&self, _entry: &AbsolutePath) -> Verdict {
+        Verdict::Load
+    }
+
+    /// The text of a file that loads, without what must not leave the host,
+    /// such as a known credential.
+    ///
+    /// The loader asks for the whole text, before the cap cuts it, because a
+    /// part of a credential could not be recognized. By default the text stays
+    /// as it is.
+    fn clean<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        Cow::Borrowed(text)
+    }
+}
+
+impl<F: Fn(&Candidate) -> Verdict> FileGate for F {
+    fn verdict(&self, file: &Candidate) -> Verdict {
+        self(file)
+    }
+}
+
+/// The answer of a [`FileGate`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// Load the file, or let the entry allow it.
+    Load,
+    /// Leave the file or the entry out, and report it as a [`SkippedFile`].
+    Skip {
+        /// Why, for a person to read.
+        reason: String,
+    },
+}
+
+/// What a session has from its earlier loads, with every path below the
+/// project root as it is spelled in this checkout.
+#[derive(Default)]
+struct Known {
+    names: HashSet<PathBuf>,
+    files: HashSet<PathBuf>,
+    skipped: Vec<SkippedFile>,
+}
+
+impl Known {
+    fn of(loads: &[InstructionLoad], root: &Path) -> Self {
+        let mut known = Self::default();
+        for load in loads {
+            let here = |path: &Path| {
+                path.strip_prefix(&load.root)
+                    .map_or_else(|_| path.to_path_buf(), |below| root.join(below))
+            };
+            let snapshot = &load.snapshot;
+            known.names.extend(load.names.iter().map(|name| here(name)));
+            let files = snapshot
+                .files
+                .iter()
+                .map(|file| resolved(&here(&file.path)));
+            known.files.extend(files);
+            let skipped = snapshot.skipped.iter().map(|file| SkippedFile {
+                path: here(&file.path),
+                ..file.clone()
+            });
+            known.skipped.extend(skipped);
+        }
+        known
     }
 }
 
@@ -234,12 +342,18 @@ pub enum LoadError {
 /// Loads instruction files for a working directory.
 ///
 /// ```no_run
-/// use verona_instructions::InstructionLoader;
+/// use verona_instructions::{Candidate, InstructionLoader, InstructionScope, Verdict};
 ///
+/// // The engine's own gate asks what the `read` tool may read.
+/// let gate = |file: &Candidate| match file.scope {
+///     InstructionScope::User => Verdict::Load,
+///     InstructionScope::Project => Verdict::Skip { reason: "not reviewed".into() },
+/// };
 /// let snapshot = InstructionLoader::new("/work/repo/crate")
 ///     .with_user_dir("/home/me/.config/verona")
-///     .load()?;
-/// println!("{} ({} files)", snapshot.digest, snapshot.files.len());
+///     .load_at_start(&gate)?
+///     .snapshot;
+/// println!("{} ({} files)", snapshot.digest.to_prefixed(), snapshot.files.len());
 /// # Ok::<(), verona_instructions::LoadError>(())
 /// ```
 #[derive(Debug, Clone)]
@@ -291,6 +405,9 @@ impl InstructionLoader {
     }
 
     /// Include the supplied host-level Claude and Codex instruction roots.
+    /// The home directory in `homes` is also where a leading `~` points, in an
+    /// `@` import and in `external_imports`; without one, such imports and
+    /// entries are skipped.
     #[must_use]
     pub fn with_harness_homes(mut self, homes: crate::layouts::HarnessHomes) -> Self {
         self.harness_homes = homes;
@@ -302,7 +419,7 @@ impl InstructionLoader {
     ///
     /// # Errors
     ///
-    /// Returns an error if the working directory cannot be resolved.
+    /// As for [`plan`](Self::plan).
     pub fn harness_layouts(&self) -> Result<crate::layouts::LayoutReport, LoadError> {
         Ok(self
             .plan()?
@@ -320,7 +437,8 @@ impl InstructionLoader {
     ///
     /// # Errors
     ///
-    /// Returns an error if the working directory cannot be resolved.
+    /// Returns an error if the working directory cannot be resolved, or the
+    /// search for the git root fails at a directory.
     pub fn plan(&self) -> Result<SearchPlan, LoadError> {
         Ok(SearchPlan::new(
             &self.cwd,
@@ -329,104 +447,180 @@ impl InstructionLoader {
         )?)
     }
 
-    /// Discovers and reads the instruction files for the working directory.
+    /// Discovers and reads the instruction files for the working directory,
+    /// with the record that a session keeps for its later loads. `gate`
+    /// decides about each file before it is opened.
     ///
-    /// A file that cannot be read is recorded in
+    /// A file that the gate skips or that cannot be read is recorded in
     /// [`InstructionSnapshot::skipped`] rather than failing the load.
     ///
     /// # Errors
     ///
-    /// Returns an error if the working directory cannot be resolved.
-    pub fn load(&self) -> Result<InstructionSnapshot, LoadError> {
+    /// As for [`plan`](Self::plan).
+    pub fn load_at_start(&self, gate: &dyn FileGate) -> Result<InstructionLoad, LoadError> {
         let plan = self.plan()?;
-        let discovery = plan.discover_ordered(&self.import_settings, &self.harness_homes);
-        Ok(crate::imports::read(
-            &plan,
-            discovery,
-            &self.import_settings,
-            HashSet::new(),
-            self.cap_bytes,
-        ))
+        let discovery = plan.discover(&self.import_settings, &self.harness_homes, gate);
+        let (names, snapshot) = self.read(&plan, discovery, HashSet::new(), gate);
+        Ok(InstructionLoad {
+            directory: plan.cwd.clone(),
+            names,
+            snapshot,
+            root: plan.root,
+        })
     }
 
-    /// Loads the closest instruction files for `path`, a file or directory
-    /// touched later in the session, leaving out files `loaded` already has.
+    /// Reads the files of `discovery`. Also returns the names that it
+    /// followed, which are the [`names`](InstructionLoad::names) of the load.
+    fn read(
+        &self,
+        plan: &SearchPlan,
+        discovery: Discovery,
+        loaded: HashSet<PathBuf>,
+        gate: &dyn FileGate,
+    ) -> (Vec<PathBuf>, InstructionSnapshot) {
+        let roots = discovery.roots.iter().map(|file| file.path.clone());
+        let mut names: Vec<_> = roots.collect();
+        let home = self.harness_homes.home.as_deref();
+        let external = self.import_settings.external_files(home, gate);
+        let unusable = external.unusable.clone();
+        let snapshot = crate::imports::read(
+            plan,
+            discovery,
+            external,
+            home,
+            loaded,
+            self.cap_bytes,
+            gate,
+        );
+        // A file that was loaded can be among the skipped ones too, when an
+        // import leads back to it. An entry of `external_imports` is no file
+        // that the load skipped, even if it has the same path.
+        names.retain(|name| {
+            let mut skipped = snapshot.skipped.iter();
+            snapshot.files.iter().any(|file| file.path == *name)
+                || !skipped.any(|file| file.path == *name && !unusable.contains(file))
+        });
+        (names, snapshot)
+    }
+
+    /// The files outside the project that the host lets an instruction file
+    /// lead to, as the host names them, with `~` expanded. Without a home
+    /// directory, an entry that starts with `~` names no file and is left out.
+    /// The others need not lead to a file. A load reports each entry that allows
+    /// nothing as skipped.
+    pub fn external_imports(&self) -> impl Iterator<Item = AbsolutePath> {
+        let home = self.harness_homes.home.as_deref();
+        self.import_settings.listed(home)
+    }
+
+    /// Loads the instruction files that apply to `path`, a file or directory
+    /// that a session reached after its start, and that it does not have yet.
     ///
-    /// Searches from `path` up to the project root and stops at the first
-    /// directory with an instruction file that is not yet loaded. Returns
-    /// `None` when there is nothing new, including for a path outside the
-    /// root. Instruction files that exist but cannot be loaded, in the
-    /// directories searched, are reported in a snapshot's `skipped` list
-    /// unless `loaded` already reports them, so a snapshot may list skipped
-    /// files and no loaded ones. The cap applies to the new snapshot on its
-    /// own.
+    /// Searches each directory from the project root down to `path`, so the
+    /// outermost new file comes first. `loads` are the session's earlier
+    /// loads. A file that one of them has is not loaded again, whatever has
+    /// become of it. An instruction file that one of them skipped is tried
+    /// again, and reported again only for another reason. `gate` decides about
+    /// each new file before it is opened. The cap applies to this load on its
+    /// own and works as it does at the start.
+    ///
+    /// Returns `None` when there is nothing new, including for a path outside
+    /// the root. A load can hold skipped files and no loaded ones.
     ///
     /// # Errors
     ///
-    /// Returns an error if the working directory or `path` cannot be
-    /// resolved.
-    pub fn load_closest(
+    /// As for [`plan`](Self::plan), and if `path` cannot be resolved.
+    pub fn load_reached(
         &self,
         path: &Path,
-        loaded: &InstructionSnapshot,
-    ) -> Result<Option<InstructionSnapshot>, LoadError> {
-        let loaded_paths = loaded.resolved_paths();
+        loads: &[InstructionLoad],
+        gate: &dyn FileGate,
+    ) -> Result<Option<InstructionLoad>, LoadError> {
         let plan = self.plan()?;
-        // Discovery operates on directories and spellings. A new CLAUDE.md
-        // alias may expand previously presented AGENTS.md bytes for the first
-        // time. Canonical identities deduplicate content only in the reader.
-        let mut searched_dirs = HashSet::new();
-        loop {
-            let mut discovery =
-                plan.closest_ordered(path, &HashSet::new(), &self.import_settings, &searched_dirs)?;
-            discovery.skipped.retain(|s| !loaded.skipped.contains(s));
-            let next_dir = discovery.matched_dir.take();
-            if loaded.skipped.is_empty() {
-                discovery.roots.retain(|candidate| {
-                    !loaded
-                        .files
-                        .iter()
-                        .any(|f| f.scope == candidate.scope && f.path == candidate.path)
-                });
-            }
-            let mut snapshot = crate::imports::read(
-                &plan,
-                discovery,
-                &self.import_settings,
-                loaded_paths.clone(),
-                self.cap_bytes,
-            );
-            let previous = snapshot.skipped.len();
-            snapshot.skipped.retain(|s| !loaded.skipped.contains(s));
-            if snapshot.skipped.len() != previous {
-                snapshot.digest = snapshot.compute_digest();
-            }
-            if !snapshot.files.is_empty() || !snapshot.skipped.is_empty() {
-                return Ok(Some(snapshot));
-            }
-            if !next_dir.is_some_and(|dir| searched_dirs.insert(dir)) {
-                return Ok(None);
-            }
+        let dirs = plan.dirs_for(path)?;
+        let known = Known::of(loads, &plan.root);
+        let mut discovery = Discovery::in_dirs(&dirs, &self.import_settings, gate);
+        // Go by the names and not by the files behind them. A new CLAUDE.md
+        // can be a link to an AGENTS.md that was loaded without its imports.
+        discovery
+            .roots
+            .retain(|file| !known.names.contains(&file.path));
+        let (names, mut snapshot) = self.read(&plan, discovery, known.files, gate);
+        let found = snapshot.skipped.len();
+        snapshot
+            .skipped
+            .retain(|file| !known.skipped.contains(file));
+        if snapshot.skipped.len() != found {
+            snapshot.digest = snapshot.compute_digest();
         }
+        if snapshot.files.is_empty() && snapshot.skipped.is_empty() {
+            return Ok(None);
+        }
+        let new = || {
+            names
+                .iter()
+                .chain(snapshot.skipped.iter().map(|file| &file.path))
+        };
+        let directory = dirs
+            .into_iter()
+            .rfind(|dir| new().any(|path| path.starts_with(dir)))
+            .unwrap_or_else(|| plan.root.clone());
+        Ok(Some(InstructionLoad {
+            root: plan.root,
+            directory,
+            names,
+            snapshot,
+        }))
     }
 }
 
-/// The BLAKE3 digest of `bytes`, as `blake3:<hex>`.
+/// The BLAKE3 digest of `bytes`, as an [`InstructionFile`] records it.
 #[must_use]
-pub fn digest_bytes(bytes: &[u8]) -> String {
-    format!("{DIGEST_PREFIX}{}", blake3::hash(bytes).to_hex())
+pub fn digest_bytes(bytes: &[u8]) -> Blake3Digest {
+    Blake3Digest::of(bytes)
 }
 
-fn len_u64(len: usize) -> u64 {
-    u64::try_from(len).unwrap_or(u64::MAX)
+/// The snapshot digest of these fields. See the module docs.
+fn snapshot_digest(
+    cap_bytes: ByteSize,
+    files: &[InstructionFile],
+    skipped: &[SkippedFile],
+    text: &str,
+) -> Blake3Digest {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(SNAPSHOT_DIGEST_DOMAIN);
+    put_u64(&mut hasher, cap_bytes.get());
+    put_count(&mut hasher, files.len());
+    for file in files {
+        put_path(&mut hasher, &file.path);
+        put_scope(&mut hasher, file.scope);
+        put_str(&mut hasher, &file.digest.to_prefixed());
+        put_u64(&mut hasher, file.size);
+        put_u64(&mut hasher, file.included_bytes);
+        hasher.update(&[u8::from(file.truncated)]);
+    }
+    put_count(&mut hasher, skipped.len());
+    for skipped in skipped {
+        put_path(&mut hasher, &skipped.path);
+        put_scope(&mut hasher, skipped.scope);
+        put_str(&mut hasher, &skipped.reason);
+    }
+    put_str(&mut hasher, text);
+    hasher.finalize().into()
 }
 
 fn put_u64(hasher: &mut blake3::Hasher, value: u64) {
     hasher.update(&value.to_le_bytes());
 }
 
+/// Puts a number of records, which is not a [`ByteSize`].
+fn put_count(hasher: &mut blake3::Hasher, count: usize) {
+    // `usize` is at most 64 bits wide on every target Rust supports.
+    put_u64(hasher, u64::try_from(count).unwrap_or(u64::MAX));
+}
+
 fn put_str(hasher: &mut blake3::Hasher, value: &str) {
-    put_u64(hasher, len_u64(value.len()));
+    put_u64(hasher, ByteSize::from_len(value.len()).get());
     hasher.update(value.as_bytes());
 }
 

@@ -1046,7 +1046,6 @@ mod properties {
     use super::test_support::{Builder, CallAndResult, link};
     use super::*;
     use crate::carry::anchor_open;
-    use crate::cut::LegalCut;
     use crate::entry::{Anchor, Retention};
     use crate::id::{ObjectRef, ProtocolGroupId};
 

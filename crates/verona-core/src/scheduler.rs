@@ -4,36 +4,54 @@
 //! the authorization before execution. Only allowed calls get a started event.
 //! Results are appended in model call order even if reads finish out of order.
 
+mod arguments;
+mod edit_tools;
 mod egress;
 mod escalation;
 mod file_changes;
 mod handoff;
+mod instructions;
+mod native;
+pub mod packaged;
 mod progress;
+mod reads;
 mod redact;
+mod refusal;
+mod scope_step;
 mod scripts;
 mod skills;
 mod spill_reader;
+mod symbol_failure;
 mod tool_search;
+mod web_search;
 mod web_summary;
 
 mod patch;
 
+pub use instructions::InstructionError;
+pub(crate) use instructions::record_start;
 pub(crate) use skills::install_skill_tool;
-pub(crate) use spill_reader::install_spill_reader;
+pub use spill_reader::{HistoricalResult, InspectionError};
+pub(crate) use spill_reader::{historical, install_spill_reader};
+pub(crate) use web_search::{Offer, Sent, ToolChange};
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::decisions::shadow;
+use crate::prepare::{render::CheckedTemplate, views::NativePresentation};
 use futures::future::join_all;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use verona_content::block::{ToolCallBlock, ToolResultBlock};
 use verona_content::item::Item;
-use verona_context::spill::{SpillError, SpillPolicy, SpilledResult, Spiller, TruncationRecord};
+use verona_context::spill::{
+    EvidenceLimits, SpillError, SpillPolicy, SpilledResult, Spiller, TruncationRecord,
+};
+use verona_exec::env::{ResolvedPath, Roots};
 use verona_exec::shell_tool::SharedEnvironment;
-use verona_lsp::symbols::{AuthorizedFile, NAME as LSP};
+use verona_lsp::symbols::AuthorizedFile;
 use verona_model::apply::Payload;
 use verona_model::control::{Grant, GrantScope};
 use verona_model::entry::EntryBody;
@@ -49,25 +67,33 @@ use verona_permissions::approval::{
     ApprovalConfig, ApprovalFlow, ApprovalOutcome, ApprovalRequest, RememberedRule,
 };
 use verona_permissions::matcher::{Decision, Matcher, MatcherError, PathBases, ToolInfo};
-use verona_permissions::mode::Mode;
-use verona_permissions::paths::{Access, PathPolicy, PathPolicyError, RootAccess};
+use verona_permissions::paths::{Access, CheckedPath, PathPolicy, PathPolicyError, RootAccess};
 use verona_permissions::provenance::{Authority, Observations, Source};
 use verona_permissions::remember::{ApprovalFiles, RememberError};
 use verona_permissions::rule::{Effect, RuleSet};
-use verona_provider::request::{CanonicalRequest, ToolSpec};
-use verona_store::objects::Digest;
+#[cfg(test)]
+use verona_provider::request::CanonicalRequest;
+use verona_provider::request::ToolSpec;
 use verona_telemetry::init::Redact;
 use verona_tokens::heuristic::HeuristicEstimator;
-use verona_tools::context::{ReadPathFilter, ToolContext};
+use verona_tools::context::{EnvironmentHandle, ReadPathFilter, ToolContext};
 use verona_tools::meta::ConcurrencyClass;
-use verona_tools::registry::ToolRegistry;
+use verona_tools::meta::{FileAccess, PathArgument};
+use verona_tools::registry::{RegisteredTool, ToolRegistry};
 use verona_tools::result::{ToolContent, ToolError, ToolResult};
-use verona_tools_session::plan::handoff::NAME as SUBMIT_PLAN;
-use verona_tools_web::search::WEB_SEARCH;
+use verona_tools_fs::visibility::PathVisibility;
+use verona_types::resource::ResourceLabel;
+use verona_types::{BuiltinTool, McpDescriptionId, PermissionMode, ToolCallId};
 
+use crate::controls::SettingsError;
+use crate::diagnostics::{EditPhase, Omission};
 use crate::r#loop::{AgentLoop, LoopError, result_blocks};
-use crate::scope_tools::{self, ScopeCall};
+use crate::scope_tools;
 use crate::session::{EventDraft, SessionError};
+use arguments::{ArgumentCheck, Presented, RecordedRepair};
+use refusal::Refusal;
+use scope_step::ScopeStep;
+use verona_types::error::ErrorChain;
 
 /// How a loop schedules calls. The default uses normal permission rules and
 /// a headless approver that denies requests requiring a person.
@@ -81,13 +107,25 @@ pub struct SchedulerConfig {
     pub file_tracker: Option<Arc<verona_tools_fs::state::FileStateTracker>>,
     /// Optional local language servers for post-edit diagnostics.
     pub diagnostics: Option<Arc<crate::diagnostics::DiagnosticFeedback>>,
+    /// Which paths the model may see. The scheduler refuses a call that names
+    /// a hidden one before it asks anyone to approve the call (#873), and
+    /// collects no diagnostics for it. Pass the value that the file tools
+    /// have, since each tool also asks its own when it runs.
+    pub visibility: PathVisibility,
+    /// Finds the instruction files that apply to a directory which a file tool
+    /// reaches later. Without it, a session has only the files of its preamble
+    /// ([`RequestPreamble::set_instructions`](crate::prepare::RequestPreamble::set_instructions)).
+    pub instructions: Option<verona_instructions::InstructionLoader>,
     /// Known credentials removed from tool output before storage and projection.
     pub secrets: Arc<verona_telemetry::init::SecretList>,
     /// The layered rules and managed ceiling.
     pub rules: RuleSet,
     /// Pre-approved grants for explicitly selected skill manifests (#249).
     pub skill_grants: verona_skills::grants::Policy,
-    /// The approver for calls that require a decision.
+    /// The approver for calls that require a decision. An engine built with
+    /// `EngineBuilder::interactive_approvals` keeps this flow's
+    /// [`ApprovalConfig`], so its timeout bounds how long a client's
+    /// approval may stay pending before the call is denied.
     pub approvals: ApprovalFlow,
     /// Settings destinations for approvals remembered beyond this session.
     pub approval_files: Option<ApprovalFiles>,
@@ -103,6 +141,10 @@ pub struct SchedulerConfig {
     pub tool_timeouts: std::collections::BTreeMap<String, verona_tools::context::ToolTimeouts>,
     /// Output limits, including per-tool overrides.
     pub spill: SpillPolicy,
+    /// Retention of complete native values, independent of presentation.
+    pub evidence: EvidenceLimits,
+    /// Renderers captured with the active native signatures.
+    pub views: Arc<std::collections::BTreeMap<ResourceLabel, CheckedTemplate>>,
     /// Named checkpoints the scope cut policy may offer when they belong to the live epoch.
     pub scope_checkpoints: Vec<verona_model::revision::ContextCheckpoint>,
 }
@@ -114,6 +156,8 @@ impl Default for SchedulerConfig {
             approval_shadow: None,
             file_tracker: None,
             diagnostics: None,
+            visibility: PathVisibility::default(),
+            instructions: None,
             secrets: Arc::default(),
             rules: RuleSet::new(),
             skill_grants: verona_skills::grants::Policy::default(),
@@ -124,8 +168,25 @@ impl Default for SchedulerConfig {
             timeout: verona_exec::shell_tool::DEFAULT_MAX_TIMEOUT,
             tool_timeouts: std::collections::BTreeMap::new(),
             spill: SpillPolicy::default(),
+            evidence: EvidenceLimits::default(),
+            views: Arc::default(),
             scope_checkpoints: Vec::new(),
         }
+    }
+}
+
+impl SchedulerConfig {
+    /// The path policy for an environment with `roots`: the custom one, or one
+    /// that is derived from them.
+    fn path_policy(&self, roots: &Roots) -> Result<Arc<PathPolicy>, PathPolicyError> {
+        if let Some(paths) = &self.paths {
+            return Ok(Arc::clone(paths));
+        }
+        let mut builder = PathPolicy::builder(roots.primary());
+        for root in roots.additional() {
+            builder = builder.allow_root(root, RootAccess::ReadWrite);
+        }
+        Ok(Arc::new(builder.build()?))
     }
 }
 
@@ -133,11 +194,14 @@ impl Default for SchedulerConfig {
 #[derive(Debug, thiserror::Error)]
 pub enum ScheduleError {
     /// An external file change notice could not be rendered.
-    #[error("could not render file change notice: {0}")]
+    #[error("could not render file change notice")]
     FileNotice(#[source] verona_prompt::template::TemplateError),
     /// The diagnostics notice template could not be rendered.
-    #[error("could not render diagnostic notice: {0}")]
+    #[error("could not render diagnostic notice")]
     DiagnosticNotice(#[source] verona_prompt::template::TemplateError),
+    /// The notice that ends a paused hosted search could not be rendered.
+    #[error("could not render web search notice")]
+    SearchNotice(#[source] verona_prompt::template::TemplateError),
     /// A permission rule could not be compiled.
     #[error(transparent)]
     Rules(#[from] MatcherError),
@@ -165,16 +229,41 @@ struct WalkPolicy {
     info: ToolInfo,
     args: Value,
     decision: Decision,
+    also_read: bool,
+}
+
+/// Whether `tool` gets the read filter, because its answer can name files that
+/// the call did not.
+fn takes_read_filter(tool: Option<&RegisteredTool>) -> bool {
+    tool.and_then(RegisteredTool::builtin_files)
+        .is_some_and(|files| files.reveals_contents() || files.lists_paths())
+}
+
+/// A patch has separate, authorized targets for each touched path.
+fn single_file_diagnostics(tool: Option<&RegisteredTool>) -> bool {
+    tool.and_then(RegisteredTool::builtin_files)
+        .is_some_and(|files| {
+            files == FileAccess::Diagnostics
+                || (files.edits_files() && files.argument() == PathArgument::Path)
+        })
+}
+
+fn also_read(tool: Option<&RegisteredTool>) -> bool {
+    tool.is_some_and(|t| {
+        t.name() != BuiltinTool::Read.name()
+            && t.builtin_files().is_some_and(FileAccess::reveals_contents)
+    })
 }
 
 impl WalkPolicy {
-    fn bind(self, mut context: ToolContext) -> ToolContext {
-        if self.info.name == LSP
-            && let Some(canonical) = self.args["path"].as_str()
+    /// Install the read filter, and for the LSP tool the file that the path
+    /// policy allowed for this call.
+    fn bind(self, mut context: ToolContext, checked: Option<CheckedPath>) -> ToolContext {
+        if self.info.name == BuiltinTool::Lsp.name()
+            && let Some(checked) = checked
         {
-            context = context.with_environment(verona_tools::context::EnvironmentHandle::new(
-                AuthorizedFile::new(PathBuf::from(canonical)),
-            ));
+            context =
+                context.with_environment(EnvironmentHandle::new(AuthorizedFile::new(checked)));
         }
         context.with_read_filter(Arc::new(self))
     }
@@ -185,10 +274,12 @@ impl ReadPathFilter for WalkPolicy {
         let Ok(checked) = self.paths.check(path, Access::Read) else {
             return false;
         };
+        let read = ToolInfo::new(BuiltinTool::Read.name())
+            .read_only()
+            .path_arg("path");
         // Secondary locations from an LSP response have no individual
         // approval. Both the query and normal read rules must allow them.
-        if self.info.name == LSP {
-            let read = ToolInfo::new("read").read_only().path_arg("path");
+        if self.info.name == BuiltinTool::Lsp.name() {
             let permitted = |spelling: &Path| {
                 let Some(path) = spelling.to_str() else {
                     return false;
@@ -203,27 +294,49 @@ impl ReadPathFilter for WalkPolicy {
                         .effect
                         == Effect::Allow
             };
-            return [path, &checked.canonical].into_iter().all(|p| {
-                permitted(p) && p.strip_prefix(self.paths.workspace()).is_ok_and(permitted)
-            });
+            return checked.route().iter().all(|hop| permitted(hop))
+                && [path, checked.canonical()].into_iter().all(|p| {
+                    permitted(p) && p.strip_prefix(self.paths.workspace()).is_ok_and(permitted)
+                });
         }
-        let mut args = self.args.clone();
-        let Some(path) = checked.canonical.to_str() else {
-            return false;
-        };
-        args["path"] = Value::String(path.to_owned());
-        let decision = self
-            .matcher
-            .decide(&self.info, &args, self.decision.requested_mode);
-        decision.effect == Effect::Allow
-            || (decision.effect == Effect::Ask && decision.reason == self.decision.reason)
+        let mut names = checked
+            .route()
+            .iter()
+            .map(PathBuf::as_path)
+            .chain([checked.canonical()]);
+        names.all(|name| {
+            let Some(path) = name.to_str() else {
+                return false;
+            };
+            let mut args = self.args.clone();
+            args["path"] = Value::from(path);
+            let permitted = |info: &ToolInfo| {
+                let mode = self.decision.requested_mode;
+                let decision = self.matcher.decide(info, &args, mode);
+                decision.effect == Effect::Allow
+                    || (decision.effect == Effect::Ask && decision.reason == self.decision.reason)
+            };
+            // The read rules hold for `view_image` too, as in `call_decision`.
+            permitted(&self.info) && (!self.also_read || permitted(&read))
+        })
     }
 }
 
+/// A file of the workspace that a call edits, or whose report it asks for.
 struct DiagnosticTarget {
+    /// The path as the call names it, resolved lexically.
     named: PathBuf,
+    /// The canonical path that was checked. When `named` cannot be resolved,
+    /// this is the path that the policy worked out for a patch, or else `named`.
     path: PathBuf,
-    readable: bool,
+    /// Why the language server is not asked about the file.
+    omission: Option<Omission>,
+}
+
+impl DiagnosticTarget {
+    fn readable(&self) -> bool {
+        self.omission.is_none()
+    }
 }
 
 type ExecutionResult = (ToolResult, End, Vec<verona_lsp::diagnostics::Report>);
@@ -236,10 +349,13 @@ struct Pending<'a> {
     decision: Decision,
     control_revision: Option<EventRef>,
     approval: Option<ApprovalOutcome>,
-    denied: Option<String>,
+    denied: Option<Refusal>,
     context: ToolContext,
     diagnostic_paths: Vec<DiagnosticTarget>,
+    /// The paths whose instruction files apply once the call succeeds.
+    reached: Vec<PathBuf>,
     retry: Option<escalation::Retry>,
+    arguments: Option<ArgumentCheck>,
 }
 
 impl Pending<'_> {
@@ -252,6 +368,7 @@ impl Pending<'_> {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ToolGrant {
     pub(crate) remembered_tool_rule: RememberedRule,
 }
@@ -259,13 +376,40 @@ pub(crate) struct ToolGrant {
 #[derive(Serialize)]
 struct Authorization<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
-    mcp_description_id: Option<&'a str>,
+    mcp_description_id: Option<McpDescriptionId>,
     decision: &'a Decision,
     #[serde(skip_serializing_if = "Option::is_none")]
     approval: Option<&'a ApprovalOutcome>,
     #[serde(skip_serializing_if = "Option::is_none")]
     denial: Option<&'a str>,
     control_revision: Option<EventRef>,
+    /// Where and how the model's arguments were repaired before this
+    /// authorization (#796). The request's call holds the repaired arguments.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    argument_repairs: &'a [RecordedRepair],
+    /// Why the arguments were not checked: the tool's input schema did not
+    /// compile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    argument_validation_skipped: Option<&'a str>,
+}
+
+/// The part of a recorded [`Decision`] that says what happened to the call.
+///
+/// It leaves out the rule that matched. That rule is evidence here and
+/// authorizes nothing, and one from a newer version can hold a field that
+/// this version refuses to read (#1227).
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct RecordedDecision {
+    pub(crate) effect: Effect,
+    pub(crate) tool: String,
+}
+
+/// The part of a recorded [`ApprovalOutcome`] that says who answered and how,
+/// without the remembered rule, for the reason [`RecordedDecision`] gives.
+#[derive(Deserialize)]
+pub(crate) struct RecordedApproval {
+    pub(crate) decision: verona_permissions::approval::ApprovalDecision,
+    pub(crate) source: verona_permissions::approval::ApprovalSource,
 }
 
 #[derive(Serialize)]
@@ -286,6 +430,8 @@ struct RecordedResult<'a> {
     denial: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     truncation: Option<TruncationRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    presentation: Option<&'a NativePresentation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     plan_update: Option<verona_tools_session::plan::Plan>,
 }
@@ -331,7 +477,7 @@ impl Authorizer {
         call: &'a ToolCallBlock,
         invocation: InvocationId,
         cause: EventRef,
-        refusal: Option<&str>,
+        resolution: Resolution<'_>,
         spiller: &Spiller,
     ) -> Result<Pending<'a>, LoopError> {
         let mut op = agent
@@ -341,7 +487,7 @@ impl Authorizer {
                 cause,
                 &self.matcher,
                 self.paths.as_ref(),
-                RequestSource::Tool(&self.rules, refusal),
+                RequestSource::Tool(&self.rules, resolution),
             )
             .await?;
         if let Some(rule) = op.granted_rule() {
@@ -357,14 +503,57 @@ impl Authorizer {
 pub(crate) struct TurnPolicy {
     observations: Observations,
     local_search: bool,
+    presented: Box<Presented>,
+}
+
+/// What resolving a response's calls decided before authorization, by call
+/// index.
+struct Resolved {
+    refusals: std::collections::BTreeMap<usize, Refusal>,
+    arguments: std::collections::BTreeMap<usize, ArgumentCheck>,
+}
+
+impl Resolved {
+    fn get(&self, index: usize) -> Resolution<'_> {
+        Resolution {
+            refusal: self.refusals.get(&index),
+            arguments: self.arguments.get(&index),
+            scope: None,
+        }
+    }
+}
+
+/// What resolving one call decided before its authorization.
+#[derive(Clone, Copy)]
+struct Resolution<'a> {
+    /// Why the call may not run.
+    refusal: Option<&'a Refusal>,
+    /// What checking its arguments repaired or skipped.
+    arguments: Option<&'a ArgumentCheck>,
+    /// The step that a scope tool call takes.
+    scope: Option<ScopeStep>,
 }
 
 impl TurnPolicy {
-    pub(crate) fn new(
-        request: &CanonicalRequest,
-        mut observations: Observations,
-        response: &verona_provider::event::DecodedResponse,
-    ) -> Self {
+    pub(crate) fn new(prepared: &crate::prepare::PreparedInvocation, agent: &AgentLoop) -> Self {
+        let request = &prepared.request;
+        let local_search = request.preamble.tools.iter().any(
+            |tool| matches!(&tool.spec, ToolSpec::Function { name, .. } if name == BuiltinTool::WebSearch.name()),
+        );
+        Self {
+            observations: prepared.observations(&agent.session),
+            local_search,
+            presented: Box::new(Presented::of(
+                request,
+                &agent.setup.preamble,
+                prepared.input.preamble_ref,
+                &prepared.lowered.source_map,
+                &prepared.lowered.transformations,
+            )),
+        }
+    }
+
+    pub(crate) fn observe(&mut self, response: &verona_provider::event::DecodedResponse) {
         // The provider can see search results before proposing a local
         // tool in this same response.
         if response
@@ -372,14 +561,7 @@ impl TurnPolicy {
             .iter()
             .any(|block| Authority::of(block) == Authority::Untrusted(Source::ProviderTool))
         {
-            observations = Observations::Present;
-        }
-        let local_search = request.preamble.tools.iter().any(
-            |tool| matches!(&tool.spec, ToolSpec::Function { name, .. } if name == WEB_SEARCH),
-        );
-        Self {
-            observations,
-            local_search,
+            self.observations = Observations::Present;
         }
     }
 
@@ -389,65 +571,57 @@ impl TurnPolicy {
         calls: &mut std::borrow::Cow<'_, [ToolCallBlock]>,
         invocation: InvocationId,
         cause: EventRef,
-    ) -> Result<std::collections::BTreeMap<usize, String>, LoopError> {
-        let mut refusals = agent.resolve_dispatch(calls)?;
-        agent
-            .before_tool_hooks(calls, invocation, cause, &mut refusals)
+    ) -> Result<Resolved, LoopError> {
+        // None of these refusals is a permission decision. Rules, modes,
+        // approvals and the path policy are applied when each call is
+        // authorized.
+        let mut refusals = std::collections::BTreeMap::new();
+        let envelopes = agent.resolve_dispatch(&self.presented, calls, &mut refusals)?;
+        let checks = agent.check_arguments(&self.presented, calls, envelopes, &mut refusals);
+        let mut hooked = std::collections::BTreeMap::new();
+        let edited = agent
+            .before_tool_hooks(
+                calls,
+                invocation,
+                cause,
+                |i| checks.allows_hooks(i),
+                &mut hooked,
+            )
             .await?;
-        refusals.extend(agent.resolve_skill_reads(calls));
+        for (index, reason) in hooked {
+            refusals.entry(index).or_insert(Refusal::Other(reason));
+        }
+        checks.recheck(calls, &edited, &mut refusals);
+        agent.resolve_skill_reads(calls, &checks, &mut refusals);
         // No sibling proposed under read-only authority may run using
         // the new mode. Context transitions can reorder the final call.
         for (index, call) in calls.iter().enumerate() {
-            if call.name == SUBMIT_PLAN
+            if call.name.as_str() == BuiltinTool::SubmitPlan.name()
                 && (index + 1 != calls.len() || agent.first_context_change(calls).is_some())
             {
                 refusals.entry(index).or_insert_with(|| {
-                    "Submit the plan last, separately from context changes.".into()
+                    Refusal::other("Submit the plan last, separately from context changes.")
                 });
             }
         }
         if agent.setup.preamble.web_search.is_some() && !self.local_search {
             for (index, call) in calls.iter().enumerate() {
-                if call.name == WEB_SEARCH {
+                if call.name.as_str() == BuiltinTool::WebSearch.name() {
                     refusals.insert(
                         index,
-                        "This invocation did not offer local web search.".into(),
+                        Refusal::other("This invocation did not offer local web search."),
                     );
                 }
             }
         }
-        Ok(refusals)
+        Ok(Resolved {
+            refusals,
+            arguments: checks.recorded,
+        })
     }
 }
 
 impl AgentLoop {
-    pub(crate) fn select_web_search(
-        &self,
-        request: &mut CanonicalRequest,
-        adapter: &str,
-    ) -> Result<(), LoopError> {
-        let Some(search) = self.setup.preamble.web_search else {
-            return Ok(());
-        };
-        if !self.setup.tools.contains(WEB_SEARCH) {
-            request
-                .preamble
-                .tools
-                .retain(|tool| tool.spec.name() != WEB_SEARCH);
-            return Ok(());
-        }
-        let permitted = if search.hosted() && self.permission_mode()? != Mode::Plan {
-            let paths = self.tool_paths().map_err(ScheduleError::from)?;
-            Matcher::new(&self.tool_rules()?, self.rule_path_bases(paths.as_deref()))
-                .map_err(ScheduleError::from)?
-                .permits_hosted(WEB_SEARCH)
-        } else {
-            false
-        };
-        search.select(request, adapter, permitted);
-        Ok(())
-    }
-
     /// Sets the rules, approver and limits for subsequent tool batches.
     pub fn set_scheduler(&mut self, config: SchedulerConfig) {
         self.approval_shadow = config.approval_shadow.clone().map(shadow::Queue::new);
@@ -478,7 +652,7 @@ impl AgentLoop {
         let mut auth = Authorizer::new(self, policy.observations)?;
         let spiller = self.result_spiller();
         let mut resolved = std::borrow::Cow::Borrowed(calls);
-        let refusals = policy
+        let decided = policy
             .resolve(self, &mut resolved, invocation, cause)
             .await?;
         let calls = resolved.as_ref();
@@ -487,18 +661,20 @@ impl AgentLoop {
         let ordered = self.settlement_order(calls, lifecycle, activation_first);
         let mut remaining = ordered.as_slice();
         let mut operations = vec![Vec::new(); calls.len()];
+        let early = Refusal::other("Load the capability after the scope transition completes.");
         while !remaining.is_empty() {
             let reads = self.ready_batch(remaining);
             let (batch, rest) = remaining.split_at(reads.max(1));
             remaining = rest;
             let mut pending = Vec::with_capacity(batch.len());
             for &(index, call) in batch {
-                let refusal = refusals.get(&index).map(String::as_str).or_else(|| {
-                    (!activation_first && self.activation(call))
-                        .then_some("Load the capability after the scope transition completes.")
-                });
+                let mut resolution = decided.get(index);
+                resolution.refusal = resolution
+                    .refusal
+                    .or_else(|| (!activation_first && self.activation(call)).then_some(&early));
+                resolution.scope = self.scope_step(calls, index, lifecycle, group);
                 let op = auth
-                    .prepare(self, call, invocation, cause, refusal, &spiller)
+                    .prepare(self, call, invocation, cause, resolution, &spiller)
                     .await?;
                 operations[index].push(op.id);
                 pending.push(op);
@@ -518,14 +694,11 @@ impl AgentLoop {
                     auth = Authorizer::new(self, policy.observations)?;
                     continue;
                 }
-                if let [(index, call)] = batch
-                    && let Some(command) = scope_tools::command(&self.setup, &call.name)
+                if let [(index, _)] = batch
+                    && let Some(step) = self.scope_step(calls, *index, lifecycle, group)
                 {
-                    let first = lifecycle
-                        .filter(|i| *i != *index && command.changes_context(&call.arguments))
-                        .map(|i| &calls[i]);
                     cause = self
-                        .run_scope_call(&pending[0], command, invocation, group, first)
+                        .run_scope_call(&pending[0], step, invocation, group, &spiller)
                         .await?;
                     continue;
                 }
@@ -571,7 +744,7 @@ impl AgentLoop {
 
     fn result_spiller(&self) -> Spiller {
         Spiller::new(
-            self.session.env().store.clone(),
+            Arc::clone(&self.session.env().store),
             Arc::new(HeuristicEstimator::default()),
             self.scheduler.spill.clone(),
         )
@@ -587,18 +760,40 @@ impl AgentLoop {
         let (mut result, end, reports) = outcome;
         if matches!(end, End::Known) {
             self.observe_local_file(op.call, &result);
+            self.note_reached(op, &result);
         }
-        let edited = matches!(end, End::Known) && crate::checks::changed_file(op.call, &result);
-        let source = self.session.archive.as_ref().and_then(|archive| {
-            archive.loaded_source(&self.setup.preamble.base, &op.call.name, &result)
-        });
-        let context =
-            if op.call.name == SUBMIT_PLAN && matches!(end, End::Known) && !result.is_error {
+        let edited = matches!(end, End::Known)
+            && crate::checks::changed_file(&self.setup.tools, op.call, &result);
+        let name = op.call.name.as_str();
+        let mode = self
+            .setup
+            .tools
+            .get(name)
+            .and_then(|tool| tool.native_mode())
+            .filter(|mode| {
+                self.setup.preamble.package_index_ref() == Some(mode.package_index_ref())
+            });
+        let (spill, context) = if let Some(mode) = mode {
+            let (spill, presentation) =
+                native::settle(&self.scheduler, spiller, op, mode, end, result);
+            let context = presentation.map_or(ResultContext::Tool(None), |view| {
+                ResultContext::View(Box::new(view))
+            });
+            (spill, context)
+        } else {
+            let source = self.session.archive.as_ref().and_then(|archive| {
+                archive.loaded_source(&self.setup.preamble.base, op.call.name.as_str(), &result)
+            });
+            let context = if op.call.name.as_str() == BuiltinTool::SubmitPlan.name()
+                && matches!(end, End::Known)
+                && !result.is_error
+            {
                 self.plan_result(op, &mut result)?
             } else {
                 ResultContext::Tool(source)
             };
-        let spill = self.visible_result(spiller, &op.call.name, result)?;
+            (self.visible_result(spiller, name, result)?, context)
+        };
         let cause = self.settle(op, group, &spill.result, spill.record, end, context)?;
         self.queue_diagnostics(reports)?;
         Ok((cause, edited))
@@ -609,13 +804,10 @@ impl AgentLoop {
         reports: Vec<verona_lsp::diagnostics::Report>,
     ) -> Result<(), LoopError> {
         for report in reports {
+            let text = report.text(&self.display_path(&report.path));
             let notice =
                 crate::inputs::Incoming::notice(verona_prompt::notices::Notice::Diagnostics {
-                    report: verona_telemetry::init::Redact::redact(
-                        self.scheduler.secrets.as_ref(),
-                        &report.text(),
-                    )
-                    .into_owned(),
+                    report: Redact::redact(self.scheduler.secrets.as_ref(), &text).into_owned(),
                 })
                 .map_err(ScheduleError::DiagnosticNotice)?;
             self.session.queue_input(&notice)?;
@@ -629,15 +821,15 @@ impl AgentLoop {
         spiller: &Spiller,
     ) -> Result<(), SessionError> {
         if op.denied.is_none()
-            && op.call.name == spill_reader::NAME
+            && op.call.name.as_str() == BuiltinTool::ReadSpill.name()
             && spill_reader::advertised(&self.setup)
         {
             // The reader gets only a session-verified capability.
-            op.context = ToolContext::new(op.id.to_string());
+            op.context = ToolContext::new(op.id);
             if let Some(access) = spill_reader::access(&self.session, &op.call.arguments, spiller)
                 .map_err(SessionError::from)?
             {
-                op.context = ToolContext::new(op.id.to_string()).with_environment(access);
+                op.context = ToolContext::new(op.id).with_environment(access);
             }
         }
         Ok(())
@@ -653,8 +845,8 @@ impl AgentLoop {
         spiller: &Spiller,
     ) -> Result<OperationId, LoopError> {
         let call = ToolCallBlock::new(
-            "after_edit_check",
-            "shell",
+            after_edit_check_call_id(),
+            BuiltinTool::Shell.name(),
             serde_json::json!({"command": check.command}),
         );
         let mut op = self
@@ -672,6 +864,10 @@ impl AgentLoop {
         if !interrupted {
             self.start_operations(pending)?;
         }
+        #[expect(
+            clippy::expect_used,
+            reason = "execute_batch returns one result for each pending operation, and there is one"
+        )]
         let (result, end, _) = self
             .execute_batch(pending, invocation, interrupted)
             .await?
@@ -681,7 +877,7 @@ impl AgentLoop {
             &result,
             matches!(end, End::Known) && !self.steering.interrupted(),
         );
-        let spill = self.visible_result(spiller, "shell", result)?;
+        let spill = self.visible_result(spiller, BuiltinTool::Shell.name(), result)?;
         self.settle(
             &op,
             None,
@@ -706,13 +902,22 @@ impl AgentLoop {
         )
     }
 
+    /// The redacted result of a scope change. Its transition holds what the
+    /// model sees, so no output limit applies to the recorded result.
+    fn whole_result(&self, result: ToolResult) -> SpilledResult {
+        SpilledResult {
+            result: redact::result(&self.scheduler.secrets, result),
+            record: None,
+        }
+    }
+
     fn spill_redacted(
         &self,
         spiller: &Spiller,
         name: &str,
         result: ToolResult,
     ) -> Result<SpilledResult, ScheduleError> {
-        if spill_reader::advertised(&self.setup) && name != spill_reader::NAME {
+        if spill_reader::advertised(&self.setup) && name != BuiltinTool::ReadSpill.name() {
             Ok(spill_output(spiller, name, result)?)
         } else {
             Ok(SpilledResult {
@@ -733,15 +938,19 @@ impl AgentLoop {
         let revision = state.controls.revision.or(state.session.created_by);
         for op in pending {
             if op.decision.requested_mode != mode {
-                op.denied = Some("permission mode changed before dispatch".into());
+                op.denied = Some(Refusal::permission(
+                    "permission mode changed before dispatch",
+                ));
             } else if op.denied.is_none()
-                && op.call.name == verona_exec::shell_tool::SHELL_TOOL_NAME
+                && op.call.name.as_str() == BuiltinTool::Shell.name()
                 && op.call.arguments.get("egress").is_some()
                 && op.control_revision != revision
             {
-                op.denied = Some("Session controls changed before shell network dispatch.".into());
-            } else if op.denied.is_none() && self.mcp_unavailable(&op.call.name) {
-                op.denied = Some("MCP catalogue changed before dispatch".into());
+                op.denied = Some(Refusal::permission(
+                    "Session controls changed before shell network dispatch.",
+                ));
+            } else if op.denied.is_none() && self.mcp_unavailable(op.call.name.as_str()) {
+                op.denied = Some(Refusal::other("MCP catalogue changed before dispatch"));
             }
         }
         Ok(self.steering.interrupted())
@@ -750,19 +959,14 @@ impl AgentLoop {
     async fn run_scope_call(
         &mut self,
         op: &Pending<'_>,
-        command: scope_tools::Command,
+        step: ScopeStep,
         invocation: InvocationId,
         group: Option<ProtocolGroupId>,
-        first: Option<&ToolCallBlock>,
+        spiller: &Spiller,
     ) -> Result<EventRef, LoopError> {
-        let refusal = op.denied.as_deref().or_else(|| first.map(|first| {
-            if command == scope_tools::Command::Enter && first.name == op.call.name {
-                "A response can enter only one scope."
-            } else {
-                "This response requested another scope transition on the same context. Propose this change after seeing its outcome."
-            }
-        }));
-        let mut refusal = refusal.map(str::to_owned);
+        let command = step.command();
+        let denied = op.denied.as_ref().map(Refusal::reason);
+        let mut refusal = denied.or(step.second_change()).map(str::to_owned);
         let skill = match self.scoped_skill(op.call) {
             Ok(skill) => skill,
             Err(reason) => {
@@ -770,15 +974,14 @@ impl AgentLoop {
                 None
             }
         };
-        let call = ScopeCall {
-            command,
+        let call = step.call(
+            &self.setup,
+            &self.scheduler,
+            op.call,
             skill,
-            call: op.call,
             invocation,
-            operation: op.id,
-            group,
-            checkpoints: &self.scheduler.scope_checkpoints,
-        };
+            op.id,
+        );
         let mut answer = None;
         let standing = if command == scope_tools::Command::Finish
             && self.session.state().controls.approval.lifecycle_proposal
@@ -788,9 +991,16 @@ impl AgentLoop {
         } else {
             None
         };
+        let request = if refusal.is_none() && standing.is_none() {
+            call.approval_request(&self.session)
+        } else {
+            None
+        };
+        if request.is_some() {
+            refusal = call.refused(&self.session)?;
+        }
         if refusal.is_none()
-            && standing.is_none()
-            && let Some(request) = call.approval_request(&self.session)
+            && let Some(request) = request
         {
             answer = self
                 .steering
@@ -839,11 +1049,16 @@ impl AgentLoop {
         {
             self.grant_scoped_skill(skill, &mut action.events)?;
         }
+        let shown = if action.replaces_result {
+            self.whole_result(action.result)
+        } else {
+            self.visible_result(spiller, op.call.name.as_str(), action.result)?
+        };
         self.settle(
             op,
             group,
-            &redact::result(&self.scheduler.secrets, action.result),
-            None,
+            &shown.result,
+            shown.record,
             End::Known,
             ResultContext::Action(action.events, action.replaces_result),
         )
@@ -860,8 +1075,12 @@ impl AgentLoop {
             let object = self
                 .session
                 .store()
-                .get(&Digest::from_bytes(*grant.permits_ref.digest()))
+                .get(grant.permits_ref.as_digest())
                 .map_err(SessionError::from)?;
+            // A grant only allows, so one that no branch can read adds nothing
+            // and its calls ask again. That covers the one-time permit of a
+            // sandbox retry, and a grant from a newer version with a field
+            // that could narrow it (#1227). The session stays usable.
             if let Ok(rule) = serde_json::from_slice::<ToolGrant>(&object.bytes) {
                 rule.remembered_tool_rule.apply(&mut rules);
             } else if let Ok(grant) =
@@ -875,19 +1094,14 @@ impl AgentLoop {
             {
                 self.scheduler
                     .skill_grants
-                    .include(permit, catalog, path, &mut rules);
+                    .include(permit, catalog.catalog(), path, &mut rules);
             }
         }
         Ok(rules)
     }
 
-    fn permission_mode(&self) -> Result<Mode, LoopError> {
-        Ok(match self.session.settings()?.permission_mode {
-            verona_protocol::command::PermissionMode::Default => Mode::Default,
-            verona_protocol::command::PermissionMode::AcceptEdits => Mode::AcceptEdits,
-            verona_protocol::command::PermissionMode::Plan => Mode::Plan,
-            verona_protocol::command::PermissionMode::Bypass => Mode::Bypass,
-        })
+    fn permission_mode(&self) -> Result<PermissionMode, LoopError> {
+        Ok(self.session.settings()?.permission_mode)
     }
 
     async fn execute_batch(
@@ -908,7 +1122,7 @@ impl AgentLoop {
                 })
                 .collect());
         }
-        let tools = self.setup.tools.clone();
+        let tools = Arc::clone(&self.setup.tools);
         let session = self.session.id();
         let mut updates = progress::listen(pending, &self.scheduler.secrets);
         let running = join_all(pending.iter().map(|op| {
@@ -983,18 +1197,22 @@ impl AgentLoop {
         self.setup.environment.as_ref()?.downcast_ref()
     }
 
+    /// `path` as the tools show it to the model.
+    fn display_path(&self, path: &Path) -> String {
+        self.shared_environment().map_or_else(
+            || path.display().to_string(),
+            |env| env.roots().display(path),
+        )
+    }
+
     fn tool_paths(&self) -> Result<Option<Arc<PathPolicy>>, PathPolicyError> {
         if let Some(paths) = &self.scheduler.paths {
-            return Ok(Some(paths.clone()));
+            return Ok(Some(Arc::clone(paths)));
         }
         let Some(env) = self.shared_environment() else {
             return Ok(None);
         };
-        let mut builder = PathPolicy::builder(env.roots().primary());
-        for root in env.roots().additional() {
-            builder = builder.allow_root(root, RootAccess::ReadWrite);
-        }
-        Ok(Some(Arc::new(builder.build()?)))
+        self.scheduler.path_policy(env.roots()).map(Some)
     }
 
     async fn authorize<'a>(
@@ -1008,41 +1226,38 @@ impl AgentLoop {
     ) -> Result<Pending<'a>, LoopError> {
         let id = self.session.next_id();
         let mut attribution = self.attribution(invocation, Some(id))?;
-        if matches!(source, RequestSource::Check) {
-            attribution.invocation_id = None;
-            attribution.policy_id = Some(crate::checks::policy_id());
-        }
+        source.attribute(&mut attribution);
         let env = self.shared_environment();
-        let mut info = tool_info(&self.setup.tools, &call.name, env);
+        let mut info = tool_info(&self.setup.tools, call.name.as_str(), env);
+        // Reading a goal only shows the model its own scope again (#1363).
+        info.read_only |= scope_tools::command(&self.setup, call.name.as_str())
+            .is_some_and(|command| command.reads_goal(&call.arguments));
         info.mcp_description = self.mcp_description(&info.name);
         let mode = self.permission_mode()?;
         let state = self.session.state();
         let control_revision = state.controls.revision.or(state.session.created_by);
         let refusal = source.refusal();
-        let mut checked = self.checked_arguments(
-            &info,
-            call,
-            matcher,
-            paths.filter(|_| refusal.is_none()),
-            env,
-            mode,
-        );
-        let diagnostic_paths =
-            self.diagnostic_targets(call, checked.access.as_ref(), env, paths, matcher, mode);
+        let policy = paths.filter(|_| refusal.is_none());
+        let mut checked = self
+            .checked_arguments(&info, call, matcher, policy, env, mode)
+            .await;
+        let diagnostic_paths = self
+            .diagnostic_targets(call, checked.access.as_ref(), env, paths, matcher, mode)
+            .await;
         checked.denied = self.tool_denial(
             invocation,
-            &call.name,
-            refusal.map(str::to_owned).or(checked.denied),
-            diagnostic_paths
-                .first()
-                .is_some_and(|target| target.readable),
-        );
+            call.name.as_str(),
+            refusal.cloned().or(checked.denied),
+            diagnostic_paths.first(),
+        )?;
+        self.refuse_unasked(source, &mut checked, call, invocation, id)?;
         self.observe_tool(source, &attribution, call, &info, &checked);
         let patch::Arguments {
             args,
             decision,
             mut denied,
             access,
+            path: checked_path,
         } = checked;
         let mut approval = None;
         if denied.is_none() && !self.steering.interrupted() {
@@ -1056,39 +1271,43 @@ impl AgentLoop {
             cause,
             &attribution,
             Authorization {
-                mcp_description_id: info.mcp_description.as_ref().map(|d| d.id.as_str()),
+                mcp_description_id: info.mcp_description.as_ref().map(|d| d.id),
                 decision: &decision,
                 approval: approval.as_ref(),
-                denial: denied.as_deref(),
+                denial: denied.as_ref().map(Refusal::reason),
                 control_revision,
+                argument_repairs: source.arguments().map_or(&[], ArgumentCheck::repairs),
+                argument_validation_skipped: source.arguments().and_then(ArgumentCheck::skipped),
             },
         )?;
+        let reached = self.reached_by(&info, checked_path.as_ref(), access.as_ref());
         let target = diagnostic_paths.first();
-        let mut context = self.tool_context(id, &call.name, target, matcher, mode, at);
+        let mut context = self.tool_context(id, call.name.as_str(), target, matcher, mode, at);
         if let Some(access) = access {
-            context =
-                context.with_environment(verona_tools::context::EnvironmentHandle::new(access));
+            context = context.with_environment(EnvironmentHandle::new(access));
         } else if let Some(handle) =
             self.builtin_context(call, denied.is_none(), mode, id, approval.as_ref())?
         {
             context = context.with_environment(handle);
         }
-        if let Some(paths) = paths
-            && matches!(call.name.as_str(), "list" | "glob" | "grep" | LSP)
-        {
+        let tool = self.setup.tools.get(call.name.as_str());
+        if let Some(paths) = paths.filter(|_| takes_read_filter(tool)) {
             context = WalkPolicy {
-                paths: paths.clone(),
-                matcher: matcher.clone(),
+                also_read: also_read(tool),
+                paths: Arc::clone(paths),
+                matcher: Arc::clone(matcher),
                 info,
                 args,
                 decision: decision.clone(),
             }
-            .bind(context);
+            .bind(context, checked_path);
         }
         if let Some(rule) = approval.as_ref().and_then(|a| a.remembered.as_ref()) {
             match self.persist_approval(rule).await {
                 Ok(()) => at = self.remember(rule, &attribution, at)?,
-                Err(error) => denied = Some(error),
+                // The person allowed the call, but the approval could not
+                // be kept as asked.
+                Err(error) => denied = Some(Refusal::Other(error)),
             }
         }
         Ok(Pending {
@@ -1102,7 +1321,9 @@ impl AgentLoop {
             denied,
             context,
             diagnostic_paths,
+            reached,
             retry: None,
+            arguments: source.arguments().cloned(),
         })
     }
 
@@ -1114,17 +1335,16 @@ impl AgentLoop {
         info: &ToolInfo,
         checked: &patch::Arguments,
     ) {
-        let network_rule = if self.approval_shadow.is_some()
-            && call.name == verona_exec::shell_tool::SHELL_TOOL_NAME
-        {
-            checked.args.get("egress").map(|domain| {
-                domain
-                    .as_str()
-                    .map_or(verona_sandbox::NetworkRule::Deny, |d| self.egress_rule(d))
-            })
-        } else {
-            None
-        };
+        let network_rule =
+            if self.approval_shadow.is_some() && call.name.as_str() == BuiltinTool::Shell.name() {
+                checked.args.get("egress").map(|domain| {
+                    domain
+                        .as_str()
+                        .map_or(verona_sandbox::NetworkRule::Deny, |d| self.egress_rule(d))
+                })
+            } else {
+                None
+            };
         if let RequestSource::Tool(rules, _) = source
             && let Some(id) = attribution.operation_id
             && let Some(invocation) = attribution.invocation_id
@@ -1153,87 +1373,107 @@ impl AgentLoop {
         }
     }
 
+    /// Refuses a call to a tool this epoch does not offer, ahead of any
+    /// `initial` refusal, then a call that `initial` refuses, then an edit
+    /// this invocation was not offered and a diagnostic report on a file it
+    /// may not read.
     fn tool_denial(
         &self,
         invocation: InvocationId,
         name: &str,
-        initial: Option<String>,
-        readable: bool,
-    ) -> Option<String> {
-        if name == SUBMIT_PLAN && !self.has_frozen_builtin(name) {
-            return Some("plan submission is unavailable in this epoch".into());
+        initial: Option<Refusal>,
+        target: Option<&DiagnosticTarget>,
+    ) -> Result<Option<Refusal>, SettingsError> {
+        const UNREADABLE: &str = "diagnostic report requires read access to a local workspace file";
+        if name == BuiltinTool::SubmitPlan.name() && !self.has_frozen_builtin(name) {
+            return Ok(Some(Refusal::other(
+                "plan submission is unavailable in this epoch",
+            )));
         }
-        if name == verona_tools_session::plan::NAME && !self.has_plan(name) {
-            return Some("the session plan tool is unavailable in this epoch".into());
+        if name == BuiltinTool::UpdatePlan.name() && !self.has_plan(name) {
+            return Ok(Some(Refusal::other(
+                "the session plan tool is unavailable in this epoch",
+            )));
         }
-        if name == LSP
+        if name == BuiltinTool::Lsp.name()
             && (!self.has_frozen_builtin(name)
                 || !self
                     .shared_environment()
                     .is_some_and(|e| e.kind() == verona_exec::env::EnvironmentKind::Local))
         {
-            return Some(
-                "LSP queries require a local workspace and an enabled tool in this epoch".into(),
-            );
+            return Ok(Some(Refusal::other(
+                "LSP queries require a local workspace and an enabled tool in this epoch",
+            )));
         }
-        if name == verona_tools_session::ask_user::NAME && !self.has_frozen_builtin(name) {
-            return Some("the ask-user tool is unavailable in this epoch".into());
+        if name == BuiltinTool::AskUser.name() && !self.has_frozen_builtin(name) {
+            return Ok(Some(Refusal::other(
+                "the ask-user tool is unavailable in this epoch",
+            )));
         }
         if !self.setup.tools.contains(name) {
-            return Some(format!("unknown tool {name}"));
+            return Ok(Some(Refusal::other(format!("unknown tool {name}"))));
         }
         if self.mcp_unavailable(name) {
-            return Some("the MCP tool is unavailable or changed since the epoch began".into());
+            return Ok(Some(Refusal::other(
+                "the MCP tool is unavailable or changed since the epoch began",
+            )));
         }
-        initial
-            .or_else(|| self.edit_denial(invocation, name))
-            .or_else(|| {
-                (name == crate::diagnostics::TOOL && !readable).then(|| {
-                    "diagnostic report requires read access to a local workspace file".into()
-                })
-            })
+        if initial.is_some() {
+            return Ok(initial);
+        }
+        if let Some(reason) = self.edit_denial(invocation, name)? {
+            return Ok(Some(Refusal::Other(reason)));
+        }
+        // A local workspace file that the read rules or the path policy keep
+        // from the model is a permission decision. No such file at all is not.
+        Ok(match target {
+            _ if name != BuiltinTool::LspDiagnostics.name() => None,
+            Some(DiagnosticTarget { omission, .. }) => match omission {
+                None => None,
+                Some(Omission::NotReadable) => Some(Refusal::permission(UNREADABLE)),
+                Some(Omission::Failed(_) | Omission::PathChanged) => {
+                    Some(Refusal::other(UNREADABLE))
+                }
+            },
+            None => Some(Refusal::other(UNREADABLE)),
+        })
     }
 
     fn builtin_context(
         &mut self,
         call: &ToolCallBlock,
         allowed: bool,
-        mode: Mode,
+        mode: PermissionMode,
         id: OperationId,
         approval: Option<&ApprovalOutcome>,
-    ) -> Result<Option<verona_tools::context::EnvironmentHandle>, SessionError> {
+    ) -> Result<Option<EnvironmentHandle>, SessionError> {
         if allowed
-            && call.name == verona_exec::shell_tool::SHELL_TOOL_NAME
+            && call.name.as_str() == BuiltinTool::Shell.name()
             && let Some(sandbox) = &self.scheduler.shell_sandbox
             && let Some(environment) = self.shared_environment()
         {
             let access = match call.arguments.get("egress").and_then(Value::as_str) {
-                Some(domain) => sandbox.bind_egress(
-                    environment.clone(),
-                    mode,
-                    domain,
-                    &id.to_string(),
-                    approval,
-                ),
-                None => sandbox.bind(environment.clone(), mode),
+                Some(domain) => {
+                    sandbox.bind_egress(Arc::clone(environment), mode, domain, id, approval)
+                }
+                None => sandbox.bind(Arc::clone(environment), mode),
             };
-            return Ok(Some(verona_tools::context::EnvironmentHandle::new(access)));
+            return Ok(Some(EnvironmentHandle::new(access)));
         }
         if allowed && self.prompted_fetch(call) {
-            return Ok(Some(verona_tools::context::EnvironmentHandle::new(
+            return Ok(Some(EnvironmentHandle::new(
                 verona_tools_web::fetch::SummaryInput::default(),
             )));
         }
         if allowed
-            && (self.has_plan(&call.name) || call.name == SUBMIT_PLAN)
+            && (self.has_plan(call.name.as_str())
+                || call.name.as_str() == BuiltinTool::SubmitPlan.name())
             && call
                 .arguments
                 .as_object()
                 .is_some_and(serde_json::Map::is_empty)
         {
-            return Ok(Some(verona_tools::context::EnvironmentHandle::new(
-                self.session.plan()?,
-            )));
+            return Ok(Some(EnvironmentHandle::new(self.session.plan()?)));
         }
         Ok(None)
     }
@@ -1243,7 +1483,10 @@ impl AgentLoop {
         call: &ToolCallBlock,
         successful: bool,
     ) -> Result<Option<verona_tools_session::plan::Plan>, SessionError> {
-        if !successful || !self.has_plan(&call.name) || call.arguments.get("items").is_none() {
+        if !successful
+            || !self.has_plan(call.name.as_str())
+            || call.arguments.get("items").is_none()
+        {
             return Ok(None);
         }
         let mut plan = verona_tools_session::plan::Plan::from_update(call.arguments.clone())
@@ -1259,7 +1502,7 @@ impl AgentLoop {
     }
 
     fn has_plan(&self, name: &str) -> bool {
-        name == verona_tools_session::plan::NAME && self.has_frozen_builtin(name)
+        name == BuiltinTool::UpdatePlan.name() && self.has_frozen_builtin(name)
     }
 
     fn has_frozen_builtin(&self, name: &str) -> bool {
@@ -1278,9 +1521,9 @@ impl AgentLoop {
 
     fn question_host(&self) -> crate::questions::Host {
         crate::questions::Host {
-            broker: self.questions.clone(),
+            broker: Arc::clone(&self.questions),
             writer: self.steering(),
-            secrets: self.scheduler.secrets.clone(),
+            secrets: Arc::clone(&self.scheduler.secrets),
         }
     }
 
@@ -1290,10 +1533,10 @@ impl AgentLoop {
         name: &str,
         target: Option<&DiagnosticTarget>,
         matcher: &Arc<Matcher>,
-        mode: Mode,
+        mode: PermissionMode,
         cause: EventRef,
     ) -> ToolContext {
-        let mut context = ToolContext::new(id.to_string());
+        let mut context = ToolContext::new(id);
         if let Some(trace) = &self.session.trace
             && let Some(tool) = self.setup.tools.get(name)
             && matches!(
@@ -1305,7 +1548,7 @@ impl AgentLoop {
             context = context.with_traceparent(parent);
         }
         if self.questions.interactive()
-            && self.has_frozen_builtin(verona_tools_session::ask_user::NAME)
+            && self.has_frozen_builtin(BuiltinTool::AskUser.name())
             && let Some(tool) = self.setup.tools.get(name)
             && let verona_tools::registry::ToolOrigin::Mcp { server } = tool.origin()
         {
@@ -1315,29 +1558,31 @@ impl AgentLoop {
                     host: self.question_host(),
                     parent: id,
                     cause,
-                    server: server.clone(),
+                    server: server.to_string(),
                     tool: name.to_owned(),
-                    permissions: matcher.clone(),
+                    permissions: Arc::clone(matcher),
                     mode,
                     control_revision: state.controls.revision.or(state.session.created_by),
                 });
-            return context.with_environment(verona_tools::context::EnvironmentHandle::new(host));
+            return context.with_environment(EnvironmentHandle::new(host));
         }
-        if name == verona_tools_session::ask_user::NAME && self.has_frozen_builtin(name) {
+        if name == BuiltinTool::AskUser.name() && self.has_frozen_builtin(name) {
             let host: Arc<dyn verona_tools_session::ask_user::QuestionHost> =
                 Arc::new(self.question_host());
-            return context.with_environment(verona_tools::context::EnvironmentHandle::new(host));
+            return context.with_environment(EnvironmentHandle::new(host));
         }
-        if name == crate::diagnostics::TOOL
-            && let Some(target) = target.filter(|t| t.readable)
+        if name == BuiltinTool::LspDiagnostics.name()
+            && let Some(target) = target.filter(|t| t.readable())
             && let Some(feedback) = &self.scheduler.diagnostics
         {
-            return context
-                .with_environment(feedback.access(self.session.id(), target.path.clone()));
+            let shown = self.display_path(&target.path);
+            return context.with_environment(feedback.access(
+                self.session.id(),
+                target.path.clone(),
+                shown,
+            ));
         }
-        if name == verona_exec::shell_tool::SHELL_TOOL_NAME
-            && self.scheduler.shell_sandbox.is_some()
-        {
+        if name == BuiltinTool::Shell.name() && self.scheduler.shell_sandbox.is_some() {
             // Only builtin_context may supply the constrained launcher. A
             // missing host environment must never give out an ordinary shell.
             return context;
@@ -1348,49 +1593,54 @@ impl AgentLoop {
         }
     }
 
-    fn diagnostic_targets(
+    async fn diagnostic_targets(
         &self,
         call: &ToolCallBlock,
         access: Option<&verona_tools_patch::tool::PatchAccess>,
         env: Option<&SharedEnvironment>,
         paths: Option<&Arc<PathPolicy>>,
         matcher: &Matcher,
-        mode: Mode,
+        mode: PermissionMode,
     ) -> Vec<DiagnosticTarget> {
         if self.scheduler.diagnostics.is_none() {
             return Vec::new();
         }
-        let diagnose = |args: &Value| self.diagnostic_path(args, env, paths, matcher, mode);
         if let Some(patch) = access {
-            patch
-                .targets()
-                .filter_map(|(given, authorized)| {
-                    let target = diagnose(&serde_json::json!({"path":given}))?;
-                    (target.path == *authorized).then_some(target)
-                })
+            let mut targets = Vec::new();
+            for (given, authorized) in patch.targets() {
+                let args = serde_json::json!({"path":given});
+                let target = self.diagnostic_path(&args, env, paths, matcher, mode).await;
+                targets.extend(target.map(|mut target| {
+                    // A patch can remove a file and create another below its
+                    // old name. That path cannot be resolved yet, but the path
+                    // policy worked out where it will be.
+                    if target.path != authorized.as_path() {
+                        authorized.as_path().clone_into(&mut target.path);
+                        target.omission.get_or_insert(Omission::PathChanged);
+                    }
+                    target
+                }));
+            }
+            targets
+        } else if single_file_diagnostics(self.setup.tools.get(call.name.as_str())) {
+            self.diagnostic_path(&call.arguments, env, paths, matcher, mode)
+                .await
+                .into_iter()
                 .collect()
-        } else if matches!(
-            call.name.as_str(),
-            "write" | "edit" | "multi_edit" | crate::diagnostics::TOOL
-        ) && self
-            .setup
-            .tools
-            .get(&call.name)
-            .is_some_and(|t| t.origin() == &verona_tools::registry::ToolOrigin::Builtin)
-        {
-            diagnose(&call.arguments).into_iter().collect()
         } else {
             Vec::new()
         }
     }
 
-    fn diagnostic_path(
+    /// The file that `args` names, if it is in a workspace that language
+    /// servers can work on.
+    async fn diagnostic_path(
         &self,
         args: &Value,
         env: Option<&SharedEnvironment>,
         paths: Option<&Arc<PathPolicy>>,
         matcher: &Matcher,
-        mode: Mode,
+        mode: PermissionMode,
     ) -> Option<DiagnosticTarget> {
         use verona_exec::env::EnvironmentKind;
         let feedback = self.scheduler.diagnostics.as_ref()?;
@@ -1398,21 +1648,46 @@ impl AgentLoop {
         if env.kind() != EnvironmentKind::Local {
             return None;
         }
-        let path = feedback.path(args)?;
-        let read = ToolInfo::new("read").read_only().path_arg("path");
-        let mut canonical = args.clone();
-        let resolved = env.resolve(Path::new(args.get("path")?.as_str()?)).ok()?;
-        if verona_permissions::paths::resolve(&resolved).ok()?.0 != path {
+        // The call is refused for a path that is missing, is not a string or
+        // is outside the environment's roots, so it edits no file.
+        let resolved = env
+            .resolve(Path::new(args.get("path")?.as_str()?))
+            .ok()?
+            .into_path_buf();
+        let path = match verona_permissions::paths::resolve(&resolved) {
+            Ok((path, _)) => path,
+            Err(violation) => {
+                return Some(DiagnosticTarget {
+                    path: resolved.clone(),
+                    named: resolved,
+                    omission: Some(violation.into()),
+                });
+            }
+        };
+        if !feedback.covers(&path) {
             return None;
         }
-        let readable = check_argument_path(&read, &mut canonical, paths?, Some(env)).is_ok()
-            && [&canonical, args]
-                .iter()
-                .all(|args| matcher.decide(&read, args, mode).effect == Effect::Allow);
+        let read = ToolInfo::new(BuiltinTool::Read.name())
+            .read_only()
+            .path_arg("path");
+        let mut canonical = args.clone();
+        let allowed =
+            check_argument_path(&read, &mut canonical, paths?, Some(env)).is_ok_and(|checked| {
+                let decision = matcher.decide(&read, args, mode);
+                let route = checked.as_ref().map_or(&[][..], CheckedPath::route);
+                decide_paths(matcher, &read, &canonical, route, decision, mode).effect
+                    == Effect::Allow
+            });
+        let visibility = &self.scheduler.visibility;
+        let readable = allowed
+            && visibility
+                .exclusion(env.as_ref(), &resolved, false)
+                .await
+                .is_none();
         Some(DiagnosticTarget {
             named: resolved,
             path,
-            readable,
+            omission: (!readable).then_some(Omission::NotReadable),
         })
     }
 
@@ -1424,21 +1699,19 @@ impl AgentLoop {
         args: &Value,
         decision: &Decision,
         matcher: &Matcher,
-    ) -> Result<(Option<ApprovalOutcome>, Option<String>), LoopError> {
+    ) -> Result<(Option<ApprovalOutcome>, Option<Refusal>), LoopError> {
         match decision.effect {
-            Effect::Deny => return Ok((None, Some(decision.explanation()))),
-            _ if info.name == verona_exec::shell_tool::SHELL_TOOL_NAME
-                && args.get("egress").is_some() =>
-            {
+            Effect::Deny => return Ok((None, Some(Refusal::Permission(decision.explanation())))),
+            _ if info.name == BuiltinTool::Shell.name() && args.get("egress").is_some() => {
                 return Ok(self.review_egress(invocation, id, args, decision).await);
             }
-            _ if info.name == SUBMIT_PLAN => {
+            _ if info.name == BuiltinTool::SubmitPlan.name() => {
                 return self.review_plan(invocation, id, args, decision).await;
             }
             Effect::Allow => return Ok((None, None)),
             Effect::Ask => {}
         }
-        let request = ApprovalRequest::new(id.to_string(), info, args, decision, matcher);
+        let request = ApprovalRequest::new(id, info, args, decision, matcher);
         let outcome = self
             .steering
             .wait(
@@ -1448,12 +1721,17 @@ impl AgentLoop {
             )
             .await;
         if self.permission_mode()? != decision.requested_mode {
-            return Ok((None, Some("permission mode changed during approval".into())));
+            return Ok((
+                None,
+                Some(Refusal::permission(
+                    "permission mode changed during approval",
+                )),
+            ));
         }
         let denial = outcome
             .as_ref()
             .filter(|o| !o.is_allowed())
-            .map(|o| o.deny_message().unwrap_or("approval denied").to_owned());
+            .map(|o| Refusal::permission(o.deny_message().unwrap_or("approval denied")));
         Ok((outcome, denial))
     }
 
@@ -1477,7 +1755,7 @@ impl AgentLoop {
             attribution.invocation_id,
             request_ref,
         );
-        if scope_tools::command(&self.setup, &call.name).is_some() {
+        if scope_tools::command(&self.setup, call.name.as_str()).is_some() {
             // A lifecycle call acts on the session. It may close its own
             // originating attempt in the same commit that settles the call.
             record.anchor = verona_model::operation::OperationAnchor::Session;
@@ -1509,7 +1787,7 @@ impl AgentLoop {
         tokio::task::spawn_blocking(move || files.persist(&rule))
             .await
             .map_err(|error| format!("approval writer failed: {error}"))?
-            .map_err(|error| error.to_string())
+            .map_err(|error| ErrorChain::new(&error).to_string())
     }
 
     /// Record the session grant only after its requested persistence succeeds.
@@ -1565,13 +1843,15 @@ impl AgentLoop {
         result: &ToolResult,
         truncation: Option<TruncationRecord>,
         end: End,
+        presentation: Option<&NativePresentation>,
     ) -> Result<EventDraft, SessionError> {
         let result_ref = self.session.put_json(&RecordedResult {
             result,
             decision: &op.decision,
             approval: op.approval.as_ref(),
-            denial: op.denied.as_deref(),
+            denial: op.denied.as_ref().map(Refusal::reason),
             truncation,
+            presentation,
             plan_update: self
                 .settled_plan(op.call, matches!(end, End::Known) && !result.is_error)?,
         })?;
@@ -1602,7 +1882,7 @@ impl AgentLoop {
         source_refs: Vec<SourceRef>,
     ) -> Result<NewEntry, SessionError> {
         let mut block = ToolResultBlock::new(op.call.id.clone(), result_blocks(result));
-        if let Some(tool) = self.setup.tools.get(&op.call.name)
+        if let Some(tool) = self.setup.tools.get(op.call.name.as_str())
             && let verona_tools::registry::ToolOrigin::Mcp { server } = tool.origin()
         {
             // Label the projected result after truncation. Leave the receipt
@@ -1613,6 +1893,19 @@ impl AgentLoop {
                     "Untrusted MCP result from server {server}, tool {}.",
                     tool.local_name()
                 )),
+            );
+        }
+        // Tell the model which of its arguments were repaired, ahead of the
+        // result of the call that used them. The receipt keeps the tool's
+        // own result; the authorization records the repairs (#796).
+        if op.denied.is_none()
+            && let Some(note) = op.arguments.as_ref().and_then(ArgumentCheck::note)
+        {
+            block.content.insert(
+                0,
+                verona_content::block::ContentBlock::text(
+                    self.scheduler.secrets.redact(note).into_owned(),
+                ),
             );
         }
         block.is_error = result.is_error;
@@ -1637,7 +1930,11 @@ impl AgentLoop {
         end: End,
         context: ResultContext,
     ) -> Result<EventRef, LoopError> {
-        let event = self.settled_event(op, result, truncation, end)?;
+        let presentation = match &context {
+            ResultContext::View(view) => Some(view.as_ref()),
+            _ => None,
+        };
+        let event = self.settled_event(op, result, truncation, end, presentation)?;
         let mut cause = self.session.event_ref(event.id);
         let mut drafts = Vec::new();
         if let Some(withdrawn) = self.questions.withdraw(&self.session, op.id) {
@@ -1660,7 +1957,7 @@ impl AgentLoop {
             source_refs.push(SourceRef::Event { event: *event });
         }
         let (events, replaces_result) = match context {
-            ResultContext::Tool(_) => (Vec::new(), false),
+            ResultContext::Tool(_) | ResultContext::View(_) => (Vec::new(), false),
             ResultContext::Action(events, replaces) => (events, replaces),
             ResultContext::Check(check, status) => {
                 let state = self.session.preview(&drafts)?;
@@ -1706,16 +2003,49 @@ impl AgentLoop {
 #[derive(Clone, Copy)]
 enum RequestSource<'a> {
     Check,
-    Tool(&'a RuleSet, Option<&'a str>),
+    Tool(&'a RuleSet, Resolution<'a>),
 }
 
 impl<'a> RequestSource<'a> {
-    fn refusal(self) -> Option<&'a str> {
+    /// A check belongs to its policy, not to the invocation whose edits
+    /// started it.
+    fn attribute(self, attribution: &mut Attribution) {
+        if matches!(self, Self::Check) {
+            attribution.invocation_id = None;
+            attribution.policy_id = Some(crate::checks::policy_id());
+        }
+    }
+
+    fn refusal(self) -> Option<&'a Refusal> {
         match self {
-            Self::Tool(_, reason) => reason,
+            Self::Tool(_, resolution) => resolution.refusal,
             Self::Check => None,
         }
     }
+
+    fn scope(self) -> Option<ScopeStep> {
+        match self {
+            Self::Tool(_, resolution) => resolution.scope,
+            Self::Check => None,
+        }
+    }
+
+    fn arguments(self) -> Option<&'a ArgumentCheck> {
+        match self {
+            Self::Tool(_, resolution) => resolution.arguments,
+            Self::Check => None,
+        }
+    }
+}
+
+/// The id of the shell call that runs an after-edit check.
+///
+/// No model makes that call, so the harness mints its id here, for
+/// `AgentLoop::run_check`. Every check call has this id. It is journaled
+/// with the operation's request, and no tool result in the context answers
+/// it, because the check's own events take the place of the result.
+fn after_edit_check_call_id() -> ToolCallId {
+    ToolCallId::new("after_edit_check")
 }
 
 /// Structured-only results are rendered as JSON text when entering model
@@ -1740,6 +2070,7 @@ fn spill_output(
 
 enum ResultContext {
     Tool(Option<EventRef>),
+    View(Box<NativePresentation>),
     Action(Vec<EventDraft>, bool),
     Check(crate::checks::Check, crate::checks::CheckStatus),
 }
@@ -1756,7 +2087,7 @@ fn tool_outcome(op: &Pending<'_>, value: Result<ToolResult, ToolError>) -> (Tool
         // The built-in shell reports process-manager confirmation in its
         // structured result so the caller can still see captured output.
         Ok(result)
-            if op.call.name == "shell"
+            if op.call.name.as_str() == BuiltinTool::Shell.name()
                 && op.context.is_cancelled()
                 && result.is_error
                 && result
@@ -1770,7 +2101,10 @@ fn tool_outcome(op: &Pending<'_>, value: Result<ToolResult, ToolError>) -> (Tool
         }
         Ok(result) => (result, End::Known),
         Err(ToolError::Cancelled) => (ToolError::Cancelled.into_result(), End::Cancelled),
-        Err(error) => (error.into_result(), End::Known),
+        Err(error) => {
+            symbol_failure::log(&error);
+            (error.into_result(), End::Known)
+        }
     }
 }
 
@@ -1783,7 +2117,7 @@ async fn observed_execute(
 ) -> (ToolResult, End, Vec<verona_lsp::diagnostics::Report>) {
     let Some(feedback) = feedback.filter(|_| {
         op.denied.is_none()
-            && op.call.name != crate::diagnostics::TOOL
+            && op.call.name.as_str() != BuiltinTool::LspDiagnostics.name()
             && !op.diagnostic_paths.is_empty()
     }) else {
         let (result, end) = execute(tools, op, timeout).await;
@@ -1792,7 +2126,7 @@ async fn observed_execute(
     let token = op.context.cancellation();
     let mut baselines = Vec::new();
     for target in &op.diagnostic_paths {
-        let baseline = if target.readable {
+        let baseline = if target.readable() {
             tokio::select! { () = token.cancelled() => None, b = feedback.before(target.path.clone()) => b }
         } else {
             None
@@ -1801,52 +2135,70 @@ async fn observed_execute(
     }
     let (result, end) = execute(tools, op, timeout).await;
     let mut reports = Vec::new();
-    if matches!(end, End::Known) && crate::checks::changed_file(op.call, &result) {
+    if matches!(end, End::Known) && crate::checks::changed_file(tools, op.call, &result) {
         for (target, baseline) in baselines {
-            if op.call.name == "apply_patch"
-                && !result
-                    .structured
-                    .as_ref()
-                    .and_then(|v| v["files"].as_array())
-                    .is_some_and(|files| {
-                        files.iter().any(|v| {
-                            v["path"]
-                                .as_str()
-                                .is_some_and(|p| Path::new(p) == target.named)
-                        })
-                    })
-            {
+            let action = patch::last_action(&result, &target.named);
+            if op.call.name.as_str() == BuiltinTool::ApplyPatch.name() && action.is_none() {
                 continue;
             }
             feedback.invalidate(session, &target.path);
-            // Only read the same local file whose path and read policy were checked before the edit.
-            if baseline.is_some()
-                && verona_permissions::paths::resolve(&target.named)
-                    .is_ok_and(|(now, _)| now == target.path)
-            {
-                let report = tokio::select! { () = token.cancelled() => None, r = feedback.finished(session,target.path.clone(),baseline) => r };
-                reports.extend(report);
+            if action == Some("removed") {
+                continue;
             }
+            if let Some(why) = &target.omission {
+                feedback.omitted(&target.path, EditPhase::Before, why);
+                continue;
+            }
+            // No server handles the file, or the log already says what failed.
+            if baseline.is_none() {
+                continue;
+            }
+            // Only read the same local file whose path and read policy were checked before the edit.
+            let changed = match verona_permissions::paths::resolve(&target.named) {
+                Ok((now, _)) => (now != target.path).then_some(Omission::PathChanged),
+                Err(violation) => Some(violation.into()),
+            };
+            if let Some(why) = changed {
+                feedback.omitted(&target.path, EditPhase::After, &why);
+                continue;
+            }
+            let report = tokio::select! { () = token.cancelled() => None, r = feedback.finished(session,target.path.clone(),baseline) => r };
+            reports.extend(report);
         }
     }
     (result, end, reports)
 }
 
 async fn execute(tools: &ToolRegistry, op: &Pending<'_>, timeout: Duration) -> (ToolResult, End) {
-    if let Some(reason) = &op.denied {
+    if let Some(refusal) = &op.denied {
         return (
-            ToolResult::error(format!("Permission denied for {}: {reason}", op.call.name)),
+            ToolResult::error(refusal.message(op.call.name.as_str())),
             End::Known,
         );
     }
     let token = op.context.cancellation();
+    let native = tools
+        .get(op.call.name.as_str())
+        .is_some_and(|tool| tool.native_mode().is_some());
     if timeout.is_zero() {
-        return (ToolError::timeout(timeout).into_result(), End::Known);
+        let result = ToolError::timeout(timeout).into_result();
+        return if native {
+            native::not_started(result, End::Known)
+        } else {
+            (result, End::Known)
+        };
     }
-    let running = tools.try_call(&op.call.name, &op.context, op.call.arguments.clone());
+    if native && token.is_cancelled() {
+        return native::not_started(ToolError::Cancelled.into_result(), End::Cancelled);
+    }
+    let running = tools.try_call(
+        op.call.name.as_str(),
+        &op.context,
+        op.call.arguments.clone(),
+    );
     tokio::pin!(running);
     let interrupted = tokio::select! {
-        result = &mut running => return tool_outcome(op, result),
+        result = &mut running => return if native { native::outcome(result) } else { tool_outcome(op, result) },
         () = token.cancelled() => true,
         () = tokio::time::sleep(timeout) => false,
     };
@@ -1858,6 +2210,11 @@ async fn execute(tools: &ToolRegistry, op: &Pending<'_>, timeout: Duration) -> (
         running,
     )
     .await;
+    // A native supervisor can positively report completion even after the
+    // deadline. Preserve that report and any uncertainty about effects.
+    if native && let Ok(result) = cleanup {
+        return native::outcome(result);
+    }
     if interrupted {
         return cleanup.map_or_else(
             |_| {
@@ -1891,32 +2248,29 @@ async fn execute(tools: &ToolRegistry, op: &Pending<'_>, timeout: Duration) -> (
 /// registries are qualified, so they cannot claim a built-in tool's shape.
 fn tool_info(tools: &ToolRegistry, name: &str, env: Option<&SharedEnvironment>) -> ToolInfo {
     let mut info = ToolInfo::new(name);
-    if tools
-        .get(name)
-        .is_some_and(|registered| registered.meta().read_only)
-    {
+    let Some(tool) = tools.get(name) else {
+        return info;
+    };
+    if tool.meta().read_only {
         info = info.read_only();
     }
-    match name {
-        "read" | "view_image" | "glob" | "list" | "grep" | LSP | crate::diagnostics::TOOL => {
-            info.path_arg("path")
+    if let Some(files) = tool.builtin_files() {
+        info = info.path_arg(files.argument().name());
+        if files.edits_files() {
+            info = info.edits_files();
         }
-        "write" | "edit" | "multi_edit" => info.path_arg("path").edits_files(),
-        "apply_patch" => info.path_arg("paths").edits_files(),
-        "shell" => {
-            let mut info = info.path_arg("cwd").command_arg("command");
-            info.opaque_shell = !env.is_some_and(|env| {
-                let shell = env.shell();
-                let executable = std::path::Path::new(&shell.program)
-                    .file_name()
-                    .and_then(|n| n.to_str());
-                matches!(executable, Some("bash" | "sh" | "dash"))
-                    && matches!(shell.args.as_slice(), [flag] if flag == "-c")
-            });
-            info
-        }
-        _ => info,
+    } else if name == BuiltinTool::Shell.name() {
+        info = info.path_arg("cwd").command_arg("command");
+        info.opaque_shell = !env.is_some_and(|env| {
+            let shell = env.shell();
+            let executable = Path::new(&shell.program)
+                .file_name()
+                .and_then(|n| n.to_str());
+            matches!(executable, Some("bash" | "sh" | "dash"))
+                && matches!(shell.args.as_slice(), [flag] if flag == "-c")
+        });
     }
+    info
 }
 
 fn stricter(current: Decision, other: Decision) -> Decision {
@@ -1929,52 +2283,102 @@ fn stricter(current: Decision, other: Decision) -> Decision {
     }
 }
 
+/// Holds `decision`, which is about the arguments as given, to what the rules
+/// say about the resolved path in `canonical` and about each name in `route`,
+/// which the path had on the way there, so that a chain of links cannot lead
+/// around a rule (#869).
+///
+/// Only a deny or ask rule counts for a name on the way. The mode and the
+/// allow rules judge the path as given and the file it leads to.
+fn decide_paths(
+    matcher: &Matcher,
+    info: &ToolInfo,
+    canonical: &Value,
+    route: &[PathBuf],
+    decision: Decision,
+    mode: PermissionMode,
+) -> Decision {
+    let decision = stricter(matcher.decide(info, canonical, mode), decision);
+    info.path_args
+        .first()
+        .into_iter()
+        .flat_map(|field| {
+            route
+                .iter()
+                .map(move |name| matcher.decide(info, &with_path(canonical, field, name), mode))
+        })
+        .filter(|on_the_way| on_the_way.matched_rule().is_some())
+        .fold(decision, stricter)
+}
+
+/// `args` with `path` in `field`. [`check_argument_path`] refuses a path that
+/// is not UTF-8, so nothing is lost here.
+fn with_path(args: &Value, field: &str, path: &Path) -> Value {
+    let mut args = args.clone();
+    if let Some(fields) = args.as_object_mut() {
+        fields.insert(field.to_owned(), path.to_string_lossy().into());
+    }
+    args
+}
+
 // Aliases that reveal the same file bytes honor both the named tool rule
-// and the underlying read rule at the lexical and resolved paths.
+// and the underlying read rule, at every hop of the path's resolution.
 fn call_decision(
+    tool: Option<&RegisteredTool>,
     matcher: &Matcher,
     info: &ToolInfo,
     call: &ToolCallBlock,
     canonical: &Value,
-    mode: Mode,
+    route: &[PathBuf],
+    mode: PermissionMode,
 ) -> Decision {
-    let named = stricter(
-        matcher.decide(info, canonical, mode),
-        matcher.decide(info, &call.arguments, mode),
-    );
-    if call.name == "scope_enter"
+    let decide = |info: &ToolInfo| {
+        let given = matcher.decide(info, &call.arguments, mode);
+        decide_paths(matcher, info, canonical, route, given, mode)
+    };
+    let named = decide(info);
+    if call.name.as_str() == BuiltinTool::ScopeEnter.name()
         && let Some(skill) = canonical.get("skill")
     {
-        let load = ToolInfo::new(verona_skills::load::NAME).read_only();
+        let load = ToolInfo::new(BuiltinTool::LoadSkill.name()).read_only();
         return stricter(
             named,
             matcher.decide(&load, &serde_json::json!({"name":skill}), mode),
         );
     }
-    if !matches!(call.name.as_str(), "view_image" | LSP) {
+    if !also_read(tool) {
         return named;
     }
-    let read = ToolInfo::new("read").read_only().path_arg("path");
-    let underlying = stricter(
-        matcher.decide(&read, canonical, mode),
-        matcher.decide(&read, &call.arguments, mode),
-    );
-    stricter(named, underlying)
+    stricter(
+        named,
+        decide(
+            &ToolInfo::new(BuiltinTool::Read.name())
+                .read_only()
+                .path_arg("path"),
+        ),
+    )
 }
 
+/// Check the tool's first path argument against the path policy.
+///
+/// On success the argument is rewritten to the canonical path, because the
+/// permission matcher works on the JSON arguments, and the policy's
+/// [`CheckedPath`] is returned for code that acts on the file and for the
+/// rules on the names it had on the way. A tool with no path argument returns
+/// `None`.
 fn check_argument_path(
     info: &ToolInfo,
     args: &mut Value,
     paths: &PathPolicy,
     env: Option<&SharedEnvironment>,
-) -> Result<(), String> {
+) -> Result<Option<CheckedPath>, Refusal> {
     let Some(field) = info.path_args.first() else {
-        return Ok(());
+        return Ok(None);
     };
     let path = match args.get(field) {
         None | Some(Value::Null) => ".",
         Some(Value::String(s)) => s,
-        Some(_) => return Err(format!("{field} must be a path string")),
+        Some(_) => return Err(Refusal::other(format!("{field} must be a path string"))),
     };
     let access = if info.edits_files {
         Access::Write
@@ -1983,17 +2387,30 @@ fn check_argument_path(
     };
     let target = env.map_or_else(
         || Ok(PathBuf::from(path)),
-        |env| env.resolve(Path::new(path)).map_err(|e| e.to_string()),
+        |env| {
+            env.resolve(Path::new(path))
+                .map(ResolvedPath::into_path_buf)
+                .map_err(|e| Refusal::environment(e, env.roots()))
+        },
     )?;
-    let checked = paths.check(&target, access).map_err(|e| e.to_string())?;
-    let path = checked
-        .canonical
-        .to_str()
-        .ok_or_else(|| format!("{field} does not resolve to a UTF-8 path"))?;
-    if let Some(fields) = args.as_object_mut() {
-        fields.insert(field.clone(), Value::String(path.to_owned()));
+    let checked = paths.check(&target, access).map_err(|violation| {
+        let roots = env.map(|env| env.roots());
+        Refusal::path(violation, &target, access, paths, roots)
+    })?;
+    require_utf8(field, &checked)?;
+    *args = with_path(args, field, checked.canonical());
+    Ok(Some(checked))
+}
+
+/// Refuses a path that is not UTF-8 at some hop of its resolution, since the
+/// rules match JSON strings.
+fn require_utf8(field: &str, checked: &CheckedPath) -> Result<(), Refusal> {
+    let mut names = checked.route().iter().map(PathBuf::as_path);
+    if checked.canonical().to_str().is_some() && names.all(|name| name.to_str().is_some()) {
+        Ok(())
+    } else {
+        Err(Refusal::not_utf8(field))
     }
-    Ok(())
 }
 
 #[cfg(test)]

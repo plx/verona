@@ -79,13 +79,21 @@
 //! - **A new epoch** makes every entry a copy, so no thinking from the
 //!   previous epoch is replayed. A changed preamble starts a new epoch (spec
 //!   4.3), which is why a change to `system` or `tools` never invalidates
-//!   thinking that is still sent.
+//!   thinking that is still sent. The harness chooses hosted, local or no
+//!   `web_search` for each request, and that choice follows the same rule:
+//!   it stays as it was while a request replays thinking, and a choice that
+//!   is no longer allowed starts a new epoch.
 //!
 //! The model crate refuses a copy that stands in an open tool round (spec
-//! 4.5), so a copy never replaces the assistant turn whose thinking an
-//! in-progress tool loop still needs.
+//! 4.5), so a copy never replaces an assistant turn whose calls are still
+//! unanswered. A new epoch can start once they are answered and before
+//! Claude continues, as when the user enters plan mode during a tool loop.
+//! The loop's own thinking is then omitted too. The API accepts that, but
+//! it serves the request with thinking off if the model has a thinking
+//! budget. [2]
 //!
 //! [1]: https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks
+//! [2]: https://platform.claude.com/docs/en/build-with-claude/extended-thinking/reference
 //! [`lower`]: crate::lower::lower
 
 use std::borrow::Cow;
@@ -98,8 +106,7 @@ use verona_model::cut::{LegalCut, ProtocolRules, protocol_group};
 use verona_model::entry::ContextEntry;
 use verona_model::id::{EntryId, EpochId, ProtocolGroupId};
 use verona_provider::request::Provenance;
-
-use crate::lower::PROVIDER;
+use verona_types::{ANTHROPIC_NAMESPACE, ToolCallId};
 
 /// What each context entry lowers to: the item it contributes to a request.
 ///
@@ -181,11 +188,11 @@ pub fn group_complete_in<'a>(
     };
     let calls: Vec<_> = members()
         .filter(|(_, item)| item.role == Role::Assistant)
-        .flat_map(|(at, item)| item.tool_calls().map(move |call| (at, call.id.as_str())))
+        .flat_map(|(at, item)| item.tool_calls().map(move |call| (at, &call.id)))
         .collect();
     if members()
         .flat_map(|(_, item)| item.tool_results())
-        .any(|result| !calls.iter().any(|(_, id)| *id == result.call_id))
+        .any(|result| !calls.iter().any(|(_, id)| **id == result.call_id))
     {
         return false;
     }
@@ -194,7 +201,7 @@ pub fn group_complete_in<'a>(
         let answers = sequence
             .iter()
             .flat_map(|item| item.tool_results())
-            .filter(|result| result.call_id == call_id)
+            .filter(|result| &result.call_id == call_id)
             .count();
         answers == 1 && answered_next(&sequence, at).contains(&call_id)
     })
@@ -214,14 +221,14 @@ pub fn trace_rounds_complete(items: &[&Item]) -> bool {
     for (at, item) in items.iter().enumerate() {
         for call in item.tool_calls() {
             if item.role != Role::Assistant
-                || !calls.insert(call.id.as_str())
-                || !answered_next(&items, at).contains(&call.id.as_str())
+                || !calls.insert(&call.id)
+                || !answered_next(&items, at).contains(&&call.id)
             {
                 return false;
             }
         }
         for result in item.tool_results() {
-            if item.role != Role::User || !results.insert(result.call_id.as_str()) {
+            if item.role != Role::User || !results.insert(&result.call_id) {
                 return false;
             }
         }
@@ -233,7 +240,7 @@ pub fn trace_rounds_complete(items: &[&Item]) -> bool {
 /// which the API rejects (`crate::lower`). Adjacency is judged on the blocks
 /// that are sent, so a dropped block neither starts a message nor counts as
 /// content ahead of a `tool_result`.
-fn lowers_to_nothing(block: &ContentBlock) -> bool {
+pub(crate) fn lowers_to_nothing(block: &ContentBlock) -> bool {
     matches!(block, ContentBlock::Text(text) if text.text.is_empty())
 }
 
@@ -245,7 +252,7 @@ fn lowers_to_nothing(block: &ContentBlock) -> bool {
 /// after other content in its message does not count, and neither does
 /// anything after a system item, which ends the assistant message without a
 /// user message to answer it.
-fn answered_next<'a>(items: &[&'a Item], call_at: usize) -> Vec<&'a str> {
+fn answered_next<'a>(items: &[&'a Item], call_at: usize) -> Vec<&'a ToolCallId> {
     let mut answered = Vec::new();
     let mut in_results = false;
     let mut after_other = false;
@@ -262,7 +269,7 @@ fn answered_next<'a>(items: &[&'a Item], call_at: usize) -> Vec<&'a str> {
                 {
                     match block {
                         ContentBlock::ToolResult(result) if !after_other => {
-                            answered.push(result.call_id.as_str());
+                            answered.push(&result.call_id);
                         }
                         _ => after_other = true,
                     }
@@ -298,7 +305,7 @@ pub fn holds_bound_thinking(item: &Item) -> bool {
             ContentBlock::Opaque(opaque) => opaque.binding.as_ref(),
             _ => None,
         };
-        binding.is_some_and(|binding| binding.provider == PROVIDER)
+        binding.is_some_and(|binding| binding.provider == *ANTHROPIC_NAMESPACE)
     })
 }
 
@@ -552,8 +559,8 @@ mod tests {
             summary: vec![],
             signature: Some("sig".to_owned()),
             encrypted: None,
-            provider_id: None,
-            binding: Some(ProviderBinding::provider(PROVIDER)),
+            item_id: None,
+            binding: Some(ProviderBinding::provider(ANTHROPIC_NAMESPACE.clone())),
         }
         .into()
     }

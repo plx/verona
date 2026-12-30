@@ -10,7 +10,7 @@ use verona_model::{
     state::InboxProjection,
 };
 
-use super::Record;
+use super::{ArchiveRecordKind, Record};
 
 /// Save parent links for every entry, including markers. Copied entries and
 /// message mirrors point to the original archive record instead of indexing its text twice.
@@ -73,9 +73,10 @@ pub(super) fn record(
             })
         {
             let message = message_id.to_string();
-            link.execute(params![key, id, "message_received", message])?;
+            let kind = ArchiveRecordKind::MessageReceived;
+            link.execute(params![key, id, kind.as_str(), message])?;
             if let Some(attempt) = attempt {
-                super::owner(conn, key, "message_received", &message, attempt)?;
+                super::owner(conn, key, kind, &message, attempt)?;
             }
             mirrored = true;
         }
@@ -83,9 +84,10 @@ pub(super) fn record(
     if mirrored {
         return Ok(None);
     }
-    link.execute(params![key, id, "content", id])?;
+    let kind = ArchiveRecordKind::Content;
+    link.execute(params![key, id, kind.as_str(), id])?;
     Ok(Some(Record::message(
-        "content",
+        kind,
         entry.id(),
         attempt,
         *content_ref,

@@ -7,12 +7,11 @@ use verona_core::{
     prepare::{PrepareError, entry_of},
 };
 use verona_provider::request::{SystemBlock, ToolChoice};
-use verona_store::objects::{
-    Digest, MediaType, Object, ObjectError, ObjectMeta, ObjectStore, PutOutcome,
-};
+use verona_store::objects::{Object, ObjectError, ObjectMeta, ObjectStore, PutOutcome};
+use verona_types::{Blake3Digest, MediaType};
 
-#[tokio::test]
-async fn previews_and_historical_inputs_are_independent() {
+#[test]
+fn previews_and_historical_inputs_are_independent() {
     let (env, mut agent) = session(Script::new().turn(Turn::new().text("Recorded output.")));
     let reader = agent.session().reader();
     let adapter = ScriptedProvider::new(Script::new());
@@ -42,7 +41,7 @@ async fn previews_and_historical_inputs_are_independent() {
     );
     assert_eq!(reader.state().unwrap(), state);
 
-    agent.run().await.unwrap();
+    block_on(agent.run()).unwrap();
     let state = reader.state().unwrap();
     let input = &state.invocations.records().next().unwrap().input;
     let archived = reader.object(input.request_ref).unwrap();
@@ -77,7 +76,7 @@ fn an_empty_session_and_an_invalid_tool_choice_fail_without_writes() {
     let objects = Arc::new(MemoryObjectStore::new());
     let env = SessionEnv::new(
         Arc::new(SqliteJournal::open_in_memory().unwrap()),
-        objects.clone(),
+        Arc::<MemoryObjectStore>::clone(&objects),
     );
     let mut writer = Session::create(env).unwrap();
     let reader = writer.reader();
@@ -88,10 +87,7 @@ fn an_empty_session_and_an_invalid_tool_choice_fail_without_writes() {
         Err(PreviewError::NoContext)
     ));
     let mut preamble = RequestPreamble::default();
-    preamble
-        .base
-        .system
-        .push(SystemBlock::new("policy", "Recorded instructions."));
+    preamble.push_system(SystemBlock::new("policy", "Recorded instructions."));
     writer.start_epoch(&preamble).unwrap();
     writer
         .receive_user_message(&Item::text(Role::User, "Hello"))
@@ -127,7 +123,11 @@ impl ObjectStore for PausedReads {
         panic!("a preview must not write to the object store")
     }
 
-    fn get(&self, digest: &Digest) -> Result<Object, ObjectError> {
+    #[expect(
+        clippy::unwrap_in_result,
+        reason = "a test double fails the test instead of returning an error to the code under test"
+    )]
+    fn get(&self, digest: &Blake3Digest) -> Result<Object, ObjectError> {
         let gate = self.gate.lock().expect("read gate").take();
         if let Some(started) = gate {
             let (resume, wait) = mpsc::channel();
@@ -138,11 +138,11 @@ impl ObjectStore for PausedReads {
         self.store.get(digest)
     }
 
-    fn meta(&self, digest: &Digest) -> Result<ObjectMeta, ObjectError> {
+    fn meta(&self, digest: &Blake3Digest) -> Result<ObjectMeta, ObjectError> {
         self.store.meta(digest)
     }
 
-    fn exists(&self, digest: &Digest) -> Result<bool, ObjectError> {
+    fn exists(&self, digest: &Blake3Digest) -> Result<bool, ObjectError> {
         self.store.exists(digest)
     }
 }

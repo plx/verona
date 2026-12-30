@@ -9,24 +9,37 @@
 //! skips itself when no key resolves; run it with
 //! `ANTHROPIC_API_KEY=... cargo test -p verona-provider-anthropic --test client -- --ignored`.
 
+#![cfg(test)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the opt-in live smoke test reads its base URL and model from the environment, and the cancellation test awaits its task"
+)]
+
 use std::path::Path;
 use std::time::Duration;
 
 use futures::StreamExt;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 use verona_content::block::{ContentBlock, ToolResultBlock};
 use verona_content::item::{Item, Role};
 use verona_credentials::resolve::{CredentialResolver, CredentialsConfig};
-use verona_provider::adapter::{CancelToken, Credentials, LoweredRequest, ProviderAdapter, Secret};
-use verona_provider::error::ProviderError;
+use verona_provider::adapter::{Credentials, LoweredRequest, ProviderAdapter};
+use verona_provider::error::{ErrorDetail, ProviderError};
 use verona_provider::event::{DecodedResponse, ProviderEvent, ResponseAccumulator, StopReason};
 use verona_provider::http::{HttpClient, HttpConfig, ProxyConfig};
+use verona_provider::ratelimit::{
+    Limits, QuotaScope, RateLimitError, RateLimitKey, RateLimits, TokenBudget,
+};
 use verona_provider::request::{
-    CanonicalRequest, ReasoningControls, ReasoningEffort, RequestItem, SourceRef, ToolDefinition,
+    CanonicalRequest, ReasoningControls, RequestItem, RequestSourceRef, ToolDefinition,
 };
 use verona_provider_anthropic::client::{AnthropicClient, resolve_credentials};
 use verona_provider_anthropic::error::REQUEST_TOO_LARGE;
 use verona_provider_anthropic::wire::API_VERSION;
+use verona_types::error::ErrorChain;
+use verona_types::secret::Secret;
+use verona_types::{BilledTokens, ReasoningEffort};
 use wiremock::matchers::{body_string_contains, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -34,13 +47,21 @@ const SECRET: &str = "sk-ant-api03-this-must-never-be-printed";
 
 /// A client for `server` that ignores any proxy in the environment.
 fn client_for(server: &MockServer) -> AnthropicClient {
+    client_with_limits(server, RateLimits::shared())
+}
+
+fn client_with_limits(server: &MockServer, limits: RateLimits) -> AnthropicClient {
+    client_at(&server.uri(), limits)
+}
+
+fn client_at(base: &str, limits: RateLimits) -> AnthropicClient {
     let http = HttpClient::new(HttpConfig {
         proxy: ProxyConfig::Disabled,
         ..HttpConfig::default()
     })
     .expect("HTTP client builds");
-    AnthropicClient::with_http(http)
-        .with_base_url(&server.uri())
+    AnthropicClient::with_http(http.with_rate_limits(limits))
+        .with_base_url(base)
         .expect("mock server URI is a valid base URL")
 }
 
@@ -98,7 +119,7 @@ async fn collect(
     tokio::time::timeout(
         Duration::from_secs(20),
         client
-            .stream(request, credentials, CancelToken::new())
+            .stream(request, credentials, CancellationToken::new())
             .collect::<Vec<_>>(),
     )
     .await
@@ -145,7 +166,7 @@ async fn requests_carry_auth_version_beta_and_the_lowered_body() {
         Item::text(Role::User, "Hello."),
     ));
     request.extras.insert(
-        "anthropic".to_owned(),
+        verona_types::ANTHROPIC_NAMESPACE.clone(),
         json!({"betas": ["fast-mode-2026-02-01"]})
             .as_object()
             .cloned()
@@ -162,6 +183,29 @@ async fn requests_carry_auth_version_beta_and_the_lowered_body() {
     assert_eq!(received.len(), 1);
     assert_eq!(received[0].body, body, "the body is sent byte for byte");
     assert!(received[0].headers.get("authorization").is_none());
+}
+
+/// The error says what is wrong with the credential and never shows it (#791).
+#[test]
+fn a_credential_that_cannot_be_a_header_says_why() {
+    let client = client_at("http://localhost", RateLimits::shared());
+    let request = hello(&client);
+    for (credentials, expected) in [
+        (
+            Credentials::ApiKey(Secret::new(" ")),
+            "the API key is not a valid header value: blank credential",
+        ),
+        (
+            Credentials::BearerToken(Secret::new("private\n")),
+            "the bearer token is not a valid header value: failed to parse header value",
+        ),
+    ] {
+        let error = client.build_request(&request, &credentials).unwrap_err();
+        assert_eq!(
+            error,
+            ProviderError::InvalidRequest(ErrorDetail::new(expected))
+        );
+    }
 }
 
 #[tokio::test]
@@ -216,21 +260,6 @@ struct ErrorCase {
     variant: &'static str,
     code: &'static str,
     retry_after: Option<Duration>,
-}
-
-fn variant(error: &ProviderError) -> &'static str {
-    match error {
-        ProviderError::Auth(_) => "auth",
-        ProviderError::RateLimited { .. } => "rate_limited",
-        ProviderError::Overloaded { .. } => "overloaded",
-        ProviderError::InvalidRequest(_) => "invalid_request",
-        ProviderError::ContextTooLong(_) => "context_too_long",
-        ProviderError::Network(_) => "network",
-        ProviderError::Server(_) => "server",
-        ProviderError::StreamInterrupted { .. } => "stream_interrupted",
-        ProviderError::Admission(_) => "admission",
-        ProviderError::Cancelled => "cancelled",
-    }
 }
 
 #[tokio::test]
@@ -300,19 +329,40 @@ async fn each_api_error_maps_onto_the_taxonomy() {
         let client = client_for(&server);
 
         let error = only_error(collect(&client, hello(&client), api_key()).await);
-        assert_eq!(
-            variant(&error),
-            case.variant,
-            "{} {}",
-            case.status,
-            case.kind
-        );
+        assert_eq!(error.kind(), case.variant, "{} {}", case.status, case.kind);
         assert_eq!(error.retry_after(), case.retry_after, "{}", case.kind);
         let detail = error.detail().expect("a detail");
         assert_eq!(detail.status, Some(case.status));
         assert_eq!(detail.message, case.message);
         assert_eq!(detail.code.as_deref(), Some(case.code));
-        assert_eq!(detail.request_id.as_deref(), Some(request_id.as_str()));
+        assert_eq!(detail.request_id, Some(request_id.into()));
+    }
+}
+
+#[tokio::test]
+async fn a_failure_with_should_retry_false_keeps_its_class_and_is_not_retryable() {
+    let hint = Some(Duration::from_secs(7));
+    for (status, kind, variant, retry_after) in [
+        (429, "rate_limit_error", "rate_limited", hint),
+        (529, "overloaded_error", "overloaded", hint),
+        (500, "api_error", "server", None),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                api_error(status, kind, "no room", "req_final")
+                    .insert_header("retry-after", "7")
+                    .insert_header("x-should-retry", "false"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = client_for(&server);
+
+        let error = only_error(collect(&client, hello(&client), api_key()).await);
+        assert_eq!(error.kind(), variant, "{status}");
+        assert_eq!(error.retry_after(), retry_after, "{status}");
+        assert!(!error.is_retryable(), "{status}");
     }
 }
 
@@ -328,7 +378,7 @@ async fn a_proxy_error_page_maps_by_status() {
         .await;
     let client = client_for(&server);
     let error = only_error(collect(&client, hello(&client), api_key()).await);
-    assert_eq!(variant(&error), "invalid_request");
+    assert_eq!(error.kind(), "invalid_request");
     let detail = error.detail().expect("a detail");
     assert_eq!(detail.code.as_deref(), Some(REQUEST_TOO_LARGE));
     assert!(detail.message.contains("413 Request Entity Too Large"));
@@ -355,8 +405,8 @@ async fn an_error_event_mid_stream_interrupts_with_the_request_id() {
     assert!(cause.is_retryable());
     // The error event's own request id wins over the header's.
     assert_eq!(
-        cause.detail().and_then(|d| d.request_id.as_deref()),
-        Some("req_011CSHoEeqs5C35K2UUqR7Fy")
+        cause.detail().and_then(|d| d.request_id.as_ref()),
+        Some(&"req_011CSHoEeqs5C35K2UUqR7Fy".into())
     );
     assert_eq!(decoded.blocks, [ContentBlock::text("The answer is")]);
 }
@@ -377,10 +427,10 @@ async fn a_body_cut_short_is_a_network_interruption() {
     let Some(Err(ProviderError::StreamInterrupted { cause, .. })) = events.pop() else {
         panic!("the stream did not end in an interruption");
     };
-    assert!(matches!(*cause, ProviderError::Network(_)), "{cause}");
+    assert!(matches!(*cause, ProviderError::Network { .. }), "{cause}");
     assert_eq!(
-        cause.detail().and_then(|d| d.request_id.as_deref()),
-        Some("req_cut")
+        cause.detail().and_then(|d| d.request_id.as_ref()),
+        Some(&"req_cut".into())
     );
 }
 
@@ -398,7 +448,7 @@ async fn a_refused_connection_is_a_network_error() {
         .with_base_url(&format!("http://{address}"))
         .expect("valid base URL");
     let error = only_error(collect(&client, hello(&client), api_key()).await);
-    assert_eq!(variant(&error), "network", "{error}");
+    assert_eq!(error.kind(), "network", "{error}");
     assert!(error.is_retryable());
 }
 
@@ -410,7 +460,7 @@ async fn cancelling_while_waiting_for_headers_stops_at_once() {
         .mount(&server)
         .await;
     let client = client_for(&server);
-    let cancel = CancelToken::new();
+    let cancel = CancellationToken::new();
     let events = client.stream(hello(&client), api_key(), cancel.clone());
     let canceller = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -434,22 +484,27 @@ async fn a_request_lowered_elsewhere_is_refused_before_sending() {
     let client = client_for(&server);
 
     let mut foreign = hello(&client);
-    foreign.adapter.id = "openai".to_owned();
+    foreign.adapter.id = verona_types::OPENAI_ADAPTER.clone();
     let error = only_error(collect(&client, foreign, api_key()).await);
-    assert_eq!(variant(&error), "invalid_request");
+    assert_eq!(error.kind(), "invalid_request");
 
     let mut smuggled = hello(&client);
     smuggled
         .headers
         .push(("Authorization".to_owned(), format!("Bearer {SECRET}")));
     let error = only_error(collect(&client, smuggled, api_key()).await);
-    assert_eq!(variant(&error), "invalid_request");
+    assert_eq!(error.kind(), "invalid_request");
     assert!(!format!("{error} {error:?}").contains(SECRET));
 
-    let broken = Credentials::ApiKey(Secret::new(format!("{SECRET}\n")));
-    let error = only_error(collect(&client, hello(&client), broken).await);
-    assert_eq!(variant(&error), "invalid_request");
-    assert!(!format!("{error} {error:?}").contains(SECRET));
+    for broken in [
+        Credentials::ApiKey(Secret::new(format!("{SECRET}\n"))),
+        Credentials::ApiKey(Secret::new("  ")),
+        Credentials::BearerToken(Secret::new("")),
+    ] {
+        let error = only_error(collect(&client, hello(&client), broken).await);
+        assert_eq!(error.kind(), "invalid_request");
+        assert!(!format!("{error} {error:?}").contains(SECRET));
+    }
 }
 
 /// A streamed tool call, its result sent back, and the final answer: two
@@ -495,8 +550,8 @@ async fn a_streamed_tool_call_exchange_end_to_end() {
     let turn_1 = accumulate(collect(&client, lowered, api_key()).await);
     assert!(turn_1.is_complete());
     assert_eq!(turn_1.stop, Some(StopReason::ToolUse));
-    assert_eq!(turn_1.usage.input_tokens, Some(472));
-    assert_eq!(turn_1.usage.output_tokens, Some(89));
+    assert_eq!(turn_1.usage.input_tokens, Some(BilledTokens::new(472)));
+    assert_eq!(turn_1.usage.output_tokens, Some(BilledTokens::new(89)));
     let [ContentBlock::Text(text), ContentBlock::ToolCall(call)] = turn_1.blocks.as_slice() else {
         panic!("expected text then a tool call, got {:?}", turn_1.blocks);
     };
@@ -504,7 +559,7 @@ async fn a_streamed_tool_call_exchange_end_to_end() {
         text.text,
         "Okay, let's check the weather for San Francisco, CA:"
     );
-    assert_eq!(call.name, "get_weather");
+    assert_eq!(call.name.as_str(), "get_weather");
     assert_eq!(
         call.arguments,
         json!({"location": "San Francisco, CA", "unit": "fahrenheit"})
@@ -532,7 +587,7 @@ async fn a_streamed_tool_call_exchange_end_to_end() {
     let lowered = client.lower(&request).expect("turn 2 lowers");
     assert_eq!(
         lowered.unaccounted_sources(&request),
-        Vec::<&SourceRef>::new()
+        Vec::<&RequestSourceRef>::new()
     );
     let turn_2 = accumulate(collect(&client, lowered, api_key()).await);
     assert!(turn_2.is_complete());
@@ -644,7 +699,7 @@ async fn live_smoke_test() {
         std::env::var("VERONA_SMOKE_MODEL").unwrap_or_else(|_| "claude-opus-5-5".to_owned());
 
     let mut request = CanonicalRequest::new(model);
-    request.output.max_output_tokens = Some(1024);
+    request.output.max_output_tokens = Some(BilledTokens::new(1024));
     request.reasoning = Some(ReasoningControls {
         effort: Some(ReasoningEffort::Low),
         ..ReasoningControls::default()
@@ -658,7 +713,7 @@ async fn live_smoke_test() {
     let events = tokio::time::timeout(
         Duration::from_secs(120),
         client
-            .stream(lowered, credentials, CancelToken::new())
+            .stream(lowered, credentials, CancellationToken::new())
             .collect::<Vec<_>>(),
     )
     .await
@@ -666,12 +721,17 @@ async fn live_smoke_test() {
     let response = accumulate(events);
     assert!(response.is_complete(), "{response:?}");
     assert!(response.response_id.is_some());
-    assert!(response.usage.input_tokens.is_some_and(|tokens| tokens > 0));
+    assert!(
+        response
+            .usage
+            .input_tokens
+            .is_some_and(|tokens| tokens > BilledTokens::ZERO)
+    );
     assert!(
         response
             .usage
             .output_tokens
-            .is_some_and(|tokens| tokens > 0)
+            .is_some_and(|tokens| tokens > BilledTokens::ZERO)
     );
     eprintln!(
         "live smoke test: stop {:?}, usage {:?}, blocks {:?}",
@@ -681,7 +741,6 @@ async fn live_smoke_test() {
 
 #[tokio::test]
 async fn zero_remaining_request_quota_stops_a_second_messages_post() {
-    use verona_provider::ratelimit::{Limits, RateLimitError, RateLimits};
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(
@@ -691,17 +750,21 @@ async fn zero_remaining_request_quota_stops_a_second_messages_post() {
         .expect(1)
         .mount(&server)
         .await;
-    let http = HttpClient::new(HttpConfig {
-        proxy: ProxyConfig::Disabled,
-        ..HttpConfig::default()
-    })
-    .unwrap()
-    .with_rate_limits(RateLimits::new(Limits::default(), Duration::ZERO));
-    let client = AnthropicClient::with_http(http)
-        .with_base_url(&server.uri())
-        .unwrap();
+    let limits = RateLimits::new(Limits::default(), Duration::ZERO);
+    let client = client_with_limits(&server, limits.clone());
     let first = collect(&client, hello(&client), Credentials::None).await;
     assert!(first.iter().all(Result::is_ok));
+    let key = RateLimitKey::new(
+        QuotaScope::new("anthropic"),
+        client.messages_url(),
+        &Credentials::None,
+    );
+    assert!(matches!(
+        limits
+            .acquire(key, TokenBudget::for_body(b"", Some(0)))
+            .await,
+        Err(RateLimitError::WaitExpired(_))
+    ));
     let second = collect(&client, hello(&client), Credentials::None).await;
     assert!(matches!(
         second.as_slice(),
@@ -712,100 +775,30 @@ async fn zero_remaining_request_quota_stops_a_second_messages_post() {
 }
 
 #[tokio::test]
-async fn whole_request_count_posts_native_content_and_tools_without_generation_options() {
-    use verona_content::block::{ImageBlock, MediaSource};
-    use verona_provider::request::SystemBlock;
-    use verona_tokens::estimator::{Precision, TokenEstimate, TokenEstimator};
-
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/gateway/v1/messages/count_tokens"))
-        .and(header("x-api-key", SECRET))
-        .and(header("anthropic-version", API_VERSION))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"input_tokens": 121})))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let client = client_for(&server)
-        .with_base_url(&format!("{}/gateway", server.uri()))
-        .unwrap();
-    let mut request = CanonicalRequest::new("claude-opus-5-5");
-    request
-        .preamble
-        .system
-        .push(SystemBlock::new("s", "Use the diagram."));
-    request.preamble.tools.push(ToolDefinition::function(
-        "t",
-        "label",
-        "Label the diagram",
-        json!({"type":"object"}),
-    ));
-    let mut message = Item::text(Role::User, "Which label?");
-    message.content.push(ContentBlock::Image(ImageBlock {
-        source: MediaSource::Url {
-            url: "https://example.org/diagram.png".into(),
-        },
-    }));
-    request.items.push(RequestItem::new("u", message));
-    request.extras.insert(
-        "anthropic".into(),
-        json!({
-            "betas":["fast-mode-2026-02-01"],"cache_control":{"type":"ephemeral"},
-            "speed":"fast","temperature":0.5,
-        })
-        .as_object()
-        .unwrap()
-        .clone(),
-    );
-    let lowered = client.lower(&request).unwrap();
-    let credentials = api_key();
-    let estimator = client.token_estimator(&request.model, &credentials);
-    let count = estimator
-        .count_lowered(lowered.as_count_request())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(count, TokenEstimate::new(121, Precision::Exact));
-    let [sent] = &server.received_requests().await.unwrap()[..] else {
-        panic!("one count")
-    };
-    let betas: Vec<_> = sent
-        .headers
-        .get_all("anthropic-beta")
-        .iter()
-        .flat_map(|value| value.to_str().unwrap().split(','))
-        .map(str::trim)
-        .collect();
-    assert_eq!(betas, ["fast-mode-2026-02-01", "token-counting-2024-11-01"]);
-    let actual: Value = sent.body_json().unwrap();
-    let mut expected: Value = serde_json::from_slice(&lowered.body).unwrap();
-    for name in ["max_tokens", "stream", "temperature"] {
-        assert!(
-            expected.as_object_mut().unwrap().remove(name).is_some(),
-            "{name}"
-        );
-    }
-    assert_eq!(actual, expected);
-    assert_eq!(actual["messages"][0]["content"][1]["type"], "image");
-    assert_eq!(actual["tools"][0]["name"], "label");
-}
-
-#[tokio::test]
 async fn invalid_count_responses_do_not_become_zero_or_offline_counts() {
-    use verona_tokens::estimator::TokenEstimator;
+    use verona_tokens::estimator::{CountMessage, CountRequest, TokenEstimator};
 
+    let request = CountRequest {
+        model: "claude-opus-4-7".into(),
+        system: None,
+        messages: vec![CountMessage {
+            role: "user".into(),
+            text: "hello".into(),
+        }],
+        tools: vec![],
+    };
     for (response, expected) in [
         (
             ResponseTemplate::new(200).set_body_json(json!({"ignored": 0})),
-            "input_tokens",
+            "decoding the response: missing field `input_tokens` at line 1 column 13",
         ),
         (
             ResponseTemplate::new(200).set_body_string(" ".repeat(65537)),
-            "64 KiB",
+            "the response exceeds 64 KiB",
         ),
         (
             api_error(401, "authentication_error", "invalid", "req_count"),
-            "authentication",
+            "sending the request: authentication failed: invalid (HTTP 401)",
         ),
     ] {
         let server = MockServer::start().await;
@@ -815,13 +808,13 @@ async fn invalid_count_responses_do_not_become_zero_or_offline_counts() {
             .mount(&server)
             .await;
         let client = client_for(&server);
-        let lowered = hello(&client);
-        let estimator = client.token_estimator(&lowered.model, &Credentials::None);
-        let error = estimator
-            .count_lowered(lowered.as_count_request())
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains(expected), "{error}");
+        let estimator = client.token_estimator(&"claude-opus-4-7".into(), &Credentials::None);
+        let error = estimator.count_request(&request).await.unwrap_err();
+        // The chain shows each cause once.
+        assert_eq!(
+            ErrorChain::new(&error).to_string(),
+            format!("token count failed: {expected}")
+        );
     }
 }
 
@@ -839,11 +832,40 @@ async fn text_request_counts_share_the_endpoint_and_keep_a_reported_zero() {
             "model":"claude-opus-4-7","system":"Be brief",
             "messages":[{"role":"user","content":"hello"}],"tools":[{"name":"label"}]
         })))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"input_tokens":0})))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("anthropic-ratelimit-requests-remaining", "0")
+                .set_body_json(json!({"input_tokens":0})),
+        )
         .expect(1)
         .mount(&server)
         .await;
-    let client = client_for(&server);
+    // Counting reserves a request even when no token credit remains.
+    let limits = RateLimits::new(
+        Limits {
+            tokens: Some(std::num::NonZeroU32::MIN),
+            ..Limits::default()
+        },
+        Duration::ZERO,
+    );
+    let client = client_with_limits(&server, limits.clone());
+    let key = RateLimitKey::new(
+        QuotaScope::new("anthropic/count_tokens"),
+        client.messages_url(),
+        &Credentials::None,
+    );
+    drop(
+        limits
+            .acquire(
+                key.clone(),
+                TokenBudget {
+                    input: 1,
+                    output: 0,
+                },
+            )
+            .await
+            .unwrap(),
+    );
     let estimator = client.token_estimator(&"claude-opus-4-7".into(), &Credentials::None);
     let mut request = CountRequest {
         model: "claude-opus-4-7".into(),
@@ -858,8 +880,51 @@ async fn text_request_counts_share_the_endpoint_and_keep_a_reported_zero() {
         estimator.count_request(&request).await.unwrap(),
         Some(TokenEstimate::new(0, Precision::Exact))
     );
+    assert!(matches!(
+        limits
+            .acquire(key, TokenBudget::for_body(b"", Some(0)))
+            .await,
+        Err(RateLimitError::WaitExpired(_))
+    ));
     let received = server.received_requests().await.unwrap();
     assert!(!received[0].headers.contains_key("anthropic-beta"));
     request.tools[0] = "invalid JSON".into();
     assert!(estimator.count_request(&request).await.is_err());
+}
+
+#[tokio::test]
+async fn a_redirect_never_receives_the_key_or_the_conversation() {
+    let mut request = CanonicalRequest::new("claude-opus-5-5");
+    request.items.push(RequestItem::new(
+        "entry-1",
+        Item::text(Role::User, "Hello."),
+    ));
+    let build = |base: &str| client_at(base, RateLimits::shared());
+    verona_testkit::redirect::refused_by_adapter(build, &request, &api_key()).await;
+}
+
+#[tokio::test]
+async fn a_redirect_never_receives_the_key_or_the_text_of_a_token_count() {
+    use verona_tokens::estimator::{CountMessage, CountRequest, TokenEstimator};
+
+    let request = CountRequest {
+        model: "claude-opus-5-5".into(),
+        system: None,
+        messages: vec![CountMessage {
+            role: "user".into(),
+            text: "Hello.".into(),
+        }],
+        tools: Vec::new(),
+    };
+    let key = api_key();
+    let errors = verona_testkit::redirect::refused(async |base: String| {
+        let client = client_at(&base, RateLimits::shared());
+        let estimator = client.token_estimator(&request.model, &key);
+        estimator.count_request(&request).await
+    })
+    .await;
+    for (status, error) in errors {
+        let error = ErrorChain::new(&error).to_string();
+        assert!(error.contains(status.as_str()), "{error}");
+    }
 }

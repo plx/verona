@@ -27,7 +27,7 @@ async fn replay(server: LocalServer, name: &str) -> DecodedResponse {
     let base = format!("{}/v1", endpoint.uri());
     let chat = server.client("local", &base).unwrap();
     let mut input = request();
-    input.output.max_output_tokens = Some(64);
+    input.output.max_output_tokens = Some(BilledTokens::new(64));
     let wire = chat.lower(&input).unwrap();
     let body: Value = serde_json::from_slice(&wire.body).unwrap();
     let (expected, absent) = if server == Vllm {
@@ -45,10 +45,10 @@ async fn replay(server: LocalServer, name: &str) -> DecodedResponse {
         .expect(1)
         .mount(&endpoint)
         .await;
-    let output = collect(chat.stream(wire, Credentials::None, CancelToken::new()))
+    let output = collect(chat.stream(wire, Credentials::None, CancellationToken::new()))
         .await
         .unwrap();
-    assert_eq!(output.model.as_deref(), Some("recorded"));
+    assert_eq!(output.model, Some("recorded".into()));
     assert_eq!(output.usage.input_tokens, None);
     assert_eq!(output.usage.output_tokens, None);
     assert_eq!(
@@ -105,7 +105,7 @@ async fn local_decode(profile: LocalServer, data: &str) -> Result<DecodedRespons
     collect(decoded_stream(
         decode::Decoder::new(None, Some(profile)),
         stream::iter(packets),
-        CancelToken::new(),
+        CancellationToken::new(),
     ))
     .await
 }

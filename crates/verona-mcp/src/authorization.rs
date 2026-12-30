@@ -8,19 +8,21 @@ pub(crate) use transport::Client;
 use std::{fmt, sync::Arc};
 
 use rmcp::transport::{
-    auth::{AuthorizationManager, AuthorizationMetadataSource, WWWAuthenticateParams},
+    auth::{AuthError, AuthorizationManager, AuthorizationMetadataSource, WWWAuthenticateParams},
     streamable_http_client::StreamableHttpError,
 };
 use tokio::sync::{Mutex, oneshot};
 use url::Url;
-use verona_credentials::{
-    oauth::{
-        OAuthError,
-        mcp::{ClientMetadata, McpError, ServerMetadata, Target, TokenStore},
-    },
-    secret::{ApiKey, ExposeSecret},
+use verona_credentials::oauth::{
+    OAuthError,
+    mcp::{ClientMetadata, McpError, ServerMetadata, Target, TokenStore},
 };
+use verona_log::Span;
 use verona_tools::result::ToolError;
+use verona_types::{
+    error::ErrorChain,
+    secret::{ExposeSecret, Secret},
+};
 
 type Presentation = dyn Fn(&Url) -> Result<(), OAuthError> + Send + Sync;
 
@@ -30,6 +32,9 @@ type Presentation = dyn Fn(&Url) -> Result<(), OAuthError> + Send + Sync;
 /// must be approved before using it. The returned scopes follow the resource's challenge
 /// and published metadata.
 ///
+/// The log gets nothing from the OAuth client of `rmcp`, because that client logs
+/// the URL, which can hold a token.
+///
 /// # Errors
 /// Refuses an issuer change, undiscovered metadata, and servers without S256 PKCE.
 pub async fn discover(
@@ -38,9 +43,29 @@ pub async fn discover(
     challenge: Option<&str>,
 ) -> Result<(ServerMetadata, Vec<String>), ToolError> {
     validate_resource(url, target)?;
+    // The SDK logs the addresses it asks and rejects, with the path of `url`
+    // and sometimes its query (#1312).
+    Span::silent()
+        .instrument(resolve(url, target, challenge))
+        .await
+}
+
+async fn resolve(
+    url: &Url,
+    target: &Target,
+    challenge: Option<&str>,
+) -> Result<(ServerMetadata, Vec<String>), ToolError> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the SDK's error can quote the URL, which can hold a token"
+    )]
     let mut manager = AuthorizationManager::new(url.clone())
         .await
         .map_err(|_| ToolError::failed("invalid MCP OAuth discovery endpoint"))?;
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the SDK's error can quote the URL, which can hold a token, and the server's answer"
+    )]
     let resolution = manager
         .resolve_metadata_from_challenge(challenge)
         .await
@@ -57,6 +82,10 @@ pub async fn discover(
             "MCP discovery did not verify the approved OAuth issuer and S256 support",
         ));
     }
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "serde's error can quote the server's metadata, and the model can read this text"
+    )]
     let server = serde_json::to_value(&metadata)
         .and_then(serde_json::from_value)
         .map_err(|_| ToolError::failed("invalid MCP authorization server metadata"))?;
@@ -126,30 +155,36 @@ impl AuthorizedEndpoint {
         &self.0.url
     }
 
-    async fn stored(&self) -> Result<Option<ApiKey>, Failure> {
-        let settings = self.0.clone();
+    async fn stored(&self) -> Result<Option<Secret>, Failure> {
+        let settings = Arc::clone(&self.0);
         match tokio::task::spawn_blocking(move || settings.store.access_token(&settings.target))
             .await
         {
             Ok(Ok(token)) => Ok(token),
             Ok(Err(McpError::OAuth(OAuthError::Expired | OAuthError::Refresh))) => Ok(None),
-            _ => Err(failure("could not load the MCP OAuth grant")),
+            Ok(Err(error)) => Err(refused("could not load the stored grant: ", &error)),
+            // The worker panicked or the runtime stops. A panic can hold any text.
+            Err(_) => Err(failure("could not load the MCP OAuth grant")),
         }
     }
 
     async fn replace(
         &self,
         generation: u64,
-        rejected: Option<&ApiKey>,
+        rejected: Option<&Secret>,
         extra_scopes: Vec<String>,
-    ) -> Result<ApiKey, Failure> {
-        let mut current = self.0.generation.clone().lock_owned().await;
+    ) -> Result<Secret, Failure> {
+        let mut current = Arc::clone(&self.0.generation).lock_owned().await;
         let replacement = self.stored().await?.filter(|token| {
             *current != generation
                 || Some(token.expose_secret()) != rejected.map(ExposeSecret::expose_secret)
         });
-        let settings = self.0.clone();
+        let settings = Arc::clone(&self.0);
         let (active, lifetime) = oneshot::channel::<()>();
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the worker's error says that it panicked or that the runtime stops, and a panic can hold any text"
+        )]
         let token = tokio::task::spawn_blocking(move || {
             let mut scopes = settings.store.granted_scopes(&settings.target)?;
             let required = settings.scopes.iter().chain(&extra_scopes);
@@ -177,7 +212,7 @@ impl AuthorizedEndpoint {
         })
         .await
         .map_err(|_| failure("MCP authorization worker stopped"))?
-        .map_err(|_| failure("MCP authorization declined or failed"))?
+        .map_err(|error| refused("", &error))?
         .ok_or_else(|| failure("MCP authorization did not provide an access token"))?;
         drop(lifetime);
         Ok(token)
@@ -207,6 +242,10 @@ impl AuthorizedEndpoint {
 }
 
 fn validate_resource(url: &Url, target: &Target) -> Result<(), ToolError> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "Target::new accepts only a URL, so this cannot fail"
+    )]
     let resource = Url::parse(target.resource()).map_err(|_| invalid_target())?;
     let prefix = resource.path().strip_suffix('/').unwrap_or(resource.path());
     if url.origin() != resource.origin()
@@ -238,6 +277,18 @@ fn failure(message: &'static str) -> Failure {
     StreamableHttpError::UnexpectedServerResponse(message.into())
 }
 
+/// Why Verona has no token for a request. No [`McpError`] holds a token, a URL
+/// or an answer of the issuer, so the text can keep its causes (#791).
+///
+/// The text cannot be an `UnexpectedServerResponse`. The transport takes an
+/// owned text there for the body of a response, and leaves it out.
+fn refused(step: &str, error: &McpError) -> Failure {
+    StreamableHttpError::Auth(AuthError::AuthorizationFailed(format!(
+        "{step}{}",
+        ErrorChain::new(error)
+    )))
+}
+
 fn challenge_scopes(error: &Failure, url: &Url) -> Option<Vec<String>> {
     let header = match error {
         StreamableHttpError::AuthRequired(challenge) => &challenge.www_authenticate_header,
@@ -256,7 +307,9 @@ fn challenge_scopes(error: &Failure, url: &Url) -> Option<Vec<String>> {
     if !scheme.eq_ignore_ascii_case("Bearer") {
         return None;
     }
-    let scopes = WWWAuthenticateParams::parse(header, url)
+    // The SDK logs `url` when it rejects the metadata address in the header.
+    let scopes = Span::silent()
+        .in_scope(|| WWWAuthenticateParams::parse(header, url))
         .scope
         .unwrap_or_default();
     Some(scopes.split_whitespace().map(str::to_owned).collect())

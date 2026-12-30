@@ -66,26 +66,30 @@ pub fn builtin_table() -> Result<Table, toml::de::Error> {
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
+    use std::time::Duration;
 
     use toml::Value;
+    use verona_catalog::anthropic::{EffortLevels, Reasoning};
     use verona_catalog::model::{Catalog, Modality, ModelKind};
     use verona_config::layer::Layer;
     use verona_config::load::{Config, Loader};
+    use verona_config::schema::{PROVIDERS, ROLES};
+    use verona_types::{ModelId, ProviderId, ReasoningEffort, RoleId};
 
     use super::*;
-    use crate::prefs::{Effort, ModelId, ProviderId, ProviderPreferences, ProviderPriority};
-    use crate::resolve::{ModelInfo, Resolver, ResolverInput};
-    use crate::role::{RoleDef, RoleId, RoleKind};
+    use crate::prefs::{ProviderPreferences, ProviderPriority, RetentionPolicy};
+    use crate::resolve::{ModelCatalog, ModelInfo, Resolver, ResolverInput};
+    use crate::role::RoleDef;
 
     /// Reads the resolver's input from merged configuration, in the shape
     /// the module docs describe.
     fn resolver_input(config: &Config) -> ResolverInput {
         let roles: BTreeMap<RoleId, RoleDef> = config
-            .section("roles")
+            .section(&ROLES)
             .expect("roles section deserializes")
             .unwrap_or_default();
         let mut providers: Table = config
-            .section("providers")
+            .section(&PROVIDERS)
             .expect("providers section is a table")
             .unwrap_or_default();
         let priority = providers
@@ -118,22 +122,13 @@ mod tests {
             .models()
             .map(|model| {
                 let info = ModelInfo {
-                    kind: match model.kind {
-                        ModelKind::Llm => RoleKind::Llm,
-                        ModelKind::Decision => RoleKind::Decision,
-                    },
+                    kind: model.kind,
                     tools: model.features.tools,
                     vision: model.modalities.accepts(&Modality::Image),
                     reasoning: model.features.reasoning,
                     context_window: Some(model.context_window),
                 };
-                (
-                    (
-                        ProviderId::new(model.provider.as_str()),
-                        ModelId::new(model.id.as_str()),
-                    ),
-                    info,
-                )
+                ((model.provider.clone(), model.id.clone()), info)
             })
             .collect()
     }
@@ -181,7 +176,7 @@ mod tests {
                 "{id}: {}",
                 role.description
             );
-            assert_eq!(role.kind, RoleKind::Llm, "{id}");
+            assert_eq!(role.kind, ModelKind::Llm, "{id}");
             match &role.fallback {
                 Some(fallback) => {
                     assert!(input.roles.contains_key(fallback), "{id} -> {fallback}");
@@ -211,28 +206,28 @@ mod tests {
                 prefs.default.is_none(),
                 "{provider} sets a default preference, which would bypass every fallback"
             );
-            for (role_id, pref) in &prefs.roles {
+            let named = prefs.roles.iter().flat_map(|(role_id, pref)| {
+                let models = std::iter::once(&pref.model).chain(&pref.policy_substitute);
+                models.map(move |model| (role_id, pref, model))
+            });
+            for (role_id, pref, named) in named {
                 let role = input
                     .roles
                     .get(role_id)
                     .unwrap_or_else(|| panic!("{provider} prefers an undefined role {role_id}"));
                 let model = catalog
-                    .get(provider.as_str(), pref.model.as_str())
-                    .unwrap_or_else(|| {
-                        panic!("{provider}/{} is not in the bundled catalog", pref.model)
-                    });
+                    .get(provider, named)
+                    .unwrap_or_else(|| panic!("{provider}/{named} is not in the bundled catalog"));
                 assert_eq!(
-                    model.id.as_str(),
-                    pref.model.as_str(),
-                    "{provider}/{} is an alias; name the model by its id",
-                    pref.model
+                    &model.id, named,
+                    "{provider}/{named} is an alias; name the model by its id"
                 );
                 assert!(
                     !model.is_deprecated(),
                     "{provider}/{} is deprecated",
                     model.id
                 );
-                let info = catalog_table(&catalog)[&(provider.clone(), pref.model.clone())];
+                let info = catalog_table(&catalog)[&(provider.clone(), named.clone())];
                 let unmet = info.unmet(role.kind, &role.requirements);
                 assert!(
                     unmet.is_empty(),
@@ -246,6 +241,92 @@ mod tests {
                         model.id
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn anthropic_roles_use_the_chosen_models_at_an_effort_each_accepts() {
+        let input = builtin_input();
+        let prefs = &input.providers[&ProviderId::from("anthropic")].roles;
+        for (role, model, effort) in [
+            ("main", "claude-opus-5-6", ReasoningEffort::High),
+            ("child", "claude-sonnet-5-6", ReasoningEffort::Medium),
+            ("compaction", "claude-sonnet-5-6", ReasoningEffort::Medium),
+            ("utility", "claude-haiku-5-5", ReasoningEffort::Low),
+            ("summarizer", "claude-haiku-5-5", ReasoningEffort::Low),
+            ("title", "claude-haiku-5-5", ReasoningEffort::Low),
+            ("classifier", "claude-haiku-5-5", ReasoningEffort::Low),
+        ] {
+            let pref = &prefs[&RoleId::from(role)];
+            assert_eq!(pref.model.as_str(), model, "{role}");
+            assert_eq!(pref.effort, Some(effort), "{role}");
+            // The Messages adapter refuses an effort that the model lacks.
+            let reasoning = Reasoning::for_model(model).expect("a capability entry");
+            assert_eq!(reasoning.efforts, EffortLevels::All, "{role}: {model}");
+            if let Some(substitute) = &pref.policy_substitute {
+                let reasoning = Reasoning::for_model(substitute.as_str()).expect("an entry");
+                assert_eq!(reasoning.efforts, EffortLevels::All, "{role}: {substitute}");
+            }
+        }
+    }
+
+    /// The bundled catalog, with its records of data retention.
+    struct Recorded(Catalog);
+
+    impl ModelCatalog for Recorded {
+        fn model_info(&self, provider: &ProviderId, model: &ModelId) -> Option<ModelInfo> {
+            let key = (provider.clone(), model.clone());
+            catalog_table(&self.0).get(&key).copied()
+        }
+
+        fn model_id(&self, provider: &ProviderId, model: &ModelId) -> Option<ModelId> {
+            self.0.get(provider, model).map(|found| found.id.clone())
+        }
+
+        fn data_retention(&self, provider: &ProviderId, model: &ModelId) -> Option<Duration> {
+            self.0.data_retention(provider, model)
+        }
+    }
+
+    #[test]
+    fn anthropic_alone_serves_every_role_with_zero_data_retention() {
+        let catalog = Recorded(bundled_catalog());
+        let anthropic = ProviderId::from("anthropic");
+        let available = BTreeSet::from([anthropic.clone()]);
+        let mut input = builtin_input();
+        let standard: BTreeMap<_, _> = input
+            .roles
+            .keys()
+            .map(|role| {
+                let choice = Resolver::new(&input, &available, &catalog).resolve(role);
+                (role.clone(), choice.expect("served"))
+            })
+            .collect();
+        input
+            .providers
+            .get_mut(&anthropic)
+            .expect("Anthropic has preferences")
+            .data_policy
+            .retention = RetentionPolicy::Zero;
+        let resolver = Resolver::new(&input, &available, &catalog);
+        for (role, standard) in &standard {
+            let zero = resolver
+                .resolve(role)
+                .unwrap_or_else(|err| panic!("{role}: {err}"));
+            // Each role keeps its own preference, with its effort.
+            assert_eq!(&zero.served_by, role);
+            assert_eq!(zero.settings, standard.settings, "{role}");
+            assert_eq!(
+                catalog.data_retention(&anthropic, &zero.model),
+                Some(Duration::ZERO),
+                "{role}: {}",
+                zero.model
+            );
+            if role.as_str() == "main" {
+                assert_eq!(zero.model.as_str(), "claude-opus-5-5");
+            } else {
+                assert_eq!(zero.model, standard.model, "{role}");
             }
         }
     }
@@ -299,7 +380,7 @@ mod tests {
 
         let price = |provider: &ProviderId, model: &ModelId| {
             bundled
-                .get(provider.as_str(), model.as_str())
+                .get(provider, model)
                 .and_then(|m| m.pricing)
                 .map(|p| p.output)
                 .expect("priced")
@@ -331,13 +412,8 @@ mod tests {
 
     #[test]
     fn higher_layers_override_the_builtin_data() {
-        let dir = std::env::temp_dir().join(format!(
-            "verona-roles-defaults-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        let user = dir.join("config.toml");
+        let dir = tempfile::tempdir().expect("temp dir");
+        let user = dir.path().join("config.toml");
         std::fs::write(
             &user,
             r#"
@@ -363,7 +439,7 @@ mod tests {
                 .defaults(builtin_table().expect("parses"))
                 .user_file(&user),
         );
-        std::fs::remove_dir_all(&dir).expect("clean up");
+        dir.close().expect("clean up");
 
         let title = &input.roles[&RoleId::from("title")];
         assert_eq!(title.description, "Writes a title.");
@@ -378,11 +454,11 @@ mod tests {
         let title = &anthropic.roles[&RoleId::from("title")];
         assert_eq!(title.model, ModelId::from("claude-sonnet-5-5"));
         // Tables merge key by key, so the built-in effort is kept.
-        assert_eq!(title.effort, Some(Effort::Low));
+        assert_eq!(title.effort, Some(ReasoningEffort::Low));
         // Untouched preferences keep their built-in values.
         assert_eq!(
             anthropic.roles[&RoleId::from("main")].model,
-            ModelId::from("claude-opus-5-5")
+            ModelId::from("claude-opus-5-6")
         );
 
         // A user role no provider lists is served through its fallback.

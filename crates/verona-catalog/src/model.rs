@@ -1,102 +1,44 @@
-//! Catalog types: provider and model ids, limits, pricing, modalities, feature
-//! flags, dates, and the [`Catalog`] that looks models up.
+//! Catalog types: limits, pricing, modalities, feature flags, dates, and the
+//! [`Catalog`] that looks models up by provider and model id.
 //!
 //! Owned by #55: Model catalog types and bundled snapshot.
 
 use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use verona_types::{BilledTokens, ModelId, ModelIdParts, ProviderId, UsdPerMTok, escape::Escaped};
 
-/// A provider identifier, such as `anthropic` or `openai`.
+use crate::anthropic::ModelCapabilities;
+
+/// What a model is used for: the kind of a catalog model, and the kind of
+/// model a role needs.
 ///
-/// This is the key the provider has in the models.dev catalog.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct ProviderId(String);
-
-impl ProviderId {
-    /// Creates a provider id from any string.
-    #[must_use]
-    pub fn new(id: impl Into<String>) -> Self {
-        Self(id.into())
-    }
-
-    /// Returns the id as a string slice.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for ProviderId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl Borrow<str> for ProviderId {
-    fn borrow(&self) -> &str {
-        &self.0
-    }
-}
-
-impl From<&str> for ProviderId {
-    fn from(id: &str) -> Self {
-        Self::new(id)
-    }
-}
-
-/// A model identifier, as the provider's API expects it, such as
-/// `claude-opus-5-5` or `gpt-6.2-sol`.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct ModelId(String);
-
-impl ModelId {
-    /// Creates a model id from any string.
-    #[must_use]
-    pub fn new(id: impl Into<String>) -> Self {
-        Self(id.into())
-    }
-
-    /// Returns the id as a string slice.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for ModelId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl Borrow<str> for ModelId {
-    fn borrow(&self) -> &str {
-        &self.0
-    }
-}
-
-impl From<&str> for ModelId {
-    fn from(id: &str) -> Self {
-        Self::new(id)
-    }
-}
-
-/// What a model is used for.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// A role in `verona-roles` names the kind it needs, and its resolver checks
+/// that the chosen model is of that kind.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelKind {
-    /// A general language model that drives the agent loop.
+    /// A general language model that takes a conversation, produces content
+    /// and can drive the agent loop.
     #[default]
     Llm,
-    /// A decision model: a model used to make a narrow decision, such as a
-    /// classification, rather than to drive the loop.
+    /// A decision model: a model used to answer a narrow, structured
+    /// question, such as a classification, rather than to drive the loop.
     Decision,
+}
+
+impl fmt::Display for ModelKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Llm => "llm",
+            Self::Decision => "decision",
+        })
+    }
 }
 
 /// A kind of input or output a model accepts or produces.
@@ -184,32 +126,39 @@ impl Modalities {
     pub fn accepts(&self, modality: &Modality) -> bool {
         self.input.contains(modality)
     }
-
-    /// Whether the model can produce `modality` as output.
-    #[must_use]
-    pub fn produces(&self, modality: &Modality) -> bool {
-        self.output.contains(modality)
-    }
 }
 
 /// Prices in US dollars per million tokens.
+///
+/// Each rate is finite and not negative, so a catalog that holds any other
+/// price fails to load. Each serializes as the bare number, as models.dev
+/// writes it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Pricing {
     /// Price of uncached input tokens.
-    pub input: f64,
+    pub input: UsdPerMTok,
     /// Price of output tokens, including reasoning tokens.
-    pub output: f64,
+    pub output: UsdPerMTok,
     /// Price of input tokens read from the prompt cache, when the provider
     /// prices them separately.
-    pub cache_read: Option<f64>,
+    pub cache_read: Option<UsdPerMTok>,
     /// Price of input tokens written to the prompt cache, when the provider
     /// prices them separately.
-    pub cache_write: Option<f64>,
+    pub cache_write: Option<UsdPerMTok>,
+}
+
+/// A rate for tests, which must be finite and not negative.
+#[cfg(test)]
+pub(crate) const fn rate(usd_per_mtok: f64) -> UsdPerMTok {
+    UsdPerMTok::new(usd_per_mtok).expect("a test rate is finite and not negative")
 }
 
 /// What a model supports.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is an independent capability that the catalog reports"
+)]
 pub struct Features {
     /// The model can call tools.
     pub tools: bool,
@@ -289,13 +238,14 @@ pub struct Model {
     pub name: String,
     /// What the model is used for.
     pub kind: ModelKind,
-    /// The context window in tokens: input and output together.
-    pub context_window: u64,
+    /// The context window in the provider's billed tokens: input and output
+    /// together.
+    pub context_window: BilledTokens,
     /// The most input tokens, when the provider caps input below the context
     /// window.
-    pub input_limit: Option<u64>,
+    pub input_limit: Option<BilledTokens>,
     /// The most output tokens in one response.
-    pub output_limit: u64,
+    pub output_limit: BilledTokens,
     /// Prices per million tokens, when known.
     pub pricing: Option<Pricing>,
     /// What the model accepts and produces.
@@ -312,11 +262,24 @@ pub struct Model {
     pub status: ModelStatus,
 }
 
+/// Image and PDF inputs declared by a catalog entry, independent of any
+/// adapter's fallback for an unknown model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MediaInputs {
+    /// The model accepts images.
+    pub images: bool,
+    /// The model accepts PDFs.
+    pub pdfs: bool,
+}
+
 impl Model {
-    /// Whether the model answers to `name`, by id or by alias.
+    /// The media modalities declared for input, regardless of output types.
     #[must_use]
-    pub fn answers_to(&self, name: &str) -> bool {
-        self.id.as_str() == name || self.aliases.iter().any(|alias| alias == name)
+    pub fn media_inputs(&self) -> MediaInputs {
+        MediaInputs {
+            images: self.modalities.accepts(&Modality::Image),
+            pdfs: self.modalities.accepts(&Modality::Pdf),
+        }
     }
 
     /// Whether the provider has deprecated the model.
@@ -324,32 +287,62 @@ impl Model {
     pub fn is_deprecated(&self) -> bool {
         self.status == ModelStatus::Deprecated || self.deprecation_date.is_some()
     }
+
+    /// Whether the model can take part in a session with these limits.
+    pub(crate) fn has_usable_limits(&self) -> bool {
+        self.context_window > BilledTokens::ZERO
+            && self.input_limit != Some(BilledTokens::ZERO)
+            && self.output_limit > BilledTokens::ZERO
+            && self.output_limit <= self.context_window
+    }
 }
 
 /// Errors from building or loading a catalog.
+///
+/// The text of a feed, a saved catalog or an override file can reach these
+/// messages and serde's. Both show it through [`Escaped::line`], so that it
+/// cannot add a line or control a terminal (#1354). The fields keep names as
+/// they are.
 #[derive(Debug, thiserror::Error)]
 pub enum CatalogError {
     /// The input is not valid JSON.
-    #[error("catalog JSON is invalid: {0}")]
-    Json(#[from] serde_json::Error),
+    #[error("catalog JSON is invalid")]
+    Json(#[source] Escaped<serde_json::Error>),
 
     /// The JSON is valid but not in the models.dev shape.
-    #[error("catalog JSON has the wrong shape: {0}")]
+    #[error("catalog JSON has the wrong shape: {}", Escaped::line(.0))]
     Shape(String),
 
+    /// One provider entry could not be read.
+    #[error("provider {} is invalid", Escaped::line(provider))]
+    InvalidProvider {
+        /// The provider key.
+        provider: ProviderId,
+        /// What was wrong with the entry.
+        source: Escaped<serde_json::Error>,
+    },
+
     /// One model entry could not be read.
-    #[error("model {provider}/{model} is invalid: {source}")]
+    #[error(
+        "model {}/{} is invalid",
+        Escaped::line(provider),
+        Escaped::line(model)
+    )]
     InvalidModel {
         /// The provider key.
         provider: String,
         /// The model key.
         model: String,
         /// What was wrong with the entry.
-        source: serde_json::Error,
+        source: Escaped<serde_json::Error>,
     },
 
     /// Two entries have the same provider and model id.
-    #[error("model {provider}/{model} appears more than once")]
+    #[error(
+        "model {}/{} appears more than once",
+        Escaped::line(provider),
+        Escaped::line(model)
+    )]
     DuplicateModel {
         /// The provider.
         provider: ProviderId,
@@ -358,7 +351,12 @@ pub enum CatalogError {
     },
 
     /// An alias names another model's id or another model's alias.
-    #[error("alias {alias} of {provider}/{model} is already taken")]
+    #[error(
+        "alias {} of {}/{} is already taken",
+        Escaped::line(alias),
+        Escaped::line(provider),
+        Escaped::line(model)
+    )]
     AliasConflict {
         /// The provider.
         provider: ProviderId,
@@ -368,14 +366,30 @@ pub enum CatalogError {
         alias: String,
     },
 
-    /// An override file could not be read.
-    #[error("cannot read catalog overrides from {}: {source}", path.display())]
-    Io {
-        /// The file.
-        path: PathBuf,
-        /// The I/O error.
-        source: std::io::Error,
+    /// An override gives a model limits that no session can use.
+    #[error(
+        "the token limits of model {}/{} are not usable: each limit must be at least 1, and the \
+         output limit cannot exceed the context window",
+        Escaped::line(provider),
+        Escaped::line(model)
+    )]
+    UnusableLimits {
+        /// The provider.
+        provider: ProviderId,
+        /// The model.
+        model: ModelId,
     },
+
+    /// An override file could not be read. The caller knows the path and says
+    /// it where that is safe: a client of `verona serve` can get this message.
+    #[error("the override file cannot be read")]
+    Io(#[source] std::io::Error),
+}
+
+impl From<serde_json::Error> for CatalogError {
+    fn from(source: serde_json::Error) -> Self {
+        Self::Json(Escaped::line(source))
+    }
 }
 
 /// A set of models, looked up by provider and model id or alias.
@@ -383,7 +397,9 @@ pub enum CatalogError {
 pub struct Catalog {
     snapshot_date: Option<String>,
     models: BTreeMap<ProviderId, BTreeMap<ModelId, Model>>,
-    aliases: BTreeMap<ProviderId, BTreeMap<String, ModelId>>,
+    /// Each provider's aliases, mapped to the ids of the models that declare
+    /// them.
+    aliases: BTreeMap<ProviderId, BTreeMap<ModelId, ModelId>>,
 }
 
 impl Catalog {
@@ -426,7 +442,8 @@ impl Catalog {
                 for alias in &model.aliases {
                     let taken_by_id =
                         by_id.contains_key(alias.as_str()) && alias != model.id.as_str();
-                    if taken_by_id || index.insert(alias.clone(), model.id.clone()).is_some() {
+                    let alias_id = ModelId::new(alias.as_str());
+                    if taken_by_id || index.insert(alias_id, model.id.clone()).is_some() {
                         return Err(CatalogError::AliasConflict {
                             provider: provider.clone(),
                             model: model.id.clone(),
@@ -444,13 +461,43 @@ impl Catalog {
 
     /// Looks up a model by provider and by model id or alias. An id match
     /// wins over an alias.
+    ///
+    /// Pass a [`ProviderId`] and a [`ModelId`] where you hold them, so that
+    /// swapped arguments do not compile. Either may also be a `&str`, such as
+    /// a literal.
     #[must_use]
-    pub fn get(&self, provider: &str, model: &str) -> Option<&Model> {
+    pub fn get<P, M>(&self, provider: &P, model: &M) -> Option<&Model>
+    where
+        ProviderId: Borrow<P>,
+        ModelId: Borrow<M>,
+        P: Ord + ?Sized,
+        M: Ord + ?Sized,
+    {
         let by_id = self.models.get(provider)?;
         by_id.get(model).or_else(|| {
             let id = self.aliases.get(provider)?.get(model)?;
-            by_id.get(id)
+            by_id.get::<ModelId>(id)
         })
+    }
+
+    /// How long `provider` keeps prompts and output to serve `model`, unless
+    /// it has approved the organization to use the model without (#1258).
+    ///
+    /// Zero means that an organization with zero data retention can use the
+    /// model. `None` means that there is no record, so nothing is known. The
+    /// model need not be in this catalog.
+    ///
+    /// The records come from the provider's documentation and are part of
+    /// Verona, not of the catalog data. So a refreshed catalog and one that an
+    /// older session froze both have them. Only Claude models have a record
+    /// ([`ModelCapabilities`]). A Covered Model keeps its period with every
+    /// provider that offers it. That any other model needs none is
+    /// Anthropic's statement about its own API, not about another provider's.
+    #[must_use]
+    pub fn data_retention(&self, provider: &ProviderId, model: &ModelId) -> Option<Duration> {
+        let id = self.get(provider, model).map_or(model, |found| &found.id);
+        let period = ModelCapabilities::for_model(id.as_str())?.data_retention;
+        (!period.is_zero() || provider.as_str() == ProviderId::ANTHROPIC).then_some(period)
     }
 
     /// When the snapshot this catalog was built from was taken, if it was
@@ -471,11 +518,67 @@ impl Catalog {
     }
 
     /// The models of one provider, in id order.
-    pub fn provider_models(&self, provider: &str) -> impl Iterator<Item = &Model> {
+    ///
+    /// `provider` is a [`ProviderId`], or a `&str` such as a literal.
+    pub fn provider_models<P>(&self, provider: &P) -> impl Iterator<Item = &Model>
+    where
+        ProviderId: Borrow<P>,
+        P: Ord + ?Sized,
+    {
         self.models
             .get(provider)
             .into_iter()
             .flat_map(BTreeMap::values)
+    }
+
+    /// The newest model of each Claude model line that `provider` offers, by
+    /// the name of the line, such as `opus` (#1371).
+    ///
+    /// The model with the latest release date is the newest. Of two that came
+    /// out on one day it is the one with the higher version, and then the one
+    /// whose id has no snapshot date. A model without a release date comes
+    /// after all that have one.
+    ///
+    /// Leaves out deprecated models, so a line can be missing. It also leaves
+    /// out an id that has more than a line and a version, such as a preview or
+    /// a variant with another price, because the name of the line does not say
+    /// that.
+    #[must_use]
+    pub fn newest_claude_models<P>(&self, provider: &P) -> BTreeMap<&str, &Model>
+    where
+        ProviderId: Borrow<P>,
+        P: Ord + ?Sized,
+    {
+        let mut newest = BTreeMap::new();
+        for model in self.provider_models(provider) {
+            let id = ModelIdParts::parse(model.id.as_str());
+            let Some(claude) = id.claude() else { continue };
+            let (Some(line), Some(version)) = (claude.line(), claude.version()) else {
+                continue;
+            };
+            if model.is_deprecated() {
+                continue;
+            }
+            // By length and then by text puts each number of a version in
+            // numeric order.
+            let version: Vec<_> = version
+                .split(['-', '.'])
+                .map(|number| (number.len(), number))
+                .collect();
+            let rank = (
+                model.release_date.as_deref(),
+                version,
+                id.suffix().is_empty(),
+            );
+            let best = newest.entry(line).or_insert_with(|| (rank.clone(), model));
+            if rank > best.0 {
+                *best = (rank, model);
+            }
+        }
+        newest
+            .into_iter()
+            .map(|(line, (_, model))| (line, model))
+            .collect()
     }
 
     /// The number of models.
@@ -493,6 +596,8 @@ impl Catalog {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn model(provider: &str, id: &str, aliases: &[&str]) -> Model {
@@ -502,9 +607,9 @@ mod tests {
             aliases: aliases.iter().map(ToString::to_string).collect(),
             name: id.to_owned(),
             kind: ModelKind::Llm,
-            context_window: 1000,
+            context_window: BilledTokens::new(1000),
             input_limit: None,
-            output_limit: 100,
+            output_limit: BilledTokens::new(100),
             pricing: None,
             modalities: Modalities::text(),
             features: Features::default(),
@@ -513,6 +618,19 @@ mod tests {
             deprecation_date: None,
             status: ModelStatus::Stable,
         }
+    }
+
+    #[test]
+    fn limits_keep_their_bare_number_form() {
+        let mut limited = model("p", "m-1", &[]);
+        limited.input_limit = Some(BilledTokens::new(900));
+        let json = serde_json::to_value(&limited).unwrap();
+        assert_eq!(json["context_window"], 1000);
+        assert_eq!(json["input_limit"], 900);
+        assert_eq!(json["output_limit"], 100);
+        assert_eq!(serde_json::from_value::<Model>(json).unwrap(), limited);
+        let unlimited = serde_json::to_value(model("p", "m-2", &[])).unwrap();
+        assert_eq!(unlimited.get("input_limit"), Some(&serde_json::Value::Null));
     }
 
     #[test]
@@ -543,9 +661,208 @@ mod tests {
     }
 
     #[test]
+    fn lookup_by_typed_ids_and_alias() {
+        let catalog =
+            Catalog::new(None, [model("p", "m-1", &["m"]), model("q", "m", &[])]).unwrap();
+        let p = ProviderId::new("p");
+        let q = ProviderId::new("q");
+        let found = |provider: &ProviderId, model: &str| {
+            catalog
+                .get(provider, &ModelId::new(model))
+                .map(|found| found.id.as_str())
+        };
+        assert_eq!(found(&p, "m-1"), Some("m-1"));
+        assert_eq!(found(&p, "m"), Some("m-1"), "an alias finds its model");
+        assert_eq!(found(&q, "m"), Some("m"), "aliases stay within a provider");
+        assert_eq!(found(&q, "m-1"), None);
+        assert_eq!(found(&ProviderId::new("r"), "m"), None);
+        assert_eq!(catalog.provider_models(&p).count(), 1);
+        assert_eq!(catalog.provider_models(&ProviderId::new("r")).count(), 0);
+    }
+
+    /// What [`Catalog::newest_claude_models`] finds among `models` of the
+    /// provider `p`, each an id and a release date.
+    fn newest(models: &[(&str, Option<&str>)]) -> Vec<(String, String)> {
+        let models = models.iter().map(|(id, released)| {
+            let mut model = model("p", id, &[]);
+            model.release_date = released.map(str::to_owned);
+            model
+        });
+        lines(&Catalog::new(None, models).unwrap(), "p")
+    }
+
+    fn lines(catalog: &Catalog, provider: &str) -> Vec<(String, String)> {
+        let newest = catalog.newest_claude_models(provider).into_iter();
+        newest
+            .map(|(line, model)| (line.to_owned(), model.id.to_string()))
+            .collect()
+    }
+
+    fn line(line: &str, id: &str) -> (String, String) {
+        (line.to_owned(), id.to_owned())
+    }
+
+    #[test]
+    fn the_bundled_catalog_has_a_newest_model_of_each_claude_line() {
+        let bundled = crate::snapshot::bundled().unwrap();
+        assert_eq!(
+            lines(&bundled, "anthropic"),
+            [
+                line("fable", "claude-fable-5-2"),
+                line("haiku", "claude-haiku-5-5"),
+                line("opus", "claude-opus-5-6"),
+                line("sonnet", "claude-sonnet-5-6"),
+            ]
+        );
+        assert_eq!(lines(&bundled, "openai"), []);
+        assert_eq!(lines(&bundled, "missing"), []);
+    }
+
+    #[test]
+    fn the_newest_claude_model_has_the_latest_release_date_and_then_the_highest_version() {
+        // A model with a lower version can come out after one with a higher one.
+        let dates = [
+            ("claude-opus-5", Some("2026-07")),
+            ("claude-opus-4-9", Some("2026-07-24")),
+            ("claude-opus-4-8", Some("2026-05-28")),
+        ];
+        assert_eq!(newest(&dates), [line("opus", "claude-opus-4-9")]);
+        // Text order would choose the first of each group.
+        let day = Some("2026-07-24");
+        let versions = [
+            ("claude-opus-5-9", day),
+            ("claude-opus-5-10", day),
+            ("claude-opus-5", day),
+            ("claude-3-5-sonnet-20241022", day),
+            ("claude-3-10-sonnet-20241022", day),
+        ];
+        assert_eq!(
+            newest(&versions),
+            [
+                line("opus", "claude-opus-5-10"),
+                line("sonnet", "claude-3-10-sonnet-20241022"),
+            ]
+        );
+        for undated in ["claude-haiku-4-5", "claude-haiku-4.5"] {
+            let same = [
+                ("claude-haiku-4-5-20251001", day),
+                ("claude-haiku-4-5-latest", day),
+                (undated, day),
+            ];
+            assert_eq!(newest(&same), [line("haiku", undated)]);
+        }
+        let unknown = [("claude-opus-9", None), ("claude-opus-4", Some("2025"))];
+        assert_eq!(newest(&unknown), [line("opus", "claude-opus-4")]);
+        assert_eq!(newest(&unknown[..1]), [line("opus", "claude-opus-9")]);
+    }
+
+    #[test]
+    fn a_deprecated_model_or_a_variant_is_not_the_newest_of_its_line() {
+        let mut deprecated = model("p", "claude-opus-5-6", &[]);
+        deprecated.status = ModelStatus::Deprecated;
+        let mut retires = model("p", "claude-opus-5-5", &[]);
+        retires.deprecation_date = Some("2027-01-01".to_owned());
+        let left = model("p", "claude-opus-5", &[]);
+        let catalog = Catalog::new(None, [deprecated.clone(), retires.clone(), left]).unwrap();
+        assert_eq!(lines(&catalog, "p"), [line("opus", "claude-opus-5")]);
+        let catalog = Catalog::new(None, [deprecated, retires]).unwrap();
+        assert_eq!(lines(&catalog, "p"), []);
+
+        let day = Some("2026-07-24");
+        let variants = [
+            ("claude-opus-5", day),
+            ("claude-opus-5-6-fast", Some("2026-12-24")),
+            ("claude-opus-latest", Some("2026-12-24")),
+            ("claude-mythos-preview", day),
+            ("claude-2.1", day),
+            ("gpt-5", day),
+        ];
+        assert_eq!(newest(&variants), [line("opus", "claude-opus-5")]);
+    }
+
+    #[test]
+    fn data_retention_comes_from_the_provider_documentation_and_not_the_catalog_data() {
+        const DAYS_30: Option<Duration> = Some(Duration::from_hours(720));
+        let anthropic = ProviderId::from(ProviderId::ANTHROPIC);
+        let bundled = crate::snapshot::bundled().unwrap();
+        // A catalog without these models still knows the rule for them.
+        for catalog in [&bundled, &Catalog::default()] {
+            let of = |model: &str| catalog.data_retention(&anthropic, &ModelId::from(model));
+            for covered in [
+                "claude-opus-5-6",
+                "claude-fable-5-2",
+                "claude-fable-5-1",
+                "claude-fable-5",
+                "claude-mythos-5-2",
+                "claude-mythos-5-1",
+                "claude-mythos-5",
+            ] {
+                assert_eq!(of(covered), DAYS_30, "{covered}");
+            }
+            for other in ["claude-opus-5-5", "claude-sonnet-5-6", "claude-haiku-5-5"] {
+                assert_eq!(of(other), Some(Duration::ZERO), "{other}");
+            }
+            assert_eq!(of("claude-future-9"), None);
+        }
+        for model in bundled.provider_models(&anthropic) {
+            let record = bundled.data_retention(&anthropic, &model.id);
+            assert!(record.is_some(), "{} has no record", model.id);
+        }
+    }
+
+    #[test]
+    fn another_provider_has_only_the_record_of_a_covered_model() {
+        let catalog = Catalog::new(None, [model("cloud", "claude-opus-5-6", &["best"])]).unwrap();
+        let of = |provider: &str, model: &str| {
+            catalog.data_retention(&ProviderId::new(provider), &ModelId::new(model))
+        };
+        let days_30 = Some(Duration::from_hours(720));
+        assert_eq!(of("cloud", "us.anthropic.claude-opus-5-6-v1:0"), days_30);
+        assert_eq!(of("cloud", "best"), days_30, "an alias finds its model");
+        assert_eq!(of("cloud", "us.anthropic.claude-sonnet-5-6"), None);
+        assert_eq!(of("openai", "gpt-6.2-astra"), None);
+    }
+
+    #[test]
     fn duplicate_model_is_an_error() {
         let err = Catalog::new(None, [model("p", "m", &[]), model("p", "m", &[])]).unwrap_err();
         assert!(matches!(err, CatalogError::DuplicateModel { .. }));
+    }
+
+    #[test]
+    fn error_messages_escape_names_and_the_fields_keep_them() {
+        const NAME: &str = "é\u{1b}\u{202e}\nForged line";
+        const SHOWN: &str = r"é\u001B\u202E\nForged line";
+
+        let twice = [model(NAME, NAME, &[]), model(NAME, NAME, &[])];
+        let duplicate = Catalog::new(None, twice).unwrap_err();
+        assert_eq!(
+            duplicate.to_string(),
+            format!("model {SHOWN}/{SHOWN} appears more than once")
+        );
+        assert!(
+            matches!(&duplicate, CatalogError::DuplicateModel { provider, model }
+                if provider.as_str() == NAME && model.as_str() == NAME)
+        );
+
+        let shared = [model(NAME, "a", &[NAME]), model(NAME, NAME, &[])];
+        assert_eq!(
+            Catalog::new(None, shared).unwrap_err().to_string(),
+            format!("alias {SHOWN} of {SHOWN}/a is already taken")
+        );
+        let shared = [model("p", NAME, &["x"]), model("p", "z", &["x"])];
+        assert_eq!(
+            Catalog::new(None, shared).unwrap_err().to_string(),
+            format!("alias x of p/{SHOWN} is already taken")
+        );
+
+        let unusable = CatalogError::UnusableLimits {
+            provider: NAME.into(),
+            model: NAME.into(),
+        };
+        assert!(unusable.to_string().starts_with(&format!(
+            "the token limits of model {SHOWN}/{SHOWN} are not usable"
+        )));
     }
 
     #[test]
@@ -594,5 +911,22 @@ mod tests {
         let json = serde_json::to_string(&original).unwrap();
         let back: Model = serde_json::from_str(&json).unwrap();
         assert_eq!(back, original);
+    }
+
+    #[test]
+    fn a_negative_price_cannot_be_read() {
+        for output in [json!(-1), json!(-0.5), json!(-1e-300)] {
+            let read = serde_json::from_value::<Pricing>(json!({"input": 1, "output": output}));
+            assert!(read.is_err(), "{output}");
+        }
+        let error = serde_json::from_value::<Pricing>(json!({"input": -2, "output": 1}))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(
+                "expected a finite, non-negative number of US dollars per million tokens, not -2"
+            ),
+            "{error}"
+        );
     }
 }

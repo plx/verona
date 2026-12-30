@@ -9,6 +9,7 @@ use verona_content::item::Role;
 use verona_model::invocation::InvocationInput;
 use verona_model::operation::{OperationCancellationRequested, OperationStarted};
 use verona_store::{journal::SqliteJournal, objects::MemoryObjectStore};
+use verona_types::BilledTokens;
 
 fn fixture() -> Session {
     let env = SessionEnv::new(
@@ -45,10 +46,11 @@ fn invocation(s: &mut Session, last: usize) -> InvocationId {
         control_revision_ref: s.state().session.created_by.expect("session creation"),
         adapter_id: "scripted".into(),
         adapter_version: "1".into(),
+        wire_dialect: None,
         model_config_ref: s
             .put_json(&FrozenModelConfig {
                 config: ModelConfig::new("fixture"),
-                tool_variants: std::collections::BTreeMap::new(),
+                tool_variants: BTreeMap::new(),
                 edit_style: None,
                 role_resolution_ref: None,
                 headers: vec![],
@@ -178,8 +180,8 @@ fn usage_survives_the_gap_between_observing_a_response_and_settling_it() {
     let unsent = invocation(&mut s, 0);
     let sent = invocation(&mut s, 1);
     let counts = Usage {
-        input_tokens: Some(12),
-        output_tokens: Some(3),
+        input_tokens: Some(BilledTokens::new(12)),
+        output_tokens: Some(BilledTokens::new(3)),
         ..Usage::default()
     };
     let output_ref = s
@@ -211,8 +213,8 @@ fn usage_survives_the_gap_between_observing_a_response_and_settling_it() {
     let before = reader.usage().unwrap();
     assert!(!before.invocations.contains_key(&unsent));
     assert_eq!(before.invocations[&sent].usage, counts);
-    assert_eq!(before.invocations[&sent].role, "main");
-    assert_eq!(before.invocations[&sent].model, "fixture");
+    assert_eq!(before.invocations[&sent].role.as_str(), "main");
+    assert_eq!(before.invocations[&sent].model.as_str(), "fixture");
     reconcile(&mut s).unwrap();
     assert_eq!(reader.usage().unwrap(), before);
 }

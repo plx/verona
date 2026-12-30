@@ -4,73 +4,81 @@ use super::{
     Command,
     lifecycle::{DraftError, ScopeAction, ScopeCall},
 };
-use crate::r#loop::LoopError;
 use crate::session::{EventDraft, Session, SessionError};
 use serde_json::Value;
 use verona_content::item::{Item, Role};
 use verona_model::apply::{AnyEvent, Payload};
 use verona_model::event::EventKind;
 use verona_model::id::{AttemptId, ProjectionId, Seq};
+use verona_model::operation::OperationAnchor;
 use verona_model::outcome::{Elided, Note, Outcome, Projection, Rung};
 use verona_model::refs::{ActorRef, EventRef, ExportRef, NoteRef, SourceRef};
+use verona_model::state::SessionState;
+use verona_store::objects::ObjectStore;
 use verona_tools::result::ToolResult;
 use verona_tools::tool::Tool;
 use verona_tools::validate::CompiledSchema;
 
 impl ScopeCall<'_> {
-    pub(super) fn record_or_offer(
-        &self,
-        s: &Session,
-        refusal: Option<&str>,
-    ) -> Result<ScopeAction, LoopError> {
+    /// Carries out a call that proposes no change, so nobody reviews it.
+    pub(super) fn record_or_offer(&self, s: &Session) -> Result<ScopeAction, DraftError> {
+        #[expect(
+            clippy::unwrap_in_result,
+            clippy::expect_used,
+            reason = "the built-in scope tool schemas are fixed and valid"
+        )]
         let schema = CompiledSchema::compile(&self.command.input_schema())
             .expect("built-in scope tool schema");
-        let error = refusal.map(ToOwned::to_owned).or_else(|| {
-            schema
-                .validate(&self.call.arguments)
-                .err()
-                .map(|e| e.to_string())
-        });
+        if let Err(error) = schema.validate(&self.call.arguments) {
+            return Err(DraftError::Refuse(error.to_string()));
+        }
         let mut events = Vec::new();
         let args = &self.call.arguments;
-        let result = if let Some(error) = error {
-            ToolResult::error(error)
-        } else {
-            match self.command {
-                Command::Rewind | Command::Fold => self.offer_cuts(s)?,
-                Command::Note | Command::Export => {
-                    let at = s.event_ref(s.next_id());
-                    let (payload, message) = if self.command == Command::Note {
-                        let note = Note {
-                            id: s.next_id(),
-                            text_ref: s.put_json(&args["text"])?,
-                            source_refs: vec![SourceRef::Invocation {
-                                invocation_id: self.invocation,
-                            }],
-                            metadata: args.get("metadata").and_then(Value::as_object).cloned(),
-                            defined_by: at,
-                        };
-                        let message = format!("Recorded note {}.", note.id);
-                        (Payload::NoteRecorded(note), message)
-                    } else {
-                        let export = ExportRef {
-                            id: s.next_id(),
-                            kind: args["kind"].as_str().expect("validated kind").into(),
-                            descriptor_ref: s.put_json(&args["descriptor"])?,
-                        };
-                        let message = format!("Recorded export {}.", export.id);
-                        (Payload::ExportRecorded(export), message)
+        let result = match self.command {
+            Command::Rewind | Command::Fold => self.offer_cuts(s)?,
+            Command::Succeed => self.read_goal(s)?,
+            Command::Note | Command::Export => {
+                let at = s.event_ref(s.next_id());
+                let (payload, message) = if self.command == Command::Note {
+                    let note = Note {
+                        id: s.next_id(),
+                        text_ref: s.put_json(&args["text"])?,
+                        source_refs: vec![SourceRef::Invocation {
+                            invocation_id: self.invocation,
+                        }],
+                        metadata: args.get("metadata").and_then(Value::as_object).cloned(),
+                        defined_by: at,
                     };
-                    events.push(EventDraft::new(
-                        at.event_id,
-                        ActorRef::Model {
-                            invocation_id: Some(self.invocation),
-                        },
-                        payload,
-                    ));
-                    ToolResult::text(message)
-                }
-                _ => unreachable!("lifecycle changes have their own decision"),
+                    let message = format!("Recorded note {}.", note.id);
+                    (Payload::NoteRecorded(note), message)
+                } else {
+                    #[expect(
+                        clippy::expect_used,
+                        reason = "the arguments passed the schema above, which requires a string kind"
+                    )]
+                    let export = ExportRef {
+                        id: s.next_id(),
+                        kind: args["kind"].as_str().expect("validated kind").into(),
+                        descriptor_ref: s.put_json(&args["descriptor"])?,
+                    };
+                    let message = format!("Recorded export {}.", export.id);
+                    (Payload::ExportRecorded(export), message)
+                };
+                events.push(EventDraft::new(
+                    at.event_id,
+                    ActorRef::Model {
+                        invocation_id: Some(self.invocation),
+                    },
+                    payload,
+                ));
+                ToolResult::text(message)
+            }
+            #[expect(
+                clippy::unreachable,
+                reason = "the callers check `Command::changes_context` first, which is true for each of these"
+            )]
+            Command::Enter | Command::Finish | Command::Retry | Command::Raise => {
+                unreachable!("lifecycle changes have their own decision")
             }
         };
         Ok(ScopeAction {
@@ -148,6 +156,35 @@ impl ScopeCall<'_> {
         };
         Ok((outcome, id))
     }
+}
+
+/// Object metadata describes the first put of these bytes. Replay can decode
+/// a JSON string only when the defining model event links this note to its
+/// own scope tool request. Other writers can store JSON-looking literal text.
+pub(super) fn note_text(
+    store: &dyn ObjectStore,
+    state: &SessionState,
+    note: &Note,
+) -> Result<String, crate::api::ApiError> {
+    let bytes = store.get(note.text_ref.as_digest())?.bytes;
+    if let Some(op) = state.operations.for_note(note.id)
+        // The scheduler anchors every scope tool to the session.
+        && op.anchor == OperationAnchor::Session
+        && let [SourceRef::Invocation { invocation_id }] = note.source_refs.as_slice()
+        && op.origin_invocation_id == Some(*invocation_id)
+        && let Ok(call) = serde_json::from_slice::<Value>(&store.get(op.request_ref.as_digest())?.bytes)
+        && call["id"].is_string()
+        && call["name"] == Command::Note.name()
+        && call["authorization"]["decision"]["tool"] == Command::Note.name()
+        && call["authorization"]["denial"].is_null()
+        && let Some(text) = call["arguments"]["text"].as_str()
+    {
+        let decoded: String = serde_json::from_slice(&bytes)?;
+        if decoded == text {
+            return Ok(decoded);
+        }
+    }
+    Ok(String::from_utf8(bytes)?)
 }
 
 /// Read the original records once at closure. The journal envelope preserves

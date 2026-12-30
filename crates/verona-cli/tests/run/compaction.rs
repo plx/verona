@@ -1,6 +1,6 @@
 //! Context pressure in a real headless session with deterministic local role responses.
 use super::*;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -17,13 +17,13 @@ use verona_store::{
     catalog::ModelIndexer,
     journal::Journal,
     layout::ProjectStore,
-    objects::{Digest, ObjectStore},
+    objects::{FsObjectStore, ObjectStore},
 };
 
 fn object<T: serde::de::DeserializeOwned>(s: &ProjectStore, r: ObjectRef) -> T {
     serde_json::from_slice(
         &s.objects()
-            .get(&Digest::from_bytes(*r.digest()))
+            .get(r.as_digest())
             .expect("recorded fixture object")
             .bytes,
     )
@@ -32,18 +32,19 @@ fn object<T: serde::de::DeserializeOwned>(s: &ProjectStore, r: ObjectRef) -> T {
 
 pub(super) fn fixture(auxiliary_input: u64) -> Fixture {
     let f = Fixture::new();
-    let cache = StorageLayout::under_home(f.0.join("home"))
+    let cache = StorageLayout::under_home(f.root.join("home"))
         .cache_dir()
         .join("model-catalog");
     std::fs::create_dir_all(&cache).expect("create fixture catalog directory");
     let model = |context, input, output| json!({"tool_call":true,"limit":{"context":context,"input":input,"output":output}});
     let catalog = json!({"anthropic":{"models":{
-        "claude-opus-5-5":model(100_000,16_000,60_000),
-        "claude-sonnet-5-5":model(240_000,auxiliary_input,16_000)
+        "claude-opus-5-6":model(100_000,16_000,60_000),
+        "claude-sonnet-5-6":model(240_000,auxiliary_input,16_000),
+        "claude-sonnet-4-6":model(240_000,auxiliary_input,16_000)
     }}});
     std::fs::write(cache.join("models-dev.json"), catalog.to_string())
         .expect("write local catalog");
-    let dir = f.0.join(".verona/commands");
+    let dir = f.root.join(".verona/commands");
     std::fs::create_dir_all(&dir).expect("create command directory");
     std::fs::write(
         dir.join("review.md"),
@@ -51,6 +52,21 @@ pub(super) fn fixture(auxiliary_input: u64) -> Fixture {
     )
     .expect("write command fixture");
     f
+}
+
+/// Puts the compaction role on a model that another tokenizer counts.
+fn use_older_compaction_model(f: &Fixture) {
+    use_compaction_model(f, "claude-sonnet-4-6");
+}
+
+fn use_compaction_model(f: &Fixture, model: &str) {
+    let config = f.root.join("home/config");
+    std::fs::create_dir_all(&config).expect("create fixture configuration");
+    std::fs::write(
+        config.join("config.toml"),
+        format!("[providers.anthropic.roles.compaction]\nmodel='{model}'\n"),
+    )
+    .expect("choose a model for the handoff");
 }
 
 fn scripted_turn(n: usize) -> String {
@@ -101,7 +117,7 @@ async fn hard_pressure_uses_the_compaction_role_and_inspects_the_summary_sources
     let sent = server.received_requests().await.unwrap();
     let bodies: Vec<Value> = sent.iter().map(|r| r.body_json().unwrap()).collect();
     assert_eq!(bodies.len(), 3);
-    assert_eq!(bodies[1]["model"], "claude-sonnet-5-5");
+    assert_eq!(bodies[1]["model"], "claude-sonnet-5-6");
     assert!(
         bodies[1]["messages"]
             .to_string()
@@ -114,6 +130,49 @@ async fn hard_pressure_uses_the_compaction_role_and_inspects_the_summary_sources
     assert!(!continued.contains("observed test output"));
     assert!(!continued.contains(verona_permissions::provenance::HANDOFF_NOTICE));
     assert_history(&f, &server.uri(), id).await;
+}
+
+#[tokio::test]
+async fn the_cache_view_does_not_compare_the_conversation_with_a_handoff_on_the_main_model() {
+    let f = fixture(200_000);
+    use_compaction_model(&f, "claude-opus-5-6");
+    // The role needs a larger context window. The input limit still forces the
+    // handoff.
+    let catalog = StorageLayout::under_home(f.root.join("home"))
+        .cache_dir()
+        .join("model-catalog/models-dev.json");
+    let text = std::fs::read_to_string(&catalog).expect("local catalog");
+    assert_eq!(text.matches("100000").count(), 1);
+    std::fs::write(&catalog, text.replace("100000", "240000")).expect("raise the window");
+    let server = MockServer::start().await;
+    let turn = AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .respond_with(move |_: &wiremock::Request| {
+            let reply = scripted_turn(turn.fetch_add(1, Ordering::SeqCst));
+            let reply = cache::written_but_never_read(&reply);
+            ResponseTemplate::new(200).set_body_raw(reply, "text/event-stream")
+        })
+        .expect(3)
+        .mount(&server)
+        .await;
+    let id = open_scope(&f, &server.uri()).await;
+    let continued = resume(&f, &server.uri(), id).await;
+    assert!(
+        continued.status.success(),
+        "{}",
+        String::from_utf8_lossy(&continued.stderr)
+    );
+    // The new epoch keeps the system prompt, which the first request wrote.
+    let rows = cache::statuses(&f.inspect(&server.uri(), "cache").await);
+    assert_eq!(
+        rows,
+        [
+            ("no_known_prefix", 0),
+            ("unmarked", 0),
+            ("expected_miss", 1),
+        ]
+        .map(|(status, misses)| (json!("claude-opus-5-6"), json!(status), json!(misses)))
+    );
 }
 
 #[tokio::test]
@@ -165,14 +224,14 @@ async fn check_handoff(provider_result: bool) {
     use verona_permissions::provenance::{HANDOFF_NOTICE, TOOL_NOTICE};
 
     let f = fixture(200_000);
-    let config = f.0.join("home/config");
+    let config = f.root.join("home/config");
     std::fs::create_dir_all(&config).expect("create fixture configuration");
     std::fs::write(
         config.join("config.toml"),
         "[[permissions.rules]]\neffect='deny'\ntool={name='read'}\nwhen_untrusted=true\n",
     )
     .expect("conditional read rule");
-    std::fs::write(f.0.join("sample.txt"), "synthetic measurement").expect("read fixture");
+    std::fs::write(f.root.join("sample.txt"), "synthetic measurement").expect("read fixture");
     let server = MockServer::start().await;
     let turn = AtomicUsize::new(0);
     Mock::given(method("POST"))
@@ -272,10 +331,12 @@ fn resume_command(f: &Fixture, url: &str, id: SessionId) -> Command {
 }
 
 async fn assert_history(f: &Fixture, url: &str, id: SessionId) {
-    let layout = StorageLayout::under_home(f.0.join("home"));
-    let data = layout.project_data(
-        &ProjectIdentity::resolve(&f.0).expect("inspect recorded compaction history"),
-    );
+    let layout = StorageLayout::under_home(f.root.join("home"));
+    let data = layout
+        .project_data(
+            &ProjectIdentity::resolve(&f.root).expect("inspect recorded compaction history"),
+        )
+        .expect("project data");
     let store = ProjectStore::open(data.dir(), Arc::new(ModelIndexer))
         .expect("inspect recorded compaction history");
     let events = store
@@ -344,7 +405,7 @@ async fn assert_history(f: &Fixture, url: &str, id: SessionId) {
     assert_eq!(replaced["after"], json!([summary.entry]));
 }
 
-fn assert_invocations(store: &ProjectStore, events: &[verona_model::event::RawEvent]) {
+fn assert_invocations(store: &ProjectStore, events: &[RawEvent]) {
     let roles: Vec<_> = events
         .iter()
         .filter(|e| e.kind.as_str() == "invocation.prepared")
@@ -437,6 +498,7 @@ async fn a_rejected_summary_is_absent_from_the_plain_text_reply() {
 
 async fn rejected_summary(json_output: bool) {
     let f = fixture(200_000);
+    use_older_compaction_model(&f);
     let server = MockServer::start().await;
     let turn = AtomicUsize::new(0);
     Mock::given(method("POST"))
@@ -477,8 +539,10 @@ async fn rejected_summary(json_output: bool) {
             .len(),
         2
     );
-    let layout = StorageLayout::under_home(f.0.join("home"));
-    let dir = layout.project_data(&ProjectIdentity::resolve(&f.0).expect("fixture identity"));
+    let layout = StorageLayout::under_home(f.root.join("home"));
+    let dir = layout
+        .project_data(&ProjectIdentity::resolve(&f.root).expect("fixture identity"))
+        .expect("project data");
     let store =
         ProjectStore::open(dir.dir(), Arc::new(ModelIndexer)).expect("open fixture history");
     let events = store
@@ -489,6 +553,10 @@ async fn rejected_summary(json_output: bool) {
             .iter()
             .all(|event| event.data.get("rebuild").is_none())
     );
+    // The handoff was the last request, but the context is still the one of
+    // the main model (#1395).
+    let context = f.context(&server.uri()).await;
+    assert_eq!(context["estimator"], "ctok-0.1.3-v4.8");
     if json_output {
         let reply: Value = serde_json::from_slice(&result.stdout).expect("JSON reply");
         assert_eq!(reply["session"], id.to_string());
@@ -511,6 +579,7 @@ async fn partial_output_remains_visible_for_an_ordinary_role_named_compaction() 
     use verona_protocol::event::{Durable, InvocationOutcome, OutputPart};
 
     let f = fixture(200_000);
+    use_older_compaction_model(&f);
     let server = MockServer::start().await;
     let turn = AtomicUsize::new(0);
     // The same interrupted bytes first belong to a handoff, then to the person.
@@ -539,12 +608,17 @@ async fn partial_output_remains_visible_for_an_ordinary_role_named_compaction() 
     assert_eq!(reply["text"], "");
 
     // The cold transcript still includes the interrupted summary.
-    let layout = StorageLayout::under_home(f.0.join("home"));
-    let dir = layout.project_data(&ProjectIdentity::resolve(&f.0).unwrap());
+    let layout = StorageLayout::under_home(f.root.join("home"));
+    let dir = layout
+        .project_data(&ProjectIdentity::resolve(&f.root).unwrap())
+        .unwrap();
     let store = Arc::new(ProjectStore::open(dir.dir(), Arc::new(ModelIndexer)).unwrap());
-    let env = SessionEnv::new(store.clone(), store.objects().clone());
+    let env = SessionEnv::new(
+        Arc::<ProjectStore>::clone(&store),
+        Arc::<FsObjectStore>::clone(store.objects()),
+    );
     let reader = SessionReader::open(&env, id).unwrap();
-    let mut transcript = reader.subscribe(Seq::ZERO).unwrap();
+    let mut transcript = reader.subscribe(Seq::ZERO).await.unwrap();
     let mut saw_partial = false;
     while let Some(event) = transcript.next().await {
         if let ClientEvent::Durable(event) = event.unwrap()
@@ -570,6 +644,9 @@ async fn partial_output_remains_visible_for_an_ordinary_role_named_compaction() 
         assert_eq!(value["status"], status, "{value}");
         assert_eq!(value["text"], "Hello.");
     }
+    // A conversation on this role is no handoff, so its own model counts (#1395).
+    let context = f.context(&server.uri()).await;
+    assert_eq!(context["estimator"], "ctok-0.1.3-v3");
 }
 
 #[tokio::test]
@@ -600,10 +677,11 @@ async fn an_unusable_compaction_response_keeps_the_old_epoch_and_can_retry() {
     let failed = resume(&f, &server.uri(), id).await;
     assert!(!failed.status.success());
     assert!(String::from_utf8_lossy(&failed.stderr).contains("completed text handoff"));
-    let layout = StorageLayout::under_home(f.0.join("home"));
+    let layout = StorageLayout::under_home(f.root.join("home"));
     let store = ProjectStore::open(
         layout
-            .project_data(&ProjectIdentity::resolve(&f.0).unwrap())
+            .project_data(&ProjectIdentity::resolve(&f.root).unwrap())
+            .unwrap()
             .dir(),
         Arc::new(ModelIndexer),
     )
@@ -621,7 +699,7 @@ async fn an_unusable_compaction_response_keeps_the_old_epoch_and_can_retry() {
             .count(),
         2
     );
-    assert!(!f.0.join("unexpected-effect").exists());
+    assert!(!f.root.join("unexpected-effect").exists());
     let continued = resume(&f, &server.uri(), id).await;
     assert!(
         continued.status.success(),
@@ -629,29 +707,33 @@ async fn an_unusable_compaction_response_keeps_the_old_epoch_and_can_retry() {
         String::from_utf8_lossy(&continued.stderr)
     );
     let events = store.read_events(&id, Seq::ZERO).unwrap();
-    let predictions: Vec<_> = events
+    let samples: Vec<_> = events
         .iter()
         .filter_map(|event| event.data["progress"]["attempt_ref"].as_str())
         .map(|reference| {
             let attempt: verona_core::retry::TransportAttempt =
                 object(&store, reference.parse().expect("recorded transport"));
-            attempt
-                .input_reconciliation
-                .expect("fixture input usage")
-                .prediction
+            attempt.input_reconciliation.expect("fixture input usage")
         })
-        .filter(|input| input.preamble_override.is_some())
+        .filter(|sample| sample.prediction.preamble_override.is_some())
         .collect();
-    let [first, retried] = predictions.as_slice() else {
+    let [initial, retry] = samples.as_slice() else {
         panic!("two auxiliary dispatches")
     };
+    let (first, retried) = (&initial.prediction, &retry.prediction);
+    assert_eq!(retried.preamble_override, first.preamble_override);
+    assert_eq!(
+        retried.estimated.get(),
+        retried.baseline.get() + initial.reported.get() - first.baseline.get(),
+        "the reopened session applies the original auxiliary overhead exactly once"
+    );
     assert!(
         retried.baseline < first.baseline,
         "reserve the observed overhead before selecting text"
     );
-    assert!(retried.estimated > retried.baseline);
+    assert!(retried.estimated > retried.baseline.as_uncalibrated_billed());
     assert!(
-        retried.estimated <= 12_000,
+        retried.estimated.get() <= 12_000,
         "bounded auxiliary input after restart"
     );
     assert_eq!(

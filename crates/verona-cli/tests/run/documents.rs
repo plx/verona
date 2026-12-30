@@ -23,7 +23,7 @@ async fn read_sends_only_the_requested_pdf_page_as_a_document() {
     let server = MockServer::start().await;
     let fixture = Fixture::new();
     std::fs::write(
-        fixture.0.join("notes.pdf"),
+        fixture.root.join("notes.pdf"),
         include_bytes!("../../../verona-tools-fs/tests/fixtures/three-pages.pdf"),
     )
     .expect("write fixture");
@@ -62,11 +62,11 @@ async fn a_pdf_with_an_embedded_credential_is_withheld_from_the_journal_and_next
         .position(|window| window == text)
         .unwrap();
     bytes[offset..offset + text.len()].copy_from_slice(b"fixture-only-key");
-    std::fs::write(fixture.0.join("notes.pdf"), &bytes).unwrap();
+    std::fs::write(fixture.root.join("notes.pdf"), &bytes).unwrap();
     let parts = read_result(&server, &fixture, json!({"path":"notes.pdf"})).await;
     assert_eq!(parts[1]["type"], "text");
     assert_eq!(parts[1]["text"], "[REDACTED]");
-    let home = fixture.0.join("home");
+    let home = fixture.root.join("home");
     super::secret_output::assert_storage_scrubbed(&home, BASE64_STANDARD.encode(&bytes).as_bytes());
     super::secret_output::assert_storage_scrubbed(&home, b"fixture-only-key");
 }
@@ -124,7 +124,7 @@ async fn notebook_image_budget_keeps_the_following_messages_request_valid() {
         {"cell_type":"code","source":"draw()","outputs":displays},
         {"cell_type":"raw","source":"the final cell"}
     ]});
-    std::fs::write(fixture.0.join("plots.ipynb"), notebook.to_string()).unwrap();
+    std::fs::write(fixture.root.join("plots.ipynb"), notebook.to_string()).unwrap();
     let parts = read_result(&server, &fixture, json!({"path":"plots.ipynb"})).await;
     assert_eq!(parts.iter().filter(|p| p["type"] == "image").count(), 20);
     let text = parts
@@ -166,7 +166,7 @@ fn paginated_manual() -> Vec<u8> {
 async fn reading_101_pages_keeps_the_newest_window_native_on_a_200k_model() {
     let fixture = Fixture::new();
     let server = MockServer::start().await;
-    std::fs::write(fixture.0.join("manual.pdf"), paginated_manual()).unwrap();
+    std::fs::write(fixture.root.join("manual.pdf"), paginated_manual()).unwrap();
     Mock::given(method("POST"))
         .respond_with(|req: &wiremock::Request| {
             let body: Value = req.body_json().expect("Messages request");

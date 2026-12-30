@@ -2,15 +2,37 @@
 
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use verona_content::block::{ContentBlock, ToolResultBlock};
-use verona_provider::{
-    adapter::{AdapterInfo, Change, LoweredRequest, SourceMap, Transformation},
-    error::LowerError,
-    request::{CanonicalRequest, RequestItem, SourceRef, ToolChoice, ToolSpec},
+use verona_content::block::{
+    ContentBlock, ServerToolCallBlock, ServerToolResultBlock, ToolResultBlock,
 };
+use verona_provider::{
+    adapter::{AdapterInfo, Change, LoweredRequest, SourceMap, Transformation, WireDialect},
+    error::LowerError,
+    request::{CanonicalRequest, RequestItem, RequestSourceRef, ToolChoice, ToolSpec},
+};
+use verona_types::{BilledTokens, BindingNamespace, ToolCallId};
 
 fn unsupported(what: impl Into<String>) -> LowerError {
     LowerError::Unsupported { what: what.into() }
+}
+
+/// Why `block` is not sent, if this format has no place for it. `own` is the
+/// target provider. A server tool block of its own stays an error, because no
+/// Chat Completions response decodes to one.
+fn omission(block: &ContentBlock, own: &BindingNamespace) -> Option<Change> {
+    match block {
+        b if b.is_provider_bound() => Some(Change::OmittedBound),
+        ContentBlock::Reasoning(_) => Some(Change::Omitted {
+            reason: "no portable Chat Completions reasoning history".into(),
+        }),
+        ContentBlock::ServerToolCall(ServerToolCallBlock { provider, .. })
+        | ContentBlock::ServerToolResult(ServerToolResultBlock { provider, .. })
+            if provider != own =>
+        {
+            Some(Change::other_provider(provider, block.kind()))
+        }
+        _ => None,
+    }
 }
 
 #[derive(Default)]
@@ -18,11 +40,11 @@ struct Messages {
     rows: Vec<Value>,
     map: SourceMap,
     changes: Vec<Transformation>,
-    pending: BTreeSet<String>,
+    pending: BTreeSet<ToolCallId>,
 }
 
 impl Messages {
-    fn change(&mut self, source: &SourceRef, block: Option<usize>, change: Change) {
+    fn change(&mut self, source: &RequestSourceRef, block: Option<usize>, change: Change) {
         self.changes.push(Transformation {
             source: source.clone(),
             block,
@@ -30,7 +52,7 @@ impl Messages {
         });
     }
 
-    fn cache(&mut self, source: &SourceRef, marked: bool) {
+    fn cache(&mut self, source: &RequestSourceRef, marked: bool) {
         if marked {
             self.change(
                 source,
@@ -44,7 +66,7 @@ impl Messages {
 
     fn result(
         &mut self,
-        source: &SourceRef,
+        source: &RequestSourceRef,
         block: usize,
         result: &ToolResultBlock,
     ) -> Result<(), LowerError> {
@@ -87,21 +109,17 @@ impl Messages {
         Ok(())
     }
 
-    fn item(&mut self, item: &RequestItem) -> Result<(), LowerError> {
+    fn item(&mut self, item: &RequestItem, own: &BindingNamespace) -> Result<(), LowerError> {
         let source = &item.source;
         self.cache(source, item.cache_breakpoint.is_some());
         let mut text = Vec::new();
         let mut calls = Vec::new();
         for (i, block) in item.item.content.iter().enumerate() {
+            if let Some(omission) = omission(block, own) {
+                self.change(source, Some(i), omission);
+                continue;
+            }
             match block {
-                b if b.is_provider_bound() => self.change(source, Some(i), Change::OmittedBound),
-                ContentBlock::Reasoning(_) => self.change(
-                    source,
-                    Some(i),
-                    Change::Omitted {
-                        reason: "no portable Chat Completions reasoning history".into(),
-                    },
-                ),
                 ContentBlock::ToolResult(result) => self.result(source, i, result)?,
                 ContentBlock::Text(t) => {
                     if !self.pending.is_empty() && calls.is_empty() {
@@ -128,8 +146,8 @@ impl Messages {
                     }
                     if call.caller.is_some()
                         || call.toolset.is_some()
-                        || call.id.trim().is_empty()
-                        || call.name.trim().is_empty()
+                        || call.id.as_str().trim().is_empty()
+                        || call.name.as_str().trim().is_empty()
                     {
                         return Err(unsupported("invalid or provider-specific function call"));
                     }
@@ -243,7 +261,9 @@ pub(super) fn request(
     local: Option<super::local::LocalServer>,
 ) -> Result<LoweredRequest, LowerError> {
     input.validate()?;
-    if input.model.as_str().trim().is_empty() || input.output.max_output_tokens == Some(0) {
+    if input.model.as_str().trim().is_empty()
+        || input.output.max_output_tokens == Some(BilledTokens::ZERO)
+    {
         return Err(unsupported("empty model or zero output budget"));
     }
     if input.reasoning.is_some() || input.output_schema.is_some() {
@@ -263,7 +283,10 @@ pub(super) fn request(
     if !input.output.stop_sequences.is_empty() {
         body["stop"] = json!(input.output.stop_sequences);
     }
-    if let Some(extras) = input.extras.get(&adapter.id) {
+    if let Some(extras) = input
+        .extras
+        .get(&WireDialect::ChatCompletions.extras_key(&adapter.id))
+    {
         for (key, value) in extras {
             if !matches!(
                 key.as_str(),
@@ -289,8 +312,9 @@ pub(super) fn request(
             .push(json!({"role":"system","content":system.text}));
     }
     tools(input, &mut body, &mut messages)?;
+    let own = BindingNamespace::for_adapter(&adapter.id);
     for item in &input.items {
-        messages.item(item)?;
+        messages.item(item, &own)?;
     }
     if messages.rows.is_empty() || !messages.pending.is_empty() {
         return Err(unsupported("empty or incomplete Chat Completions history"));

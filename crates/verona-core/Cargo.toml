@@ -12,6 +12,7 @@ publish.workspace = true
 base64 = { workspace = true }
 verona-checkpoint = { workspace = true }
 verona-commands = { workspace = true }
+verona-log = { workspace = true, features = ["model-ids"] }
 verona-lsp = { workspace = true }
 verona-model = { workspace = true }
 verona-content = { workspace = true }
@@ -27,8 +28,8 @@ verona-tokens = { workspace = true }
 verona-prompt = { workspace = true }
 verona-script = { workspace = true }
 verona-skills = { workspace = true }
-verona-instructions = { workspace = true }
 verona-hooks = { workspace = true }
+verona-instructions = { workspace = true }
 verona-context = { workspace = true }
 verona-tools = { workspace = true }
 verona-tools-fs = { workspace = true }
@@ -41,17 +42,21 @@ verona-sandbox = { workspace = true }
 verona-config = { workspace = true }
 verona-protocol = { workspace = true }
 verona-telemetry = { workspace = true }
+verona-types = { workspace = true }
 tokio = { workspace = true }
+tokio-util = { workspace = true }
 futures = { workspace = true }
+jiff = { workspace = true }
 async-trait = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tracing = { workspace = true }
 toml = { workspace = true }
 
 [dev-dependencies]
-verona-decision = { workspace = true, features = ["replay"] }
+tracing = { workspace = true }
+verona-decision = { workspace = true, features = ["replay", "test-support"] }
+verona-provider-compat = { workspace = true }
 verona-script = { workspace = true, features = ["monty"] }
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 tempfile = { workspace = true }
@@ -60,7 +65,12 @@ tokio = { workspace = true, features = ["test-util"] }
 proptest = { workspace = true }
 serde_json = { workspace = true }
 verona-testkit = { workspace = true }
+verona-tokens = { workspace = true, features = ["test-support"] }
 wiremock = { workspace = true }
+syn = { workspace = true }
+proc-macro2 = { workspace = true }
+quote = { workspace = true }
+verona-tools = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

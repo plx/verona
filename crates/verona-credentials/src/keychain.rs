@@ -1,9 +1,12 @@
-//! Host-owned credential storage (#164).
+//! Host-owned credential storage (#164), and the validated credential name
+//! (#775).
 //!
 //! Verona chooses a backend on the first add in each storage layout. macOS
 //! uses Keychain Services and Linux uses Secret Service. A headless Linux
-//! host without an available Secret Service uses an owner-only file store. Subsequent
-//! processes reopen the same backend, including when a keychain is locked.
+//! host without a session bus or a Secret Service uses an owner-only file
+//! store. Any other failure to open the Secret Service is an error and chooses
+//! nothing (#791), because the choice is for good. Subsequent processes reopen
+//! the same backend, including when a keychain is locked.
 //! Empty layouts never initialize the operating system's credential store.
 
 mod files;
@@ -15,10 +18,10 @@ mod tests;
 
 use std::{io, path::PathBuf, sync::Arc};
 
-use verona_config::paths::StorageLayout;
+use verona_config::{lock::FileLock, paths::StorageLayout};
 
 use self::{files::Directory, native::Native};
-use crate::secret::{ApiKey, ExposeSecret};
+use verona_types::secret::{ExposeSecret, Secret};
 
 /// The backend in which an added credential was saved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,23 +32,131 @@ pub enum Backend {
     PrivateFile,
 }
 
+/// The most bytes a credential name may have.
+const MAX_NAME_BYTES: usize = 120;
+
+/// Text that is not a [`CredentialName`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "use a credential name of 1–120 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit"
+)]
+pub struct CredentialNameError;
+
+verona_types::validated_string! {
+    /// The name a stored credential or OAuth grant is filed under: 1 to 120
+    /// ASCII letters, digits, `.`, `_` or `-`, starting with a letter or
+    /// digit. The rule keeps a name printable, usable in a file name and
+    /// within what every platform keychain accepts.
+    ///
+    /// ```
+    /// use verona_credentials::keychain::CredentialName;
+    ///
+    /// let name: CredentialName = "openai".parse()?;
+    /// assert_eq!(name.as_str(), "openai");
+    /// assert!("openai/compat".parse::<CredentialName>().is_err());
+    /// assert!(".hidden".parse::<CredentialName>().is_err());
+    /// # Ok::<(), verona_credentials::keychain::CredentialNameError>(())
+    /// ```
+    pub struct CredentialName(String);
+    error = CredentialNameError;
+    validate = |name: &str| {
+        if (1..=MAX_NAME_BYTES).contains(&name.len())
+            && name.as_bytes()[0].is_ascii_alphanumeric()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        {
+            Ok(())
+        } else {
+            Err(CredentialNameError)
+        }
+    };
+}
+
+impl CredentialName {
+    /// Names a credential by a BLAKE3 hash, as the MCP token store does for
+    /// an issuer and resource. No check can fail: the name is the hash's 64
+    /// lowercase hex digits, which are ASCII letters and digits and fit
+    /// within 120 bytes.
+    pub(crate) fn from_hash(hash: &blake3::Hash) -> Self {
+        Self(hash.to_hex().to_string())
+    }
+}
+
+/// Why the OS keychain did not complete an operation (#791).
+///
+/// It mirrors the variants of `keyring_core::Error` without their payloads,
+/// which can hold the stored value or other user data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeychainFailure {
+    /// The platform's own service failed.
+    Platform,
+    /// The keychain is locked or refused access.
+    NoAccess,
+    /// The entry does not exist, for an operation that needs one.
+    NoEntry,
+    /// The stored value is not UTF-8 text.
+    BadEncoding,
+    /// The stored value is not in the form that the keychain writes.
+    BadDataFormat,
+    /// The keychain itself is malformed.
+    BadStoreFormat,
+    /// The service, name or value is over the platform's length limit.
+    TooLong,
+    /// The keychain refused a parameter.
+    Invalid,
+    /// More than one entry matches.
+    Ambiguous,
+    /// There is no keychain here, as on a Linux host without a session bus or
+    /// a Secret Service.
+    NoStore,
+    /// The keychain cannot do this.
+    NotSupported,
+    /// A search for this store's entries returned one without a service and
+    /// name, or one of another service.
+    ServiceMismatch,
+    /// A failure that this version of Verona does not know.
+    Other,
+}
+
+/// Completes the sentence "the OS keychain ...".
+impl std::fmt::Display for KeychainFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Platform => "reported a platform failure",
+            Self::NoAccess => "is locked or denied access",
+            Self::NoEntry => "has no matching entry",
+            Self::BadEncoding => "holds a value that is not UTF-8 text",
+            Self::BadDataFormat => "holds a malformed value",
+            Self::BadStoreFormat => "is malformed",
+            Self::TooLong => "does not take a name or value this long",
+            Self::Invalid => "refused a parameter as invalid",
+            Self::Ambiguous => "has more than one matching entry",
+            Self::NoStore => "is not available",
+            Self::NotSupported => "does not support this operation",
+            Self::ServiceMismatch => "listed an entry that is not one of Verona's",
+            Self::Other => "failed in an unknown way",
+        })
+    }
+}
+
 /// Errors never contain a credential value or an underlying keychain message.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
-    /// Names must be printable, usable as filenames, and fit the platform store.
-    #[error(
-        "use a credential name of 1–120 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit"
-    )]
-    Name,
+    /// A name read back from the keychain or from a file name is not a
+    /// valid [`CredentialName`].
+    #[error(transparent)]
+    Name(#[from] CredentialNameError),
     /// Empty, whitespace-only and oversized values are rejected.
     #[error("a credential must be nonblank and at most 64 KiB")]
     Value,
     /// Host storage is unavailable or fails its ownership or mode checks.
-    #[error("cannot access private credential storage: {0}")]
+    #[error("cannot access private credential storage")]
     Files(#[from] io::Error),
-    /// The OS keychain rejected the operation. Its error may include user data.
-    #[error("the OS keychain is unavailable, locked, or denied the operation")]
-    Keychain,
+    /// The OS keychain did not complete the operation. Its own error may
+    /// include user data, so only the kind is kept.
+    #[error("the OS keychain {0}")]
+    Keychain(KeychainFailure),
 }
 
 /// A private store scoped to one Verona home.
@@ -74,6 +185,10 @@ impl std::fmt::Debug for CredentialStore {
 impl CredentialStore {
     /// Selects the host-owned credential directory without opening the credential store.
     #[must_use]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "verona-credentials owns the variables that choose the credential store"
+    )]
     pub fn new(layout: &StorageLayout) -> Self {
         let set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
         let platform = if !cfg!(target_os = "linux") {
@@ -111,11 +226,14 @@ impl CredentialStore {
     }
 
     /// Serializes a read/refresh/replace sequence for one credential across processes.
-    pub(crate) fn account_lock(&self, name: &str) -> Result<std::fs::File, StoreError> {
-        check_name(name)?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "every credential store operation can block, so async callers run it in spawn_blocking"
+    )]
+    pub(crate) fn account_lock(&self, name: &CredentialName) -> Result<FileLock, StoreError> {
         let file = Directory::create(&self.directory)?.account_lock(name)?;
         file.lock()?;
-        Ok(file)
+        Ok(FileLock::new(file))
     }
 
     pub(crate) fn same_location(&self, other: &Self) -> bool {
@@ -126,10 +244,11 @@ impl CredentialStore {
     ///
     /// # Errors
     ///
-    /// Returns an error for an invalid name or value, insecure storage, or
-    /// an unavailable backend.
-    pub fn add(&self, name: &str, key: &ApiKey) -> Result<Backend, StoreError> {
-        check_name(name)?;
+    /// Returns an error for an invalid value, insecure storage, or an
+    /// unavailable backend. If the first add on a headless Linux host cannot
+    /// tell whether there is a Secret Service, it returns that error and
+    /// chooses no backend.
+    pub fn add(&self, name: &CredentialName, key: &Secret) -> Result<Backend, StoreError> {
         let value = key.expose_secret().trim();
         if value.is_empty() || value.len() > MAX_CREDENTIAL_BYTES {
             return Err(StoreError::Value);
@@ -138,7 +257,7 @@ impl CredentialStore {
         let backend = match self.backend(&dir)? {
             Some(backend) => backend,
             None if matches!(self.platform, Platform::LinuxHeadless)
-                && !self.native.service_available() =>
+                && !self.native.service_available()? =>
             {
                 dir.write("backend", b"linux-files-v1")?;
                 Backend::PrivateFile
@@ -150,7 +269,12 @@ impl CredentialStore {
         };
         match backend {
             Backend::PrivateFile => dir.write(&filename(name), value.as_bytes())?,
-            Backend::Keychain => self.native.set(dir.service(), name, value)?,
+            Backend::Keychain => {
+                let trimmed =
+                    (value.len() != key.expose_secret().len()).then(|| Secret::from(value));
+                self.native
+                    .set(dir.service(), name, trimmed.as_ref().unwrap_or(key))?;
+            }
         }
         Ok(backend)
     }
@@ -160,16 +284,13 @@ impl CredentialStore {
     /// # Errors
     ///
     /// Returns an error on insecure files or a backend failure.
-    pub fn get(&self, name: &str) -> Result<Option<ApiKey>, StoreError> {
-        if check_name(name).is_err() {
-            return Ok(None);
-        }
+    pub fn get(&self, name: &CredentialName) -> Result<Option<Secret>, StoreError> {
         let Some(dir) = Directory::open(&self.directory)? else {
             return Ok(None);
         };
         match self.backend(&dir)? {
             None => Ok(None),
-            Some(Backend::PrivateFile) => Ok(dir.read(&filename(name))?.map(ApiKey::new)),
+            Some(Backend::PrivateFile) => Ok(dir.read(&filename(name))?.map(Secret::new)),
             Some(Backend::Keychain) => self.native.get(dir.service(), name),
         }
     }
@@ -178,8 +299,10 @@ impl CredentialStore {
     ///
     /// # Errors
     ///
-    /// Returns an error if the directory or keychain metadata cannot be read.
-    pub fn list(&self) -> Result<Vec<String>, StoreError> {
+    /// Returns an error if the directory or keychain metadata cannot be read,
+    /// and [`StoreError::Name`] if a stored name is not a valid
+    /// [`CredentialName`].
+    pub fn list(&self) -> Result<Vec<CredentialName>, StoreError> {
         let Some(dir) = Directory::open(&self.directory)? else {
             return Ok(Vec::new());
         };
@@ -188,9 +311,6 @@ impl CredentialStore {
             Some(Backend::Keychain) => self.native.names(dir.service())?,
             Some(Backend::PrivateFile) => dir.names()?,
         };
-        for name in &names {
-            check_name(name)?;
-        }
         names.sort_unstable();
         names.dedup();
         Ok(names)
@@ -200,9 +320,8 @@ impl CredentialStore {
     ///
     /// # Errors
     ///
-    /// Returns an error for an invalid name or a backend failure.
-    pub fn remove(&self, name: &str) -> Result<bool, StoreError> {
-        check_name(name)?;
+    /// Returns an error for a backend failure.
+    pub fn remove(&self, name: &CredentialName) -> Result<bool, StoreError> {
         let Some(dir) = Directory::open(&self.directory)? else {
             return Ok(false);
         };
@@ -228,19 +347,6 @@ impl CredentialStore {
 /// Maximum trimmed UTF-8 credential length accepted by this store, in bytes.
 pub const MAX_CREDENTIAL_BYTES: usize = 64 * 1024;
 
-fn filename(name: &str) -> String {
-    format!("key.{}", hex::encode(name))
-}
-
-pub(crate) fn check_name(name: &str) -> Result<(), StoreError> {
-    if (1..=120).contains(&name.len())
-        && name.as_bytes()[0].is_ascii_alphanumeric()
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-    {
-        Ok(())
-    } else {
-        Err(StoreError::Name)
-    }
+fn filename(name: &CredentialName) -> String {
+    format!("key.{}", hex::encode(name.as_str()))
 }

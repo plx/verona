@@ -5,13 +5,10 @@ use std::collections::BTreeMap;
 use oauth2::SyncHttpClient;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use verona_types::secret::{ExposeSecret, Secret};
 
-use super::{McpError, ServerMetadata, http, key};
-use crate::{
-    keychain::CredentialStore,
-    oauth::browser::CALLBACK,
-    secret::{ApiKey, ExposeSecret},
-};
+use super::{HttpEndpoint, McpError, OAuthError, OAuthUrl, ServerMetadata, http, identifier, key};
+use crate::{keychain::CredentialStore, oauth::browser::CALLBACK};
 
 /// Identity of the host's native MCP client. The host publishes [the document](Self::document)
 /// at its HTTPS client ID URL, which is portable across issuers.
@@ -28,7 +25,11 @@ impl ClientMetadata {
     /// # Errors
     /// Rejects missing names and URLs without an HTTPS origin and non-root path.
     pub fn new(document_url: &str, name: &str) -> Result<Self, McpError> {
-        let url = http::endpoint(document_url).map_err(|_| McpError::Metadata)?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "Metadata says the whole rule for the URL, which the host wrote"
+        )]
+        let url = identifier(document_url).map_err(|_| McpError::Metadata)?;
         if name.trim().is_empty() || url.scheme() != "https" || url.path() == "/" {
             return Err(McpError::Metadata);
         }
@@ -44,7 +45,7 @@ impl ClientMetadata {
     /// # Errors
     /// Rejects an invalid issuer or an empty client identifier.
     pub fn with_registration(mut self, issuer: &str, id: &str) -> Result<Self, McpError> {
-        if http::endpoint(issuer)?.query().is_some() || id.trim().is_empty() {
+        if identifier(issuer)?.query().is_some() || id.trim().is_empty() {
             return Err(McpError::Registration);
         }
         self.registered.insert(issuer.to_owned(), id.to_owned());
@@ -89,22 +90,30 @@ impl ClientMetadata {
             .registration_endpoint
             .as_deref()
             .ok_or(McpError::Unregistered)?;
-        let endpoint = http::endpoint(endpoint)?;
+        let endpoint = HttpEndpoint::<OAuthUrl>::new(endpoint).map_err(OAuthError::from)?;
         let _guard = registrations.account_lock(&name)?;
         if let Some(id) = registrations.get(&name)? {
             return Ok(id.expose_secret().to_owned());
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "every part was checked before, and http's error says only that one is invalid"
+        )]
         let request = oauth2::http::Request::builder()
             .method("POST")
             .uri(endpoint.as_str())
             .header("content-type", "application/json")
             .header("accept", "application/json")
-            .body(serde_json::to_vec(&self.native_metadata()).map_err(|_| McpError::Registration)?)
+            .body(self.native_metadata().to_string().into_bytes())
             .map_err(|_| McpError::Registration)?;
         let response = http::Http::new()?.call(request)?;
         if response.status() != oauth2::http::StatusCode::CREATED {
             return Err(McpError::Registration);
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "serde's error can quote the server's answer"
+        )]
         let grant: Registered =
             serde_json::from_slice(response.body()).map_err(|_| McpError::Registration)?;
         if grant.client_id.trim().is_empty()
@@ -115,7 +124,7 @@ impl ClientMetadata {
         {
             return Err(McpError::Registration);
         }
-        registrations.add(&name, &ApiKey::new(grant.client_id.as_str()))?;
+        registrations.add(&name, &Secret::new(grant.client_id.as_str()))?;
         Ok(grant.client_id)
     }
 }

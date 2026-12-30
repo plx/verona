@@ -17,7 +17,9 @@ verona-provider = { workspace = true }
 verona-tokens = { workspace = true }
 verona-model = { workspace = true }
 verona-content = { workspace = true }
+verona-types = { workspace = true }
 verona-credentials = { workspace = true }
+verona-log = { workspace = true, features = ["http"] }
 reqwest = { workspace = true }
 http = { workspace = true }
 bytes = { workspace = true }
@@ -26,7 +28,7 @@ async-trait = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tracing = { workspace = true }
+tokio-util = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
@@ -34,6 +36,7 @@ insta = { workspace = true }
 tokio = { workspace = true }
 tracing-subscriber = { workspace = true }
 wiremock = { workspace = true }
+verona-testkit = { workspace = true }
 
 [lints]
 workspace = true

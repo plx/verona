@@ -1,4 +1,4 @@
-//! Converts client-visible Verona events to ACP v1 session updates (#287, #701).
+//! Converts client-visible Verona events to ACP v1 session updates (#287, #701, #1455).
 
 use serde_json::{Value, json};
 use std::{
@@ -6,21 +6,23 @@ use std::{
     fmt::Write,
     path::Path,
 };
-use verona_model::id::{InvocationId, Seq};
+use verona_model::id::{InvocationId, OperationId, Seq};
 use verona_protocol::{
     command::InputPart,
     event::{
-        ClientEvent, Durable, Ephemeral, ErrorInfo, OutputPart, Rendering, ToolCallStatus,
+        ClientEvent, Durable, Ephemeral, ErrorInfo, Notice, OutputPart, Rendering, ToolCallStatus,
         ToolContent, ToolOutput,
     },
 };
+use verona_types::{ApprovalId, BlockIndex, BuiltinTool, MediaType, RoleId};
 
 /// Maintains the last durable cursor and the text already displayed for a live invocation.
 #[derive(Default)]
 pub(crate) struct Events {
     pub(crate) after: Seq,
-    preview: BTreeMap<(InvocationId, u32), String>,
-    tools: BTreeSet<String>,
+    preview: BTreeMap<(InvocationId, BlockIndex), String>,
+    // The tool calls on show, each by the approval id that its operation gives.
+    tools: BTreeSet<ApprovalId>,
     // Internal invocations and completed live replies emit no further text.
     silent: BTreeSet<InvocationId>,
     previews_paused: bool,
@@ -36,7 +38,7 @@ impl Events {
         &mut self,
         question: &verona_protocol::wire::PendingApproval,
     ) -> Option<Value> {
-        let id = question.approval.as_str().to_owned();
+        let id = tool_call(&question.approval);
         self.tools.insert(id.clone()).then(|| {
             json!({
                 "sessionUpdate":"tool_call", "toolCallId":id, "title":question.summary,
@@ -45,12 +47,12 @@ impl Events {
         })
     }
 
-    pub(crate) fn map(
+    pub(crate) async fn map(
         &mut self,
         event: &ClientEvent,
         cwd: &Path,
         history: bool,
-        internal: impl FnOnce(Seq, InvocationId, &str) -> Result<bool, ErrorInfo>,
+        internal: impl AsyncFnOnce(Seq, InvocationId, &RoleId) -> Result<bool, ErrorInfo>,
     ) -> Result<Vec<Value>, ErrorInfo> {
         Ok(match event {
             ClientEvent::Durable(frame) if frame.seq > self.after => {
@@ -59,14 +61,17 @@ impl Events {
                 if let Durable::InvocationStarted {
                     invocation, role, ..
                 } = &frame.event
-                    && internal(frame.seq, *invocation, role)?
+                    && internal(frame.seq, *invocation, role).await?
                 {
                     self.silent.insert(*invocation);
                 }
                 self.after = frame.seq;
                 self.durable(&frame.event, cwd, history)
             }
-            ClientEvent::Ephemeral(frame) if !self.previews_paused => match &frame.event {
+            ClientEvent::Ephemeral(frame) => match &frame.event {
+                // No committed output repeats a live notice, so it shows after
+                // a gap too.
+                Ephemeral::Notice(live) => vec![notice(live)],
                 Ephemeral::TextDelta {
                     invocation,
                     index,
@@ -76,22 +81,30 @@ impl Events {
                     invocation,
                     index,
                     part: OutputPart::Text { text },
-                } if !text.is_empty() && !self.silent.contains(invocation) => {
+                } if !self.previews_paused
+                    && !text.is_empty()
+                    && !self.silent.contains(invocation) =>
+                {
                     self.preview
                         .entry((*invocation, *index))
                         .or_default()
                         .push_str(text);
                     vec![assistant(text)]
                 }
+                // ACP previews only assistant text, and none after a gap. Any
+                // other live update, including a new kind, shows nothing until
+                // it is committed.
                 _ => vec![],
             },
-            _ => vec![],
+            // Frames already published, and rejections, which ACP reads from
+            // the submit result, send nothing.
+            ClientEvent::Durable(_) | ClientEvent::Rejected(_) => vec![],
         })
     }
 
     fn finish_output(&mut self, invocation: InvocationId, output: &[OutputPart]) -> Vec<Value> {
         let mut chunks = vec![];
-        for (idx, part) in (0_u32..).zip(output) {
+        for (idx, part) in BlockIndex::all().zip(output) {
             if let OutputPart::Text { text } = part {
                 let sent = self.preview.remove(&(invocation, idx)).unwrap_or_default();
                 let suffix = text.strip_prefix(&sent).unwrap_or(text);
@@ -104,6 +117,10 @@ impl Events {
         chunks
     }
 
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     fn durable(&mut self, event: &Durable, cwd: &Path, history: bool) -> Vec<Value> {
         match event {
             Durable::InvocationFinished {
@@ -125,12 +142,7 @@ impl Events {
                 content
                     .iter()
                     .filter_map(|part| {
-                        let block = match part {
-                            InputPart::Text { text } => text_block(text),
-                            InputPart::Image { media_type, data } => image(data, media_type),
-                            InputPart::Attachment { reference } => text_block(reference),
-                            _ => return None,
-                        };
+                        let block = user_block(part)?;
                         Some(json!({"sessionUpdate":"user_message_chunk","content":block}))
                     })
                     .collect()
@@ -141,7 +153,7 @@ impl Events {
                 arguments,
                 ..
             } => {
-                let id = operation.to_string();
+                let id = ApprovalId::from(*operation);
                 let update = if self.tools.insert(id.clone()) {
                     "tool_call"
                 } else {
@@ -157,7 +169,7 @@ impl Events {
                 status,
                 result,
             } => {
-                self.tools.remove(&operation.to_string());
+                self.tools.remove(&ApprovalId::from(*operation));
                 let (content, locations) = tool_content(cwd, result);
                 let state = if matches!(status, ToolCallStatus::Succeeded) {
                     "completed"
@@ -178,10 +190,10 @@ impl Events {
             } => {
                 let mut text = format!("Entered scope {scope} for {goal} (attempt {attempt}");
                 if let Some(parent) = parent_attempt {
-                    write!(text, ", inside attempt {parent}").expect("write to String");
+                    let _ = write!(text, ", inside attempt {parent}");
                 }
                 if let Some(previous) = retry_of {
-                    write!(text, ", retrying attempt {previous}").expect("write to String");
+                    let _ = write!(text, ", retrying attempt {previous}");
                 }
                 text.push_str(")\n");
                 vec![assistant(&text)]
@@ -200,30 +212,95 @@ impl Events {
                     "Closed scope {scope} (attempt {attempt}, {disposition:?}){details}\n"
                 ))]
             }
-            Durable::Notice(notice) => vec![assistant(&format!("{}\n", notice.text))],
+            Durable::Notice(recorded) => vec![notice(recorded)],
+            // Other committed events, including a new kind, send no update.
             _ => vec![],
         }
     }
 }
 
+/// A recorded message part as the ACP content block that replays it.
+fn user_block(part: &InputPart) -> Option<Value> {
+    Some(match part {
+        InputPart::Text { text } => text_block(text),
+        InputPart::Image { media_type, data } => image(data, media_type),
+        InputPart::Attachment { reference } => text_block(reference),
+        InputPart::AttachmentPath { path, lines: None } => text_block(path),
+        // Shown like the attachment's source label.
+        InputPart::AttachmentPath {
+            path,
+            lines: Some(lines),
+        } => text_block(&format!("{path}#L{}-L{}", lines.start(), lines.end())),
+        // A new input kind is left out of the replayed message until it is
+        // mapped here.
+        _ => return None,
+    })
+}
+
 pub(super) fn text_block(text: &str) -> Value {
     json!({"type":"text","text":text})
 }
-fn image(data: &str, mime: &str) -> Value {
+fn image(data: &str, mime: &MediaType) -> Value {
     json!({"type":"image","data":data,"mimeType":mime})
 }
 pub(super) fn assistant(text: &str) -> Value {
     json!({"sessionUpdate":"agent_message_chunk","content":text_block(text)})
 }
 
+/// The ACP tool call that a permission question is about, as the approval id
+/// that [`Events`] keys it by. Two questions about one operation have an id
+/// each and belong to one tool call. An id that was not made from an operation
+/// names a call of its own.
+pub(super) fn tool_call(approval: &ApprovalId) -> ApprovalId {
+    OperationId::of_approval(approval).map_or_else(|| approval.clone(), ApprovalId::from)
+}
+
+/// A notice for the person, in one form whether the journal keeps it or not.
+fn notice(notice: &Notice) -> Value {
+    assistant(&format!("{}\n", notice.text))
+}
+
 pub(super) fn tool_kind(name: &str) -> &'static str {
-    match name {
-        "read" | "view_image" | "list" => "read",
-        "write" | "edit" | "multi_edit" | "apply_patch" => "edit",
-        "glob" | "grep" => "search",
-        "shell" => "execute",
-        "web_fetch" => "fetch",
-        _ => "other",
+    match BuiltinTool::from_name(name) {
+        Some(BuiltinTool::Read | BuiltinTool::ViewImage | BuiltinTool::List) => "read",
+        Some(
+            BuiltinTool::Write
+            | BuiltinTool::Edit
+            | BuiltinTool::MultiEdit
+            | BuiltinTool::ApplyPatch,
+        ) => "edit",
+        Some(BuiltinTool::Glob | BuiltinTool::Grep) => "search",
+        Some(BuiltinTool::Shell) => "execute",
+        Some(BuiltinTool::WebFetch) => "fetch",
+        Some(
+            BuiltinTool::ArchiveLoad
+            | BuiltinTool::ArchiveSearch
+            | BuiltinTool::AskUser
+            | BuiltinTool::CallTool
+            | BuiltinTool::ChildSend
+            | BuiltinTool::ChildSpawn
+            | BuiltinTool::ChildWait
+            | BuiltinTool::LoadSkill
+            | BuiltinTool::Lsp
+            | BuiltinTool::LspDiagnostics
+            | BuiltinTool::ReadSpill
+            | BuiltinTool::RunScript
+            | BuiltinTool::ScopeEnter
+            | BuiltinTool::ScopeExport
+            | BuiltinTool::ScopeFinish
+            | BuiltinTool::ScopeFold
+            | BuiltinTool::ScopeNote
+            | BuiltinTool::ScopeRaise
+            | BuiltinTool::ScopeRetry
+            | BuiltinTool::ScopeRewind
+            | BuiltinTool::ScopeSucceed
+            | BuiltinTool::ScriptTools
+            | BuiltinTool::SubmitPlan
+            | BuiltinTool::ToolSearch
+            | BuiltinTool::UpdatePlan
+            | BuiltinTool::WebSearch,
+        )
+        | None => "other",
     }
 }
 
@@ -237,6 +314,8 @@ fn tool_content(cwd: &Path, result: &ToolOutput) -> (Vec<Value>, Vec<Value>) {
             ToolContent::Document {
                 title, media_type, ..
             } => text_block(&format!("{title} ({media_type})")),
+            // A new content kind is left out of the tool call's ACP content
+            // until it is mapped here.
             _ => continue,
         };
         content.push(json!({"type":"content","content":block}));
@@ -258,6 +337,8 @@ fn tool_content(cwd: &Path, result: &ToolOutput) -> (Vec<Value>, Vec<Value>) {
                 }
             }
         }
+        // No rendering, or a new kind of rendering, adds nothing. The content
+        // blocks above still show the result.
         _ => {}
     }
     (content, locations)
@@ -296,11 +377,15 @@ fn created_file(filename: &str, patch: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::executor::block_on;
     use proptest::prelude::*;
     use verona_model::id::{IdGen, SequentialIdGen};
+    use verona_model::refs::Timestamp;
+    use verona_protocol::command::LineRange;
     use verona_protocol::event::{
         DurableEvent, EphemeralEvent, ErrorKind, FileDiff, InvocationOutcome, StopReason, Usage,
     };
+    use verona_protocol::wire::PendingApproval;
 
     fn text(updates: Vec<Value>) -> String {
         updates
@@ -330,22 +415,23 @@ mod tests {
             ids.next_id(),
             Seq::new(1),
             ids.next_id(),
-            0,
+            Timestamp::UNIX_EPOCH,
             started(ids.next_id()),
         ));
         let mut events = Events::default();
         let cwd = Path::new("/project");
         let error = ErrorInfo::new(ErrorKind::Storage, "failed read");
         assert_eq!(
-            events.map(&start, cwd, false, |_, _, _| Err(error.clone())),
+            block_on(events.map(&start, cwd, false, async |_, _, _| Err(error.clone()))),
             Err(error)
         );
         assert_eq!(events.after, Seq::ZERO);
-        events.map(&start, cwd, false, |_, _, _| Ok(true)).unwrap();
+        block_on(events.map(&start, cwd, false, async |_, _, _| Ok(true))).unwrap();
         assert_eq!(events.after, Seq::new(1));
-        events
-            .map(&start, cwd, false, |_, _, _| panic!("repeated lookup"))
-            .unwrap();
+        block_on(events.map(&start, cwd, false, async |_, _, _| {
+            panic!("repeated lookup")
+        }))
+        .unwrap();
     }
 
     proptest! {
@@ -360,27 +446,30 @@ mod tests {
             let session = ids.next_id();
             let invocation = ids.next_id();
             let render = |events: &mut Events, event: &ClientEvent, history| {
-                text(events.map(event, Path::new("/project"), history, |seq, id, role| {
-                    assert_eq!((seq, id, role), (Seq::new(1), invocation, "compaction"));
+                let lookup = async |seq, id, role: &RoleId| {
+                    assert_eq!((seq, id, role.as_str()), (Seq::new(1), invocation, "compaction"));
                     Ok(internal)
-                }).unwrap())
+                };
+                text(block_on(events.map(event, Path::new("/project"), history, lookup)).unwrap())
             };
             let start = ClientEvent::Durable(DurableEvent::new(
-                session, Seq::new(1), ids.next_id(), 0, started(invocation),
+                session, Seq::new(1), ids.next_id(), Timestamp::UNIX_EPOCH, started(invocation),
             ));
             let previews: Vec<_> = parts.iter().enumerate().map(|(index, part)| {
                 let event = if index == 0 {
                     Ephemeral::BlockStarted {
-                        invocation, index: 0, part: OutputPart::Text { text: part.clone() },
+                        invocation,
+                        index: BlockIndex::FIRST,
+                        part: OutputPart::Text { text: part.clone() },
                     }
                 } else {
-                    Ephemeral::TextDelta { invocation, index: 0, text: part.clone() }
+                    Ephemeral::TextDelta { invocation, index: BlockIndex::FIRST, text: part.clone() }
                 };
                 ClientEvent::Ephemeral(EphemeralEvent::new(session, event))
             }).collect();
             let full = parts.concat();
             let finish = ClientEvent::Durable(DurableEvent::new(
-                session, Seq::new(9), ids.next_id(), 0, Durable::InvocationFinished {
+                session, Seq::new(9), ids.next_id(), Timestamp::UNIX_EPOCH, Durable::InvocationFinished {
                     invocation, outcome: InvocationOutcome::Completed { stop: StopReason::EndTurn },
                     output: vec![OutputPart::Text { text: full.clone() }], usage: Usage::default(),
                 },
@@ -408,6 +497,100 @@ mod tests {
             let replay = render(&mut loaded, &start, true) + &render(&mut loaded, &finish, true);
             prop_assert_eq!(replay, expected);
             prop_assert_eq!((live.after, loaded.after), (Seq::new(9), Seq::new(9)));
+        }
+    }
+
+    fn question(approval: ApprovalId) -> PendingApproval {
+        PendingApproval {
+            approval,
+            tool: "shell".into(),
+            summary: "make".into(),
+            explanation: "Shell commands ask first.".into(),
+            suggested_rule: None,
+        }
+    }
+
+    #[test]
+    fn both_questions_about_one_operation_belong_to_its_tool_call() {
+        let operation: OperationId = SequentialIdGen::new().next_id();
+        let permission = question(operation.into());
+        let change = question(operation.scope_change_approval());
+        // A rule can allow the tool, and then only the second question comes.
+        for [first, second] in [[&permission, &change], [&change, &permission]] {
+            let mut events = Events::default();
+            let asked = events.pending(first).expect("a new tool call");
+            assert_eq!(asked["toolCallId"], operation.to_string());
+            assert_eq!(events.pending(second), None);
+        }
+    }
+
+    #[test]
+    fn a_live_notice_looks_like_a_recorded_one_and_shows_after_a_gap() {
+        let ids = SequentialIdGen::new();
+        let session = ids.next_id();
+        let cwd = Path::new("/project");
+        let mut events = Events::default();
+        let mut show = |event: &ClientEvent| {
+            block_on(events.map(event, cwd, false, async |_, _, _| {
+                panic!("a notice belongs to no invocation")
+            }))
+            .unwrap()
+        };
+        let recorded = show(&ClientEvent::Durable(DurableEvent::new(
+            session,
+            Seq::new(1),
+            ids.next_id(),
+            Timestamp::UNIX_EPOCH,
+            Durable::Notice(Notice::warning("Look at this.")),
+        )));
+        let live = ClientEvent::Ephemeral(EphemeralEvent::new(
+            session,
+            Ephemeral::Notice(Notice::warning("Look at this.")),
+        ));
+        assert_eq!(show(&live), recorded);
+        assert_eq!(text(recorded.clone()), "Look at this.\n");
+        events.pause_previews();
+        let shown = block_on(events.map(&live, cwd, false, async |_, _, _| Ok(false)));
+        assert_eq!(shown, Ok(recorded));
+    }
+
+    #[test]
+    fn a_pending_approval_and_the_call_it_allows_are_one_tool_call() {
+        let ids = SequentialIdGen::new();
+        let operation: OperationId = ids.next_id();
+        let cwd = Path::new("/project");
+        let mut events = Events::default();
+        let question = question(operation.into());
+        let asked = events.pending(&question).expect("a new tool call");
+        assert_eq!(asked["sessionUpdate"], "tool_call");
+        assert_eq!(asked["toolCallId"], operation.to_string());
+        assert_eq!(events.pending(&question), None);
+
+        let started = events.durable(
+            &Durable::ToolCallStarted {
+                operation,
+                invocation: ids.next_id(),
+                call: "toolu_01".into(),
+                tool: "shell".into(),
+                arguments: json!({"command": "make"}),
+            },
+            cwd,
+            false,
+        );
+        let finished = events.durable(
+            &Durable::ToolCallFinished {
+                operation,
+                status: ToolCallStatus::Succeeded,
+                result: ToolOutput::text("done"),
+            },
+            cwd,
+            false,
+        );
+        for (update, status) in [(started, "in_progress"), (finished, "completed")] {
+            assert_eq!(update.len(), 1);
+            assert_eq!(update[0]["sessionUpdate"], "tool_call_update");
+            assert_eq!(update[0]["toolCallId"], asked["toolCallId"]);
+            assert_eq!(update[0]["status"], status);
         }
     }
 
@@ -452,6 +635,45 @@ mod tests {
             true,
         ));
         assert!(closed.contains(&attempt.to_string()) && closed.contains("done"));
+    }
+
+    #[test]
+    fn replayed_user_messages_show_attachment_references_and_literal_paths() {
+        let mut events = Events::default();
+        let received = Durable::MessageReceived {
+            message: SequentialIdGen::new().next_id(),
+            content: vec![
+                InputPart::text("Compare these."),
+                InputPart::Attachment {
+                    reference: "notes#L1".into(),
+                },
+                InputPart::AttachmentPath {
+                    path: "/w/notes#L12".into(),
+                    lines: None,
+                },
+                InputPart::AttachmentPath {
+                    path: "/w/a.rs".into(),
+                    lines: LineRange::new(10, 20),
+                },
+            ],
+        };
+        let shown: Vec<_> = events
+            .durable(&received, Path::new("/w"), true)
+            .into_iter()
+            .map(|update| {
+                assert_eq!(update["sessionUpdate"], "user_message_chunk");
+                update["content"]["text"].as_str().unwrap().to_owned()
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "Compare these.",
+                "notes#L1",
+                "/w/notes#L12",
+                "/w/a.rs#L10-L20"
+            ]
+        );
     }
 
     #[test]

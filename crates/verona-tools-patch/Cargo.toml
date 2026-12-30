@@ -17,11 +17,13 @@ verona-tools = { workspace = true }
 thiserror = { workspace = true }
 verona-exec = { workspace = true }
 verona-tools-fs = { workspace = true }
+verona-types = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true }
+verona-tools = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

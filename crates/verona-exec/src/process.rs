@@ -3,6 +3,8 @@
 //! [`run`] starts a command described by a [`CommandSpec`], captures its
 //! output with a byte cap, and returns a [`ProcessOutput`] once the command
 //! and everything it started are gone.
+//! [`run_piped`] uses the same tree owner for a bounded protocol. Any
+//! overflow interrupts the operation instead of returning truncated data.
 //!
 //! # Process tree
 //!
@@ -22,29 +24,45 @@
 //! instead of waiting for it.
 //!
 //! Dropping the future returned by [`run`] also kills the tree.
+//!
+//! The process tree itself, for this module and for the synchronous callers
+//! below it, comes from `verona-process` (#751).
+//!
+//! # Long-lived children
+//!
+//! A server that runs alongside the harness, such as an MCP stdio server or
+//! a language server, is not a command to run to completion. Build it with
+//! [`long_lived_command`] (#750), which returns a [`CommandWrap`] for the
+//! caller to spawn and own. It starts in its own process tree, and dropping
+//! the spawned child kills the whole tree, so a helper the server started
+//! (for example `node` under `npx`) stops with it.
 
 use std::ffi::{OsStr, OsString};
-use std::future::Future;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
-use process_wrap::tokio::{ChildWrapper, CommandWrap};
 use tokio::io::AsyncWriteExt;
 use tokio::process::ChildStdin;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
+use tokio_util::task::AbortOnDropHandle;
+use verona_credentials::environment::SecretEnvironment;
+use verona_process::Leader;
+// Re-exported so callers of `long_lived_command` can name the command and
+// the spawned child without their own `process-wrap` dependency.
+#[doc(no_inline)]
+pub use verona_process::{ChildWrapper, CommandWrap};
 
 use crate::output::{self, CaptureMode, CapturedStreams, OutputLimit};
+
+mod piped;
+pub use piped::{PipeError, PipeLimits, PipeOutput, run_piped};
 
 /// How long capture keeps reading after the process tree has ended. Pipes
 /// normally close at once; this bounds the wait when a process that escaped
 /// the tree still holds them.
 const DRAIN_GRACE: Duration = Duration::from_millis(500);
-
-/// `SIGTERM`, which has this number on every Unix platform.
-#[cfg(unix)]
-const SIGTERM: i32 = 15;
 
 /// What to run: a program with arguments, or a line for a shell.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,6 +119,13 @@ impl Shell {
     /// The platform's standard shell: `/bin/sh -c` on Unix, and on Windows
     /// the program in `COMSPEC` (or `cmd.exe`) with `/C`.
     #[must_use]
+    #[cfg_attr(
+        windows,
+        expect(
+            clippy::disallowed_methods,
+            reason = "COMSPEC is where Windows documents its system shell, so reading it is the system-shell lookup"
+        )
+    )]
     pub fn system() -> Self {
         #[cfg(windows)]
         {
@@ -291,8 +316,7 @@ impl CommandSpec {
                     None => command.env_remove(key),
                 };
             }
-            verona_credentials::environment::SecretEnvironment::default()
-                .scrub(command.as_std_mut());
+            SecretEnvironment::default().scrub(command.as_std_mut());
             command.stdin(match self.stdin {
                 Stdin::Null => Stdio::null(),
                 Stdin::Bytes(_) => Stdio::piped(),
@@ -300,20 +324,54 @@ impl CommandSpec {
             command.stdout(Stdio::piped());
             command.stderr(Stdio::piped());
         });
-
-        #[cfg(unix)]
-        command.wrap(process_wrap::tokio::ProcessSession);
-        #[cfg(windows)]
-        command
-            .wrap(process_wrap::tokio::JobObject)
-            .wrap(process_wrap::tokio::KillOnDrop);
-
+        verona_process::wrap(&mut command, Leader::Session);
         command
     }
 }
 
+/// Build the command for a long-lived child, such as an MCP stdio server or a
+/// language server, that runs in its own process tree.
+///
+/// `configure` sets the arguments, working directory, environment and any
+/// standard streams. After it runs, the command drops both
+/// [`verona_types::LOG_PRIVATE_ENV_VAR`] and every name in `secrets` from its
+/// environment. Pass the caller's own [`SecretEnvironment`], which can hold
+/// configured aliases as well as the built-in names.
+///
+/// The caller spawns the returned [`CommandWrap`] and owns the child.
+/// Dropping the child, or calling [`ChildWrapper::start_kill`] or
+/// [`ChildWrapper::kill`], kills every process in the tree. On Windows the
+/// child runs in a job object that is closed on drop.
+///
+/// On Unix the child leads a new process group ([`Leader::Group`]), where
+/// [`run`] starts a new session. `process_wrap`'s `ProcessSession` calls
+/// `setsid` in a `pre_exec` hook, and any `pre_exec` hook makes the standard
+/// library start the child with `fork` instead of `posix_spawn`. On macOS a
+/// child started with `fork` can abort before it runs `exec` (#676). The
+/// group is set with `CommandExt::process_group`, which the standard library
+/// passes to `posix_spawn` as `POSIX_SPAWN_SETPGROUP`. Other settings can
+/// still make it use `fork`, such as a bare program name with a `PATH` that
+/// `configure` sets.
+///
+/// Without a session of its own, the child keeps the harness's controlling
+/// terminal, and a signal that the terminal sends to the foreground group,
+/// such as `SIGINT` for Ctrl-C, does not reach it. The harness stops it by
+/// dropping it instead.
+pub fn long_lived_command(
+    program: impl AsRef<OsStr>,
+    configure: impl FnOnce(&mut tokio::process::Command),
+    secrets: &SecretEnvironment,
+) -> CommandWrap {
+    let mut command = CommandWrap::with_new(program, |command| {
+        configure(command);
+        secrets.scrub(command.as_std_mut());
+    });
+    verona_process::wrap(&mut command, Leader::Group);
+    command
+}
+
 /// Why the command ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, verona_log::Loggable)]
 pub enum Outcome {
     /// The main process exited on its own.
     Completed,
@@ -393,7 +451,7 @@ impl ProcessOutput {
 pub enum ProcessError {
     /// The command could not be started, for example because the program
     /// does not exist.
-    #[error("failed to start {}: {source}", .program.to_string_lossy())]
+    #[error("failed to start {}", .program.to_string_lossy())]
     Spawn {
         /// The program that failed to start.
         program: OsString,
@@ -402,10 +460,10 @@ pub enum ProcessError {
         source: std::io::Error,
     },
     /// Waiting for the command to exit failed.
-    #[error("failed to wait for the command: {0}")]
+    #[error("failed to wait for the command")]
     Wait(#[source] std::io::Error),
     /// The output capture task stopped abnormally.
-    #[error("output capture failed: {0}")]
+    #[error("output capture failed")]
     Capture(#[source] tokio::task::JoinError),
 }
 
@@ -432,28 +490,37 @@ pub async fn run(
     cancel: impl Future<Output = ()>,
 ) -> Result<ProcessOutput, ProcessError> {
     let started = Instant::now();
-    let child = spec
+    // Dropping the child kills its tree, so the tree is killed however `run`
+    // ends, including when its future is dropped.
+    let mut child = spec
         .to_command()
         .spawn()
         .map_err(|source| ProcessError::Spawn {
             program: spec.invocation.program().to_owned(),
             source,
         })?;
-    let mut tree = TreeGuard::new(child);
 
     // A process that left the tree could hold stdin open without reading
     // it, so the feeder is aborted however `run` ends, including when its
     // future is dropped.
-    let stdin_task = match (&spec.stdin, tree.child.stdin().take()) {
-        (Stdin::Bytes(bytes), Some(pipe)) => {
-            Some(AbortOnDrop(tokio::spawn(feed_stdin(pipe, bytes.clone()))))
-        }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "AbortOnDropHandle owns the feeder"
+    )]
+    let stdin_task = match (&spec.stdin, child.stdin().take()) {
+        (Stdin::Bytes(bytes), Some(pipe)) => Some(AbortOnDropHandle::new(tokio::spawn(
+            feed_stdin(pipe, bytes.clone()),
+        ))),
         _ => None,
     };
     let (stop_capture, stop) = oneshot::channel();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "`run` awaits the pump, which also stops when `stop_capture` is dropped with `run`"
+    )]
     let mut capture = tokio::spawn(output::pump(
-        tree.child.stdout().take(),
-        tree.child.stderr().take(),
+        child.stdout().take(),
+        child.stderr().take(),
         spec.capture,
         spec.limit,
         stop,
@@ -462,29 +529,43 @@ pub async fn run(
     let deadline = spec
         .timeout
         .and_then(|timeout| started.checked_add(timeout));
-    // Wait on the main process only. On Windows the job's own wait also
-    // waits for background processes, which are killed below instead.
+    // Wait for the main process only, and reap it after the rest of the tree
+    // has been killed. On Windows the job's own wait also waits for
+    // background processes, which are killed below instead.
     let outcome = tokio::select! {
-        status = tree.child.inner_mut().wait() => {
-            status.map_err(ProcessError::Wait)?;
+        exited = verona_process::main_process_exited(child.as_mut()) => {
+            exited.map_err(ProcessError::Wait)?;
             Outcome::Completed
         }
         () = until(deadline) => Outcome::TimedOut,
         () = cancel => Outcome::Cancelled,
     };
 
-    match outcome {
-        Outcome::Completed => tree.kill(),
-        Outcome::TimedOut | Outcome::Cancelled => tree.terminate(spec.kill_grace).await,
+    // Kill the rest of the tree, after the grace period on a timeout or a
+    // cancel. A tree that has already exited is not an error, because its
+    // main process has not been reaped.
+    let grace = match outcome {
+        Outcome::Completed => Duration::ZERO,
+        Outcome::TimedOut | Outcome::Cancelled => spec.kill_grace,
+    };
+    if let Err(error) = verona_process::terminate(child.as_mut(), grace).await {
+        verona_log::debug!("killing the process tree failed";
+            outcome, grace_ns = grace, error
+        );
     }
-    let status = tree.child.wait().await.map_err(ProcessError::Wait)?;
-    tree.disarm();
+    let status = child.wait().await.map_err(ProcessError::Wait)?;
 
     drop(stdin_task);
     let joined = if let Ok(joined) = tokio::time::timeout(DRAIN_GRACE, &mut capture).await {
         joined
     } else {
-        tracing::debug!("output pipes still open after the process tree ended; stopping capture");
+        verona_log::debug!("output pipes still open after the process tree ended; stopping capture";
+            outcome, timeout_ns = DRAIN_GRACE
+        );
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the send fails only when the capture has just ended by itself"
+        )]
         let _ = stop_capture.send(());
         capture.await
     };
@@ -510,70 +591,17 @@ async fn until(deadline: Option<Instant>) {
 /// or closes stdin early is not an error.
 async fn feed_stdin(mut pipe: ChildStdin, bytes: Vec<u8>) {
     if let Err(error) = pipe.write_all(&bytes).await {
-        tracing::debug!(%error, "stopped writing stdin");
+        verona_log::debug!("stopped writing stdin"; stream = output::StandardStream::Stdin, error);
     }
 }
 
-/// Aborts a spawned task when dropped.
-#[derive(Debug)]
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-/// Owns the spawned tree and kills it if dropped before [`disarm`](Self::disarm).
-#[derive(Debug)]
-struct TreeGuard {
-    child: Box<dyn ChildWrapper>,
-    armed: bool,
-}
-
-impl TreeGuard {
-    fn new(child: Box<dyn ChildWrapper>) -> Self {
-        Self { child, armed: true }
-    }
-
-    /// Kill every process in the tree without waiting. A tree that has
-    /// already exited is not an error.
-    fn kill(&mut self) {
-        if let Err(error) = self.child.start_kill() {
-            tracing::debug!(%error, "killing the process tree failed; it may have exited");
-        }
-    }
-
-    /// Stop the tree: `SIGTERM` and up to `grace` for the main process to
-    /// exit, then kill everything that is left.
-    #[cfg_attr(not(unix), allow(clippy::unused_async))]
-    async fn terminate(&mut self, grace: Duration) {
-        #[cfg(unix)]
-        if !grace.is_zero() && self.child.signal(SIGTERM).is_ok() {
-            let _ = tokio::time::timeout(grace, self.child.inner_mut().wait()).await;
-        }
-        #[cfg(not(unix))]
-        let _ = grace;
-        self.kill();
-    }
-
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for TreeGuard {
-    fn drop(&mut self) {
-        if self.armed {
-            self.kill();
-        }
-    }
-}
-
-#[cfg(all(test, unix))]
+// Two attributes, not cfg(all(test, unix)): clippy recognizes test code only
+// by a plain cfg(test).
+#[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use std::future::pending;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use super::*;
     use crate::output::CapturedOutput;
@@ -587,14 +615,6 @@ mod tests {
 
     fn stdout_text(output: &ProcessOutput) -> String {
         separate(output).0.to_lossy_string()
-    }
-
-    /// A fresh scratch directory for one test.
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("verona-exec-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("create scratch dir");
-        dir
     }
 
     /// Wait long enough for a surviving process to create `marker`, then
@@ -654,9 +674,9 @@ mod tests {
 
     #[tokio::test]
     async fn cwd_env_and_stdin_reach_the_command() {
-        let dir = scratch("cwd");
+        let dir = tempfile::tempdir().expect("create scratch dir");
         let spec = CommandSpec::shell(r#"pwd; echo "$VERONA_TEST_VAR"; echo "${HOME-unset}"; cat"#)
-            .cwd(&dir)
+            .cwd(dir.path())
             .env("VERONA_TEST_VAR", "set")
             .env_remove("HOME")
             .stdin("from stdin");
@@ -666,21 +686,34 @@ mod tests {
         let pwd = PathBuf::from(lines.next().expect("pwd line"));
         assert_eq!(
             pwd.canonicalize().expect("canonical pwd"),
-            dir.canonicalize().expect("canonical dir")
+            dir.path().canonicalize().expect("canonical dir")
         );
         assert_eq!(lines.next(), Some("set"));
         assert_eq!(lines.next(), Some("unset"));
         assert_eq!(lines.next(), Some("from stdin"));
-        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn ordinary_commands_block_inherited_log_disclosure() {
+        let command = CommandSpec::shell("true").to_command();
+        assert!(
+            command.command().as_std().get_envs().any(|(name, value)| {
+                name == verona_types::LOG_PRIVATE_ENV_VAR && value.is_none()
+            })
+        );
     }
 
     #[tokio::test]
-    async fn explicit_process_environment_overrides_cannot_reintroduce_provider_keys() {
-        let spec = CommandSpec::program("/usr/bin/env", Vec::<OsString>::new())
-            .env_clear()
-            .env("OPENAI_API_KEY", "fixture-only")
-            .env("ANTHROPIC_API_KEY", "fixture-only")
-            .env("OPENROUTER_API_KEY", "fixture-only")
+    async fn explicit_process_environment_overrides_cannot_reintroduce_host_variables() {
+        let mut spec = CommandSpec::program("/usr/bin/env", Vec::<OsString>::new()).env_clear();
+        for (_, names) in verona_credentials::resolve::DEFAULT_ENV_VARS {
+            for name in *names {
+                spec = spec.env(name.as_str(), "fixture-only");
+            }
+        }
+        let spec = spec
+            .env(verona_types::LOG_PRIVATE_ENV_VAR, "1")
+            .env(format!("{}=alias", verona_types::LOG_PRIVATE_ENV_VAR), "1")
             .env("VERONA_FIXTURE_NORMAL", "retained");
         let output = run(&spec, pending()).await.unwrap();
         assert!(output.success());
@@ -715,8 +748,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_timeout_kills_a_grandchild() {
-        let dir = scratch("timeout");
-        let marker = dir.join("survived");
+        let dir = tempfile::tempdir().expect("create scratch dir");
+        let marker = dir.path().join("survived");
         // The subshell is a child of the shell, and its `sleep` and `touch`
         // are grandchildren.
         let spec = CommandSpec::shell(r#"(sleep 1; touch "$MARKER") & echo started; sleep 30"#)
@@ -734,13 +767,12 @@ mod tests {
         assert!(output.duration < Duration::from_secs(5), "{output:?}");
         assert_eq!(stdout_text(&output), "started\n");
         assert_never_created(&marker, Duration::from_millis(1500)).await;
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
     async fn cancel_mid_run_kills_the_tree() {
-        let dir = scratch("cancel");
-        let marker = dir.join("survived");
+        let dir = tempfile::tempdir().expect("create scratch dir");
+        let marker = dir.path().join("survived");
         let spec = CommandSpec::shell(r#"(sleep 1; touch "$MARKER") & echo started; sleep 30"#)
             .env("MARKER", &marker);
         let output = run(&spec, tokio::time::sleep(Duration::from_millis(300)))
@@ -751,20 +783,28 @@ mod tests {
         assert!(output.duration < Duration::from_secs(5), "{output:?}");
         assert_eq!(stdout_text(&output), "started\n");
         assert_never_created(&marker, Duration::from_millis(1500)).await;
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
+    #[expect(clippy::disallowed_methods, reason = "the test awaits the command")]
     async fn cancel_with_a_channel() {
         let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
         let spec = CommandSpec::program("sleep", ["30"]);
         let task = tokio::spawn(async move {
             run(&spec, async {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a dropped sender cancels the command too"
+                )]
                 let _ = cancel_rx.await;
             })
             .await
         });
         tokio::time::sleep(Duration::from_millis(100)).await;
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the send fails only when the command has ended, which the assertion below catches"
+        )]
         let _ = cancel_tx.send(());
         let output = task.await.expect("join").expect("run");
         assert_eq!(output.outcome, Outcome::Cancelled);
@@ -786,8 +826,8 @@ mod tests {
 
     #[tokio::test]
     async fn background_jobs_do_not_outlive_the_command() {
-        let dir = scratch("background");
-        let marker = dir.join("survived");
+        let dir = tempfile::tempdir().expect("create scratch dir");
+        let marker = dir.path().join("survived");
         let spec =
             CommandSpec::shell(r#"(sleep 1; touch "$MARKER") & echo done"#).env("MARKER", &marker);
         let output = run(&spec, pending()).await.expect("run");
@@ -796,19 +836,166 @@ mod tests {
         // The background job holds stdout open; the run must not wait for it.
         assert!(output.duration < Duration::from_millis(900), "{output:?}");
         assert_never_created(&marker, Duration::from_millis(1500)).await;
-        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn processes_that_are_just_starting_do_not_outlive_the_command() {
+        let dir = tempfile::tempdir().expect("create scratch dir");
+        let marker = dir.path().join("survived");
+        // The shell exits while each process of its background job starts the
+        // next one, 100 times. On macOS a single kill can miss the newest
+        // (#1430).
+        let spec = CommandSpec::shell(
+            r#"start() {
+                if [ $1 -lt 100 ]; then (start $(($1 + 1))); else sleep 1; touch "$MARKER"; fi
+            }
+            start 0 & echo done"#,
+        )
+        .env("MARKER", &marker);
+        for _ in 0..20 {
+            let output = run(&spec, pending()).await.expect("run");
+            assert!(output.success());
+            assert_eq!(stdout_text(&output), "done\n");
+        }
+        assert_never_created(&marker, Duration::from_millis(1500)).await;
     }
 
     #[tokio::test]
     async fn dropping_the_run_kills_the_tree() {
-        let dir = scratch("drop");
-        let marker = dir.join("survived");
+        let dir = tempfile::tempdir().expect("create scratch dir");
+        let marker = dir.path().join("survived");
         let spec =
             CommandSpec::shell(r#"(sleep 1; touch "$MARKER") & sleep 30"#).env("MARKER", &marker);
         let dropped = tokio::time::timeout(Duration::from_millis(300), run(&spec, pending())).await;
         assert!(dropped.is_err(), "the run should still be going");
         assert_never_created(&marker, Duration::from_millis(1500)).await;
-        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A long-lived child of `sh -c script` with `MARKER` set to `marker`,
+    /// once the script has printed its first line.
+    async fn long_lived_shell(script: &str, marker: &Path) -> Box<dyn ChildWrapper> {
+        use tokio::io::AsyncBufReadExt;
+
+        let mut child = long_lived_command(
+            "/bin/sh",
+            |command| {
+                command
+                    .args(["-c", script])
+                    .env("MARKER", marker)
+                    .stdout(Stdio::piped());
+            },
+            &SecretEnvironment::default(),
+        )
+        .spawn()
+        .expect("spawn");
+        let stdout = child.stdout().take().expect("stdout");
+        let mut lines = tokio::io::BufReader::new(stdout).lines();
+        let line = tokio::time::timeout(Duration::from_secs(10), lines.next_line())
+            .await
+            .expect("the script should start")
+            .expect("read stdout");
+        assert_eq!(line.as_deref(), Some("started"));
+        child
+    }
+
+    #[test]
+    fn a_long_lived_command_scrubs_the_callers_secrets_after_configuring() {
+        let config = verona_credentials::resolve::CredentialsConfig {
+            providers: [(
+                "custom".into(),
+                verona_credentials::resolve::ProviderCredentials {
+                    env: Some(vec![verona_types::EnvVarName::from_static(
+                        "VERONA_FIXTURE_ALIAS",
+                    )]),
+                    ..Default::default()
+                },
+            )]
+            .into(),
+        };
+        let command = long_lived_command(
+            "env",
+            |command| {
+                command
+                    .env("ANTHROPIC_API_KEY", "fixture-only")
+                    .env("VERONA_FIXTURE_ALIAS", "fixture-only")
+                    .env(verona_types::LOG_PRIVATE_ENV_VAR, "1")
+                    .env(format!("{}=alias", verona_types::LOG_PRIVATE_ENV_VAR), "1")
+                    .env(verona_types::LOG_ENV_VAR, "debug")
+                    .env("VERONA_FIXTURE_NORMAL", "retained");
+            },
+            &SecretEnvironment::from_config(&config),
+        );
+        let envs: std::collections::BTreeMap<_, _> =
+            command.command().as_std().get_envs().collect();
+        assert_eq!(envs[OsStr::new("ANTHROPIC_API_KEY")], None);
+        assert_eq!(envs[OsStr::new("VERONA_FIXTURE_ALIAS")], None);
+        assert_eq!(envs[OsStr::new(verona_types::LOG_PRIVATE_ENV_VAR)], None);
+        let alias = format!("{}=alias", verona_types::LOG_PRIVATE_ENV_VAR);
+        assert_eq!(envs[OsStr::new(&alias)], None);
+        assert_eq!(
+            envs[OsStr::new(verona_types::LOG_ENV_VAR)],
+            Some(OsStr::new("debug"))
+        );
+        assert_eq!(
+            envs[OsStr::new("VERONA_FIXTURE_NORMAL")],
+            Some(OsStr::new("retained"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_long_lived_child_leads_a_process_group_in_the_harness_session() {
+        use rustix::process::{Pid, getpgid, getsid};
+
+        let mut child = long_lived_command(
+            "sleep",
+            |command| {
+                command.arg("30");
+            },
+            &SecretEnvironment::default(),
+        )
+        .spawn()
+        .expect("spawn");
+        let pid = child
+            .id()
+            .and_then(|id| Pid::from_raw(i32::try_from(id).ok()?))
+            .expect("pid");
+        assert_eq!(getpgid(Some(pid)).expect("pgid"), pid);
+        assert_eq!(
+            getsid(Some(pid)).expect("child session"),
+            getsid(None).expect("own session")
+        );
+        Box::into_pin(child.kill()).await.expect("kill");
+    }
+
+    #[tokio::test]
+    async fn dropping_a_long_lived_child_kills_its_tree() {
+        let dir = tempfile::tempdir().expect("create scratch dir");
+        let marker = dir.path().join("survived");
+        let child = long_lived_shell(
+            r#"(sleep 1; touch "$MARKER") & echo started; sleep 30"#,
+            &marker,
+        )
+        .await;
+        drop(child);
+        assert_never_created(&marker, Duration::from_millis(1500)).await;
+    }
+
+    #[tokio::test]
+    async fn dropping_an_exited_long_lived_child_kills_its_background_jobs() {
+        let dir = tempfile::tempdir().expect("create scratch dir");
+        let marker = dir.path().join("survived");
+        let mut child = long_lived_shell(
+            r#"(sleep 1; touch "$MARKER") >/dev/null & echo started"#,
+            &marker,
+        )
+        .await;
+        let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
+            .await
+            .expect("the shell should exit")
+            .expect("wait");
+        assert!(status.success());
+        drop(child);
+        assert_never_created(&marker, Duration::from_millis(1500)).await;
     }
 
     #[tokio::test]

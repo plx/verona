@@ -19,22 +19,26 @@ use verona_model::{
     refs::{ActorRef, EntryRef},
     revision::{Trigger, TriggerKind},
     scope::{ClosureDisposition, Declaration},
-    transition::{Append, ContextTransition, NewEntry, append},
+    transition::{Append, ContextTransition, NewEntry, Succeed, append, succeed},
 };
-use verona_store::{catalog::ModelIndexer, layout::ProjectStore, objects::MediaType};
+use verona_store::{catalog::ModelIndexer, layout::ProjectStore, objects::FsObjectStore};
+use verona_types::MediaType;
 
 use super::{Fixture, NoProtocolGroups, accepted, enter, finish, outcome, scope};
 
 pub(super) fn session(store: &Arc<ProjectStore>) -> Session {
-    let mut session = Session::create(SessionEnv::new(store.clone(), store.objects().clone()))
-        .expect("create fixture session");
+    let mut session = Session::create(SessionEnv::new(
+        Arc::<ProjectStore>::clone(store),
+        Arc::<FsObjectStore>::clone(store.objects()),
+    ))
+    .expect("create fixture session");
     session
         .start_epoch(&RequestPreamble::default())
         .expect("start fixture epoch");
     session
 }
 
-fn commit(session: &mut Session, transition: ContextTransition) {
+pub(super) fn commit(session: &mut Session, transition: ContextTransition) {
     session
         .commit(vec![EventDraft::new(
             transition.revision.defined_by.event_id,
@@ -44,28 +48,27 @@ fn commit(session: &mut Session, transition: ContextTransition) {
         .expect("commit context transition");
 }
 
+pub(super) fn content(s: &Session, id: EntryId) -> NewEntry {
+    NewEntry::new(
+        id,
+        EntryBody::Content {
+            content_ref: s
+                .put_json(&verona_content::item::Item::text(
+                    verona_content::item::Role::Assistant,
+                    id.to_string(),
+                ))
+                .expect("store entry content"),
+            source_refs: vec![],
+            origin_attempt_id: None,
+            protocol_group_id: None,
+        },
+    )
+}
+
 fn append_entries<const N: usize>(s: &mut Session) -> [EntryId; N] {
     let ids = std::array::from_fn(|_| s.next_id());
     let at = s.event_ref(s.next_id());
-    let added = ids
-        .iter()
-        .map(|&id| {
-            NewEntry::new(
-                id,
-                EntryBody::Content {
-                    content_ref: s
-                        .put_json(&verona_content::item::Item::text(
-                            verona_content::item::Role::Assistant,
-                            id.to_string(),
-                        ))
-                        .expect("store entry content"),
-                    source_refs: vec![],
-                    origin_attempt_id: None,
-                    protocol_group_id: None,
-                },
-            )
-        })
-        .collect();
+    let added = ids.iter().map(|&id| content(s, id)).collect();
     let transition = append(
         s.state(),
         Append {
@@ -261,17 +264,88 @@ fn diff_tracks_planned_scope_and_reads_an_earlier_epoch_after_rebuild() {
             .output(&["transitions", "--session", &chosen])
             .contains("Estimated tokens billed again 0")
     );
+    let historical = fixture.json(&["diff", "revisions", &before, &after, "--session", &chosen]);
+    assert_eq!(historical["replacements"], delta["replacements"]);
     let delta = fixture.json(&["diff", "revisions", &after, &rebuilt, "--session", &chosen]);
     assert_eq!(entry_ids(&delta["removed"]), vec![&json!(result)]);
     assert_eq!(entry_ids(&delta["added"]), vec![&json!(fresh)]);
     assert_eq!(delta["replacements"], json!([]));
 }
 
-fn prepared(s: &mut Session, bytes: &[u8], source_map: Option<ObjectRef>) -> String {
+#[test]
+fn successor_diff_includes_work_before_the_succession_marker() {
+    let fixture = Fixture::new();
+    let store = Arc::new(ProjectStore::open(fixture.project(), Arc::new(ModelIndexer)).unwrap());
+    let mut s = session(&store);
+    let [_retained] = append_entries(&mut s);
+    let old = enter(&mut s, "Check");
+    let opening = s.state().context.head().unwrap().head_id().unwrap();
+    let [work] = append_entries(&mut s);
+    let at = s.event_ref(s.next_id());
+    let scope_id = s.state().attempts.get(old).unwrap().scope_id;
+    let successor = s
+        .state()
+        .scopes
+        .get(scope_id)
+        .unwrap()
+        .successor(super::scope_draft(
+            &s,
+            "Check again",
+            Declaration::Upfront,
+            at,
+        ));
+    let attempt = s.next_id();
+    let marker = s.next_id();
+    let goal = s.next_id();
+    let change = succeed(
+        s.state(),
+        Succeed {
+            expected_head: s.state().head_revision_id,
+            revision_id: s.next_id(),
+            successor,
+            attempt_id: attempt,
+            marker_id: marker,
+            revised_goal: content(&s, goal),
+            reason_ref: None,
+            operations: vec![],
+            decision: accepted(&s, ProposalKind::Succeed, Some(old), at),
+            trigger: None,
+            defined_by: at,
+        },
+    )
+    .unwrap();
+    commit(&mut s, change);
+    let [later] = append_entries(&mut s);
+    let before = revision(&s);
+    finish(&mut s, attempt);
+    let after = revision(&s);
+    let result = s.state().context.head().unwrap().head_id().unwrap();
+    let covered = [opening, work, marker, goal, later];
+    let diff = fixture.json(&["diff", "revisions", &before, &after]);
+    assert_eq!(
+        diff["replacements"],
+        json!([
+            {"kind":"scope_result","before":covered,"after":[result]}
+        ])
+    );
+    let reverse = fixture.json(&["diff", "revisions", &after, &before]);
+    assert_eq!(
+        reverse["replacements"],
+        json!([
+            {"kind":"scope_result","before":[result],"after":covered}
+        ])
+    );
+}
+
+/// The frozen input of an invocation that sends `bytes`.
+pub(super) fn input(
+    s: &mut Session,
+    bytes: &[u8],
+    source_map: Option<ObjectRef>,
+) -> InvocationInput {
     let [entry] = append_entries(s);
-    let invocation_id = s.next_id();
-    let input = InvocationInput {
-        invocation_id,
+    InvocationInput {
+        invocation_id: s.next_id(),
         context_revision_id: s
             .state()
             .head_revision_id
@@ -285,18 +359,24 @@ fn prepared(s: &mut Session, bytes: &[u8], source_map: Option<ObjectRef>) -> Str
         control_revision_ref: s.event_ref(s.next_id()),
         adapter_id: "fixture".into(),
         adapter_version: "1".into(),
+        wire_dialect: None,
         model_config_ref: s
             .put_json(&json!({"model":"fixture"}))
             .expect("store model settings"),
         request_ref: s.put(&MediaType::JSON, bytes).expect("store exact request"),
         source_map_ref: source_map,
         omitted_bound_content: vec![],
-        cache_marks: Some(vec![verona_model::refs::EntryRef {
+        cache_marks: Some(vec![EntryRef {
             session_id: s.id(),
             entry_id: entry,
         }]),
         reported_transformations_ref: None,
-    };
+    }
+}
+
+pub(super) fn prepared(s: &mut Session, bytes: &[u8], source_map: Option<ObjectRef>) -> String {
+    let input = input(s, bytes, source_map);
+    let invocation_id = input.invocation_id;
     s.commit(vec![EventDraft::new(
         s.next_id(),
         ActorRef::Harness,

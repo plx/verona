@@ -1,5 +1,10 @@
 //! Drive the file and shell tools through both #189 backends using real guests.
 #![cfg(unix)]
+#![cfg(test)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the opt-in guest tests read their worker paths and Docker image from the environment, and check_cancellation awaits its task"
+)]
 
 use std::{
     os::unix::fs::MetadataExt,
@@ -17,7 +22,7 @@ use verona_exec::{
     shell_tool::ShellTool,
 };
 use verona_tools::{
-    context::{EnvironmentHandle, ToolContext},
+    context::{EnvironmentHandle, ToolContext, test_operation_id},
     tool::Tool,
 };
 use verona_tools_fs::{
@@ -86,13 +91,14 @@ async fn exercise(runtime: Runtime, kind: EnvironmentKind) {
         .expect("create mounted environment"),
     );
     assert_eq!(env.kind(), kind);
-    let ctx = ToolContext::new("op-189").with_environment(EnvironmentHandle::new(env.clone()));
+    let ctx = ToolContext::new(test_operation_id(1))
+        .with_environment(EnvironmentHandle::new(Arc::clone(&env)));
     let records = Arc::new(FileStateTracker::new());
-    let read = ReadTool::new(records.clone());
+    let read = ReadTool::new(Arc::clone(&records));
     let file = "nested/message.txt";
 
     call(
-        &WriteTool::new(records.clone()),
+        &WriteTool::new(Arc::clone(&records)),
         &ctx,
         json!({"path":file,"content":"before\n"}),
     )
@@ -134,11 +140,12 @@ async fn exercise(runtime: Runtime, kind: EnvironmentKind) {
             .await
             .contains("guest")
     );
-    for (tool, args) in [
-        (&ListTool::new() as &dyn Tool, json!({"path":"nested"})),
+    let searches: [(&dyn Tool, Value); 3] = [
+        (&ListTool::new(), json!({"path":"nested"})),
         (&GlobTool::new(), json!({"pattern":"**/*.txt"})),
         (&GrepTool::new(), json!({"pattern":"guest"})),
-    ] {
+    ];
+    for (tool, args) in searches {
         let result = call(tool, &ctx, args).await;
         assert!(result.contains("message.txt"), "{}: {result}", tool.name());
     }
@@ -181,7 +188,7 @@ exit 17"#,
 
 async fn check_cancellation(env: Arc<dyn Environment>) {
     let (stop, stopped) = tokio::sync::oneshot::channel();
-    let guest = env.clone();
+    let guest = Arc::clone(&env);
     let running = tokio::spawn(async move {
         let command = CommandSpec::shell("(while [ ! -f release ]; do sleep 0.05; done; echo late > leaked) & touch started; wait")
             .timeout(Duration::from_secs(90));

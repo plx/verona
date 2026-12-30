@@ -8,10 +8,16 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Exposes `context::test_operation_id`. Only `[dev-dependencies]` may enable it.
+test-support = []
+
 [dependencies]
 verona-catalog = { workspace = true }
 tokio = { workspace = true }
-verona-content = { workspace = true }
+tokio-util = { workspace = true }
+verona-model = { workspace = true }
+verona-types = { workspace = true }
 async-trait = { workspace = true }
 schemars = { workspace = true }
 jsonschema = { workspace = true }

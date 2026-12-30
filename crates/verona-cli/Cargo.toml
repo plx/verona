@@ -17,8 +17,10 @@ formula = "verona"
 name = "verona"
 path = "src/main.rs"
 
+[features]
+dev-disclosure = ["verona-telemetry/dev-disclosure"]
+
 [dependencies]
-blake3 = { workspace = true }
 verona-acp = { workspace = true }
 async-trait = { workspace = true }
 verona-commands = { workspace = true }
@@ -34,6 +36,7 @@ verona-catalog = { workspace = true }
 verona-roles = { workspace = true }
 verona-credentials = { workspace = true }
 verona-hooks = { workspace = true }
+verona-log = { workspace = true }
 verona-lsp = { workspace = true }
 verona-mcp = { workspace = true }
 verona-decision = { workspace = true }
@@ -44,6 +47,7 @@ verona-instructions = { workspace = true }
 verona-skills = { workspace = true }
 verona-prompt = { workspace = true }
 verona-permissions = { workspace = true }
+verona-process = { workspace = true }
 verona-sandbox = { workspace = true }
 verona-exec = { workspace = true }
 verona-tools = { workspace = true }
@@ -51,7 +55,7 @@ verona-tools-fs = { workspace = true }
 verona-tools-patch = { workspace = true }
 verona-tools-session = { workspace = true }
 verona-tools-web = { workspace = true }
-httpdate = { workspace = true }
+jiff = { workspace = true }
 futures = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -59,20 +63,30 @@ toml = { workspace = true }
 verona-config = { workspace = true }
 verona-telemetry = { workspace = true }
 verona-protocol = { workspace = true }
+verona-types = { workspace = true }
 clap = { workspace = true }
+ratatui = { workspace = true }
+crossterm = { workspace = true }
 tokio = { workspace = true, features = ["signal"] }
+tokio-util = { workspace = true }
 anyhow = { workspace = true }
+thiserror = { workspace = true }
 rpassword = { workspace = true }
-tracing = { workspace = true }
+reqwest = { workspace = true }
 
 [dev-dependencies]
+verona-script = { workspace = true }
 lopdf = { workspace = true }
 base64 = { workspace = true }
 tempfile = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
 proptest = { workspace = true }
 wiremock = { workspace = true }
 verona-testkit = { workspace = true }
 insta = { workspace = true }
+rusqlite = { workspace = true }
+verona-credentials = { workspace = true, features = ["test-support"] }
+verona-tools = { workspace = true, features = ["test-support"] }
 
 [[test]]
 name = "decision_import"

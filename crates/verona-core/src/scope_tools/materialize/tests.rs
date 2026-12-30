@@ -1,5 +1,9 @@
 //! Scope placement across a real engine journal and Messages requests (#392).
 
+mod costs;
+mod dialect;
+mod errors;
+
 use std::sync::Arc;
 
 use super::*;
@@ -10,7 +14,7 @@ use verona_content::block::{ToolCallBlock, ToolResultBlock};
 use verona_model::apply::Payload;
 use verona_model::control::ApprovalMode;
 use verona_model::id::{EventId, PolicyId, SequentialIdGen};
-use verona_model::outcome::{Elided, Projection, Rung};
+use verona_model::outcome::{Elided, Projection};
 use verona_model::proposal::{Decision, Proposal, ProposalKind, Verdict};
 use verona_model::refs::{ActorRef, SourceRef};
 use verona_model::scope::{Declaration, Scope, ScopeDraft};
@@ -20,6 +24,7 @@ use verona_model::transition::{
 use verona_provider_anthropic::client::AnthropicClient;
 use verona_store::journal::SqliteJournal;
 use verona_store::objects::MemoryObjectStore;
+use verona_types::error::ErrorChain;
 
 fn session() -> Session {
     let env = SessionEnv::new(
@@ -142,6 +147,10 @@ fn open_scope(s: &mut Session, group: Option<ProtocolGroupId>) -> AttemptId {
     id
 }
 
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "setup failures panic, so they are not mistaken for the error under test"
+)]
 fn close_scope(
     s: &mut Session,
     attempt_id: AttemptId,
@@ -281,7 +290,7 @@ fn archived_excerpts_classify_the_selected_blocks_or_keep_the_restriction() {
     let text = content(&s, &Item::text(Role::User, "sample"), None);
     let doc = Item::user(vec![ContentBlock::Document(DocumentBlock {
         source: MediaSource::Text {
-            media_type: "text/plain".into(),
+            media_type: verona_types::MediaType::TEXT_PLAIN,
             text: "sample".into(),
         },
         title: None,
@@ -351,7 +360,7 @@ fn entering_call_keeps_its_answer_through_closure_and_reopen() {
         assert!(rules.check_rebuild(&misplaced).is_err());
         let missing: Vec<_> = entries
             .into_iter()
-            .filter(|e| verona_model::cut::protocol_group(e) != Some(group))
+            .filter(|e| protocol_group(e) != Some(group))
             .collect();
         assert!(rules.check_rebuild(&missing).is_err());
     }
@@ -528,7 +537,7 @@ fn an_entering_answer_cannot_stand_in_for_a_missing_sibling_result() {
     ));
     assert!(
         matches!(close_scope(&mut s, attempt, false), Err(verona_model::transition::TransitionError::Cut(
-        verona_model::cut::CutError::DividesProtocolGroup {group: split}
+        CutError::DividesProtocolGroup {group: split}
     )) if split == group)
     );
     assert_eq!(s.head(), head);
@@ -632,6 +641,23 @@ fn fold_trace(
     event: EventId,
     projection: Projection,
 ) -> Result<(), verona_model::transition::TransitionError> {
+    let transition = fold_transition(s, after, None, event, projection)?;
+    record(s, event, transition);
+    Ok(())
+}
+
+/// The fold `fold_trace` records, judged by the Messages rules.
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "setup failures panic, so they are not mistaken for the error under test"
+)]
+fn fold_transition(
+    s: &Session,
+    after: EntryId,
+    through: Option<EntryId>,
+    event: EventId,
+    projection: Projection,
+) -> Result<ContextTransition, verona_model::transition::TransitionError> {
     use verona_model::fold::{Fold, fold};
     use verona_model::revision::{Trigger, TriggerKind};
     let at = s.event_ref(event);
@@ -646,7 +672,7 @@ fn fold_trace(
         expected_head: s.state().head_revision_id,
         revision_id: s.next_id(),
         after,
-        through: None,
+        through,
         checkpoint: None,
         scope: Scope::new(ScopeDraft {
             id: s.next_id(),
@@ -674,24 +700,81 @@ fn fold_trace(
         cost: None,
         defined_by: at,
     };
-    let transition = fold(s.state(), command, &rules, &SequentialIdGen::new())?;
-    record(s, event, transition);
-    Ok(())
+    fold(s.state(), command, &rules, &SequentialIdGen::new())
 }
 
 #[test]
-fn retroactive_trace_freezes_native_sources_facts_and_elision_on_replay() {
+fn a_committed_middle_fold_accepts_only_ordered_local_entries_before_its_copied_tail() {
+    let mut s = session();
+    let after = s.state().context.head().unwrap().head_id().unwrap();
+    let [call, answer] = round(&mut s, "inside");
+    let tail = content(&s, &Item::text(Role::User, "tail"), None);
+    let tail_id = tail.id;
+    append_items(&mut s, vec![tail]);
+    let event = s.next_id();
+    let projection = trace(&s, event, &[call, answer], 0, false);
+    let change = fold_transition(&s, after, Some(answer), event, projection).unwrap();
+    let result = change.entries[0].id();
+    let copy = change.entries[1].id();
+    let outcome = change.outcomes[0].clone();
+    record(&mut s, event, change);
+    let reopened = Session::open(s.env().clone(), s.id()).unwrap();
+    assert_eq!(request(&s), request(&reopened));
+    let state = reopened.state();
+    let entry = state.context.tree().unwrap().get(result).unwrap();
+    let materializer = StoreMaterializer::new(reopened.store()).with_state(state);
+    let render = |projection: &Projection| {
+        materializer.trace(
+            entry,
+            &outcome,
+            projection,
+            None,
+            ClosureDisposition::Completed,
+        )
+    };
+    assert!(render(&outcome.projections[0]).is_ok());
+    for (ids, outside) in [
+        (vec![answer, call], call),
+        (vec![call, call], call),
+        (vec![after], after),
+        (vec![tail_id], tail_id),
+        (vec![copy], copy),
+    ] {
+        let bad = trace(&s, event, &ids, 0, true);
+        assert_eq!(
+            render(&bad).unwrap_err().to_string(),
+            format!(
+                "entry {outside} is outside the ordered trace region for {}",
+                outcome.attempt_id
+            )
+        );
+    }
+    let mut foreign = outcome.projections[0].clone();
+    foreign.selected_entries[1].session_id = s.next_id();
+    assert_eq!(
+        render(&foreign).unwrap_err().to_string(),
+        format!(
+            "entry {answer} is outside the ordered trace region for {}",
+            outcome.attempt_id
+        )
+    );
+}
+
+const LITERAL: &str = r#""Use the staging host.""#;
+
+fn legacy_note(s: &mut Session) -> verona_model::refs::NoteRef {
     use verona_model::outcome::Note;
     use verona_model::refs::NoteRef;
-    let mut s = session();
-    let before = s.state().context.head().unwrap().head_id().unwrap();
-    let unused = content(&s, &Item::text(Role::User, "discarded detour"), None);
-    append_items(&mut s, vec![unused]);
-    let chosen = round(&mut s, "read-a");
     let event = s.next_id();
+    // The same bytes previously stored as JSON are a literal here, quotes included.
+    let existing = s.put_json(&"Use the staging host.").unwrap();
+    let text_ref = s
+        .put(&verona_types::MediaType::TEXT_PLAIN, LITERAL.as_bytes())
+        .unwrap();
+    assert_eq!(existing, text_ref);
     let note = Note {
         id: s.next_id(),
-        text_ref: s.put_json(&"Use the staging host.").unwrap(),
+        text_ref,
         source_refs: vec![],
         metadata: None,
         defined_by: s.event_ref(event),
@@ -702,12 +785,23 @@ fn retroactive_trace_freezes_native_sources_facts_and_elision_on_replay() {
         Payload::NoteRecorded(note.clone()),
     )])
     .unwrap();
-    let event = s.next_id();
-    let mut projection = trace(&s, event, &chosen, 1, true);
-    projection.stated_facts.push(NoteRef {
+    NoteRef {
         session_id: s.id(),
         note_id: note.id,
-    });
+    }
+}
+
+#[test]
+fn retroactive_trace_freezes_native_sources_facts_and_elision_on_replay() {
+    let mut s = session();
+    let before = s.state().context.head().unwrap().head_id().unwrap();
+    let unused = content(&s, &Item::text(Role::User, "discarded detour"), None);
+    append_items(&mut s, vec![unused]);
+    let chosen = round(&mut s, "read-a");
+    let reference = legacy_note(&mut s);
+    let event = s.next_id();
+    let mut projection = trace(&s, event, &chosen, 1, true);
+    projection.stated_facts.push(reference);
     fold_trace(&mut s, before, event, projection).unwrap();
     let reopened = Session::open(s.env().clone(), s.id()).unwrap();
     let call = frozen(&reopened);
@@ -722,7 +816,11 @@ fn retroactive_trace_freezes_native_sources_facts_and_elision_on_replay() {
         call.observations(&reopened),
         verona_permissions::provenance::Observations::Present
     );
-    assert!(text.contains("Use the staging host.") && text.contains("Elided 1 entries"));
+    assert!(text.contains("Elided 1 entries"));
+    assert_eq!(
+        call.request.items.last().unwrap().item,
+        Item::text(Role::User, LITERAL)
+    );
     assert!(
         !text.contains("discarded detour")
             && !text.contains("cached account")
@@ -744,10 +842,56 @@ fn retroactive_trace_freezes_native_sources_facts_and_elision_on_replay() {
             }
         }));
     }
+    let note = &s.state().notes[&reference.note_id];
+    assert!(
+        call.input
+            .included_source_refs
+            .contains(&SourceRef::Object {
+                object: note.text_ref
+            })
+    );
     assert!(call.input.included_source_refs.contains(&SourceRef::Event {
         event: note.defined_by
     }));
     assert_eq!(frozen(&s).lowered, call.lowered);
+}
+
+#[test]
+fn incomplete_round_only_reuses_a_complete_footer_at_a_line_boundary() {
+    let fact = format!("Stated fact: {LITERAL}");
+    let omitted = "Trace omitted 1 entries and 0 failed operations.";
+    for (cached, complete) in [
+        (format!("{fact}\n{omitted}"), true),
+        (format!("account\n{fact}\n{omitted}"), true),
+        (format!("account {fact}\n{omitted}"), false),
+        (format!("account\n{fact}"), false),
+        (format!("account\n{omitted}"), false),
+        (
+            format!("{fact}\nTrace omitted 2 entries and 0 failed operations."),
+            false,
+        ),
+    ] {
+        let mut s = session();
+        let before = s.state().context.head().unwrap().head_id().unwrap();
+        let chosen = round(&mut s, "read-a");
+        let reference = legacy_note(&mut s);
+        let event = s.next_id();
+        let mut projection = trace(&s, event, &chosen[..1], 1, false);
+        projection.stated_facts.push(reference);
+        projection.content_ref = Some(s.put_json(&Item::text(Role::User, &cached)).unwrap());
+        fold_trace(&mut s, before, event, projection).unwrap();
+        let reopened = Session::open(s.env().clone(), s.id()).unwrap();
+        let call = frozen(&reopened);
+        let last = &call.request.items.last().unwrap().item;
+        assert_eq!(
+            *last,
+            Item::text(Role::User, if complete { &cached } else { LITERAL })
+        );
+        assert_eq!(
+            request(&s).to_string().contains("Elided 1 entries"),
+            !complete
+        );
+    }
 }
 
 #[test]
@@ -796,6 +940,39 @@ fn nested_closed_trace_answers_its_entering_call_once() {
             1
         );
     }
+}
+
+/// A nested trace is placed twice: once inside the trace that selects it,
+/// where its items get their first occurrence numbers, and once in the request.
+#[test]
+fn a_note_that_nested_traces_repeat_counts_every_placement_from_its_own_source() {
+    let mut s = session();
+    let before = s.state().context.head().unwrap().head_id().unwrap();
+    let chosen = round(&mut s, "read-a");
+    let note = legacy_note(&mut s);
+    let event = s.next_id();
+    let mut projection = trace(&s, event, &chosen, 0, false);
+    projection.stated_facts = vec![note, note];
+    fold_trace(&mut s, before, event, projection).unwrap();
+    let nested = s.state().context.head().unwrap().head_id().unwrap();
+    let event = s.next_id();
+    let mut projection = trace(&s, event, &[nested], 0, false);
+    projection.stated_facts.push(note);
+    fold_trace(&mut s, before, event, projection).unwrap();
+
+    let call = frozen(&s);
+    let base = format!("note/{}", note.note_id);
+    let placed: Vec<_> = call
+        .request
+        .items
+        .iter()
+        .map(|item| item.source.as_str())
+        .filter(|source| source.starts_with(&base))
+        .collect();
+    assert_eq!(
+        placed,
+        [base.clone(), format!("{base}#1"), format!("{base}#2")]
+    );
 }
 
 #[test]
@@ -852,6 +1029,22 @@ fn a_rebuilt_trace_resolves_its_archived_opening_marker_and_selected_entries() {
     let after = request(&s);
     assert_eq!(after["messages"], before["messages"]);
     assert!(after["messages"].to_string().contains("archived-round"));
+
+    // A reference into the new epoch does not lead to the pre-closure path.
+    let state = s.state();
+    let entry = state.context.head().unwrap().head().unwrap();
+    let closure = state.context.closure(attempt).unwrap();
+    let outcome = state.context.outcome(closure.outcome_id.unwrap()).unwrap();
+    let mut wrong_epoch = outcome.projections[0].clone();
+    wrong_epoch.selected_entries[0].entry_id = entry.id();
+    let error = StoreMaterializer::new(s.store())
+        .with_state(state)
+        .trace(entry, outcome, &wrong_epoch, None, closure.disposition)
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!("missing covered path for {attempt}")
+    );
 }
 
 #[test]
@@ -898,7 +1091,8 @@ fn a_later_call_id_collision_preserves_the_prefix_of_retained_thinking() {
         assert!(later.request.items.starts_with(&before.request.items));
         let adapter = AnthropicClient::new().unwrap();
         let refused = prepare(input, materializer, &NoHooks, &adapter, s.store()).unwrap_err();
-        assert!(refused.to_string().contains("reused"), "{refused}");
+        let refused = ErrorChain::new(&refused).to_string();
+        assert!(refused.contains("reused"), "{refused}");
     });
 }
 
@@ -1009,7 +1203,7 @@ fn scopes_choose_the_protocol_of_the_recorded_invocation_after_reopening() {
     let responses_body = with_input(&s, |input, materializer| {
         let prepared = prepare(
             input,
-            &materializer.with_adapter(&responses.info().id),
+            &materializer.with_dialect(responses.dialect(&input.config.model)),
             &NoHooks,
             &responses,
             s.store(),
@@ -1032,6 +1226,46 @@ fn scopes_choose_the_protocol_of_the_recorded_invocation_after_reopening() {
 }
 
 #[test]
+fn live_rules_follow_the_adapter_dialect_rather_than_its_id() {
+    use verona_provider::adapter::{AdapterInfo, ProviderAdapter};
+    use verona_testkit::scripted::{Script, ScriptedProvider};
+    use verona_types::ModelId;
+
+    // Responses pairs a call with its output anywhere later in the input.
+    // Messages needs the result in the user turn right after the call.
+    let mut s = session();
+    let group = s.next_id();
+    let call = Item::assistant(vec![ToolCallBlock::new("a", "read", json!({})).into()]);
+    let batch = vec![
+        content(&s, &call, Some(group)),
+        content(
+            &s,
+            &Item::text(Role::User, "Message before the completed result"),
+            None,
+        ),
+        content(&s, &answer("a", "finished"), Some(group)),
+    ];
+    append_items(&mut s, batch);
+    let entries = s.state().context.head().unwrap().entries();
+    let model = ModelId::new("team-chat");
+    for (id, dialect, complete) in [
+        ("azure.r.d", WireDialect::Responses, true),
+        ("bedrock", WireDialect::Messages, false),
+    ] {
+        let adapter = ScriptedProvider::new(
+            Script::new()
+                .adapter_info(AdapterInfo::new(id, "test"))
+                .dialect(dialect),
+        );
+        let rules = StoreMaterializer::new(s.store())
+            .with_state(s.state())
+            .with_dialect(adapter.dialect(&model))
+            .cut_rules();
+        assert_eq!(rules.group_complete(group, &entries), complete, "{id}");
+    }
+}
+
+#[test]
 fn responses_lowering_keeps_original_ciphertext_and_strips_it_from_materialized_copies() {
     use verona_content::block::{ProviderBinding, ReasoningBlock};
     use verona_model::refs::EntryRef;
@@ -1039,7 +1273,7 @@ fn responses_lowering_keeps_original_ciphertext_and_strips_it_from_materialized_
     let item = Item::assistant(vec![
         ReasoningBlock {
             encrypted: Some("ciphertext".into()),
-            provider_id: Some("rs_1".into()),
+            item_id: Some("rs_1".into()),
             binding: Some(ProviderBinding::model("openai", "fixture")),
             ..Default::default()
         }

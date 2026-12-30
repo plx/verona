@@ -22,8 +22,10 @@ verona-config = { workspace = true }
 verona-content = { workspace = true }
 
 verona-syntax = { workspace = true, features = ["bash"] }
+verona-types = { workspace = true }
 
 [dev-dependencies]
+verona-testkit = { workspace = true }
 proptest = { workspace = true }
 
 [lints]

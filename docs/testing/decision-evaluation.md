@@ -44,7 +44,8 @@ target/debug/verona decision-eval replay --corpus "$f/seed-v1.json" \
   --min-probability 0.86 --min-confidence 0.80
 ```
 
-The second command changes both thresholds offline. The evidence answer had
+The second command changes both thresholds offline. Each flag takes a number
+from 0 to 1, and any other value is a usage error. The evidence answer had
 probability 0.871 and confidence 0.827. Lowering the probability cutoff from
 0.90 changes the hypothetical route on that case. A single case gives no
 estimate of the quality of either cutoff.
@@ -101,6 +102,8 @@ their reservation. A small remaining budget may leave a row skipped even
 if its expected token count is low. The deadline includes retries and backoff.
 Ctrl-C signals cancellation and drains observations. A rate limit, overload,
 timeout or missing answer carries no prediction. Account errors stop the run.
+A [proxy variable](../configuration.md#proxies) that Verona cannot read stops
+the run before its first job.
 
 ### Inspect checkpoints and counts
 
@@ -110,9 +113,19 @@ responses, attempt and timing information. Request IDs are hashed. A single
 writer locks the log and syncs a checksummed reservation before dispatch,
 then syncs each result as it arrives. A torn last line is ignored on replay
 and removed on the next write. Invalid complete records stop processing.
+Job ids, freeze values and checksums are 64 lowercase hexadecimal digits.
+Replay recomputes each event checksum and checks the reservation's job id,
+rendered input, ordered questions and policy against its own run header.
+One log can contain several runs. Each run retains its plan and freeze,
+even when the corpus changes. When a reservation includes a
+Snap request hash, replay encodes the stored request locally to check the
+hash. No credentials or network connection are needed.
 An unmatched reservation remains uncertain and consumes its budget.
 Rerunning the command resumes skipped or missing work. Completed failures
 are retained. Use a different trial to retry a terminal or uncertain result.
+If the command logs results but cannot write the report to standard output, it
+exits with code 1, and the error says that the results are in the log. Use
+`replay` to get the report.
 
 The report separates sampling regimes, strategies, representations and
 repeat numbers. Compare mistaken hypothetical autoallows with both
@@ -202,7 +215,7 @@ fact alone does not force an unadjudicated label.
    and `expiry` only for the relevant authority history. The validator checks
    source and event order. An annotator must check the terms and applicability.
 3. Freeze the [input](../../crates/verona-decision/src/eval/input.rs) and
-   reserve its partition before tuning. In the [manifest](../../crates/verona-decision/src/eval/mod.rs)
+   reserve its partition before tuning. In the [manifest](../../crates/verona-decision/src/eval.rs)
    use schema `1`, rubric `approval-v1`, default builder `compact-v1` and a
    version for this corpus. Each entry in case order binds a case ID, family,
    sample, split and `Input::fingerprint()`. The fingerprint is lowercase
@@ -712,7 +725,7 @@ provider submission.
 
 ## Candidate questions and hypothetical routes
 
-The [policy module](../../crates/verona-decision/src/eval/policy/mod.rs)
+The [policy module](../../crates/verona-decision/src/eval/policy.rs)
 scores a frozen packet. Its output is a prediction for comparison. It never
 dispatches the proposal, changes controls or creates a grant.
 

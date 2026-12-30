@@ -15,7 +15,8 @@
 //! 2. Otherwise the providers in the role's priority order are tried in turn.
 //!    A provider is skipped when it is unavailable, when it has no preference
 //!    for the role (by name or by default), or when its preferred model fails
-//!    the requirements. The first provider left serves the role.
+//!    the requirements or is ruled out by the provider's data policy. The
+//!    first provider left serves the role.
 //! 3. If every provider is skipped, the role's fallback is resolved the same
 //!    way, and so on down the chain. A role met twice is a cycle and an error.
 //!
@@ -27,6 +28,16 @@
 //! A model the catalog does not know can serve only a role with no
 //! requirements, since none can be checked.
 //!
+//! # Data policy
+//!
+//! A provider's [`DataPolicy`] can rule out a model that a preference or a
+//! session override names (#1258). For an override that is an error. For a
+//! preference the resolver tries its
+//! [`policy_substitute`](RolePreference::policy_substitute) on the same
+//! provider, which must meet the policy and the requirements too, and skips
+//! the provider if that fails or if there is none. A model without a record
+//! of its data retention is ruled out as well, for that reason.
+//!
 //! # Settings
 //!
 //! Parameters are layered key by key, each layer replacing the one before:
@@ -37,14 +48,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use verona_catalog::model::ModelKind;
+use verona_types::{BilledTokens, ModelId, ProviderId, RoleId, escape::Escaped};
 
 use crate::prefs::{
-    ModelId, Params, PreferenceSource, PrioritySource, ProviderId, ProviderPreferences,
-    ProviderPriority, RolePreference, SessionOverride, Settings,
+    DataPolicy, Params, PreferenceSource, PrioritySource, ProviderPreferences, ProviderPriority,
+    RolePreference, SessionOverride, Settings,
 };
-use crate::role::{RoleDef, RoleId, RoleKind, RoleRequirements};
+use crate::role::{RoleDef, RoleRequirements};
 
 /// Whether a provider can be called right now.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -74,7 +88,7 @@ pub trait ProviderAvailability {
         &self,
         _provider: &ProviderId,
         _model: &ModelId,
-        _kind: RoleKind,
+        _kind: ModelKind,
     ) -> Availability {
         Availability::Available
     }
@@ -100,23 +114,23 @@ impl ProviderAvailability for BTreeSet<ProviderId> {
 #[serde(default)]
 pub struct ModelInfo {
     /// Whether the model is a language model or a decision model.
-    pub kind: RoleKind,
+    pub kind: ModelKind,
     /// The model supports tool calls.
     pub tools: bool,
     /// The model accepts image input.
     pub vision: bool,
     /// The model supports extended reasoning.
     pub reasoning: bool,
-    /// The context window in tokens, when known.
+    /// The context window, when known.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub context_window: Option<u64>,
+    pub context_window: Option<BilledTokens>,
 }
 
 impl ModelInfo {
     /// Lists what this model lacks to serve a role of `kind` with
     /// `requirements`. An empty list means the model qualifies.
     #[must_use]
-    pub fn unmet(&self, kind: RoleKind, requirements: &RoleRequirements) -> Vec<Unmet> {
+    pub fn unmet(&self, kind: ModelKind, requirements: &RoleRequirements) -> Vec<Unmet> {
         let mut unmet = Vec::new();
         if self.kind != kind {
             unmet.push(Unmet::Kind {
@@ -150,12 +164,32 @@ pub trait ModelCatalog {
     /// Returns what `model` on `provider` supports, or `None` if the catalog
     /// does not know it.
     fn model_info(&self, provider: &ProviderId, model: &ModelId) -> Option<ModelInfo>;
+
+    /// Returns the id that `provider` knows the model by, or `None` if the
+    /// catalog does not know it. It differs from `model` when that is an alias
+    /// of the catalog, which means nothing to the provider.
+    fn model_id(&self, provider: &ProviderId, model: &ModelId) -> Option<ModelId>;
+
+    /// Returns how long `provider` keeps data to serve `model`, or `None`
+    /// when there is no record. There can be one for a model that
+    /// [`Self::model_info`] does not know.
+    fn data_retention(&self, provider: &ProviderId, model: &ModelId) -> Option<Duration>;
 }
 
-/// A fixed table of models by provider and model id.
+/// A fixed table of models by provider and model id, without aliases or any
+/// record of data retention.
 impl ModelCatalog for BTreeMap<(ProviderId, ModelId), ModelInfo> {
     fn model_info(&self, provider: &ProviderId, model: &ModelId) -> Option<ModelInfo> {
         self.get(&(provider.clone(), model.clone())).copied()
+    }
+
+    fn model_id(&self, provider: &ProviderId, model: &ModelId) -> Option<ModelId> {
+        self.contains_key(&(provider.clone(), model.clone()))
+            .then(|| model.clone())
+    }
+
+    fn data_retention(&self, _provider: &ProviderId, _model: &ModelId) -> Option<Duration> {
+        None
     }
 }
 
@@ -184,9 +218,9 @@ pub enum Unmet {
     /// The model is of the wrong kind.
     Kind {
         /// The kind the role needs.
-        required: RoleKind,
+        required: ModelKind,
         /// The model's kind.
-        found: RoleKind,
+        found: ModelKind,
     },
     /// The model does not support tool calls.
     Tools,
@@ -197,9 +231,9 @@ pub enum Unmet {
     /// The model's context window is too small or unknown.
     Context {
         /// The minimum the role needs.
-        required: u64,
+        required: BilledTokens,
         /// The model's context window, when known.
-        found: Option<u64>,
+        found: Option<BilledTokens>,
     },
 }
 
@@ -251,6 +285,57 @@ pub enum SkipReason {
         /// What the model lacks.
         unmet: Vec<Unmet>,
     },
+    /// The provider's [`DataPolicy`] asks for zero data retention, and the
+    /// model needs retention or has no record of it (#1258).
+    DataRetention(Box<RetentionConflict>),
+}
+
+/// A model that a policy of zero data retention rules out.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RetentionConflict {
+    /// The provider whose policy applies.
+    pub provider: ProviderId,
+    /// The model that the policy rules out.
+    pub model: ModelId,
+    /// How long the provider keeps data to serve the model, or `None` when
+    /// there is no record.
+    pub needs: Option<Duration>,
+}
+
+impl fmt::Display for RetentionConflict {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let model = &self.model;
+        let retention = DataPolicy::key(&self.provider, DataPolicy::RETENTION);
+        match self.needs {
+            Some(period) => write!(
+                f,
+                "{model} needs {}-day data retention, which {retention} = \"zero\" rules out",
+                period.as_secs().div_ceil(24 * 60 * 60)
+            )?,
+            None => write!(
+                f,
+                "the catalog does not say whether {model} needs data retention, so \
+                 {retention} = \"zero\" rules it out"
+            )?,
+        }
+        let approved = DataPolicy::key(&self.provider, DataPolicy::ZERO_RETENTION_MODELS);
+        write!(f, " unless {approved} lists the model")
+    }
+}
+
+impl SkipReason {
+    /// Whether the user's data policy rules the model out. The model may
+    /// otherwise be able to serve the role.
+    #[must_use]
+    pub fn is_data_policy(&self) -> bool {
+        match self {
+            Self::DataRetention(_) => true,
+            Self::Unavailable { .. }
+            | Self::NoPreference
+            | Self::UnknownModel { .. }
+            | Self::RequirementsUnmet { .. } => false,
+        }
+    }
 }
 
 impl fmt::Display for SkipReason {
@@ -274,6 +359,7 @@ impl fmt::Display for SkipReason {
                 }
                 Ok(())
             }
+            Self::DataRetention(conflict) => conflict.fmt(f),
         }
     }
 }
@@ -288,7 +374,7 @@ pub enum TraceStep {
         /// The role being tried.
         role: RoleId,
         /// The kind of model it needs.
-        kind: RoleKind,
+        kind: ModelKind,
         /// The requirements in force, including those of earlier roles in the
         /// chain.
         requirements: RoleRequirements,
@@ -313,6 +399,19 @@ pub enum TraceStep {
         /// The provider passed over.
         provider: ProviderId,
         /// Why.
+        reason: SkipReason,
+    },
+    /// The provider's data policy rules out the model that it prefers, so the
+    /// resolver tried the preference's
+    /// [`policy_substitute`](RolePreference::policy_substitute).
+    Substitute {
+        /// The role being tried.
+        role: RoleId,
+        /// The provider.
+        provider: ProviderId,
+        /// The model tried instead.
+        model: ModelId,
+        /// Why the preferred model, which it names, is ruled out.
         reason: SkipReason,
     },
     /// No provider could serve a role, so the resolver moved to its fallback.
@@ -362,6 +461,12 @@ impl fmt::Display for TraceStep {
             Self::Skip {
                 provider, reason, ..
             } => write!(f, "  skip {provider}: {reason}"),
+            Self::Substitute {
+                provider,
+                model,
+                reason,
+                ..
+            } => write!(f, "  try {provider}/{model} instead: {reason}"),
             Self::Fallback { from, to } => write!(f, "fall back from {from} to {to}"),
             Self::Select {
                 role,
@@ -406,6 +511,22 @@ impl Trace {
         })
     }
 
+    /// Returns why a data policy ruled out models while resolving, each reason
+    /// once, in the order found. A substitute may still have served the role.
+    #[must_use]
+    pub fn data_policy_reasons(&self) -> Vec<&SkipReason> {
+        let mut reasons = Vec::new();
+        for step in &self.steps {
+            if let TraceStep::Skip { reason, .. } | TraceStep::Substitute { reason, .. } = step
+                && reason.is_data_policy()
+                && !reasons.contains(&reason)
+            {
+                reasons.push(reason);
+            }
+        }
+        reasons
+    }
+
     fn push(&mut self, step: TraceStep) {
         self.steps.push(step);
     }
@@ -442,8 +563,37 @@ pub struct Resolution {
     pub trace: Trace,
 }
 
+impl Resolution {
+    /// The same choice, for a host that resolved the role again after `error`,
+    /// with more providers available. Its trace starts with the steps of the
+    /// resolution that failed, so it also says why no provider could serve the
+    /// role then (#1458).
+    #[must_use]
+    pub fn after(mut self, error: &ResolveError) -> Self {
+        let mut trace = error.trace().clone();
+        // The error of a rejected pin has the reason, and its trace does not.
+        if let ResolveError::OverrideRejected {
+            role,
+            provider,
+            reason,
+            ..
+        } = error
+        {
+            trace.push(TraceStep::Skip {
+                role: role.clone(),
+                provider: provider.clone(),
+                reason: reason.clone(),
+            });
+        }
+        trace.steps.append(&mut self.trace.steps);
+        self.trace = trace;
+        self
+    }
+}
+
 /// Why a role could not be resolved. Every variant carries the trace up to
-/// the failure.
+/// the failure. The message is one line, whatever the names in it hold,
+/// because a checkout's configuration can supply them.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ResolveError {
     /// A role, or a fallback named by one, is not defined.
@@ -457,7 +607,10 @@ pub enum ResolveError {
         trace: Trace,
     },
     /// The fallback chain returns to a role already tried.
-    #[error("fallback cycle: {}", cycle.iter().map(RoleId::as_str).collect::<Vec<_>>().join(" -> "))]
+    #[error(
+        "fallback cycle: {}",
+        Escaped::line(cycle.iter().map(RoleId::as_str).collect::<Vec<_>>().join(" -> "))
+    )]
     FallbackCycle {
         /// The roles in the cycle, starting and ending with the repeated one.
         cycle: Vec<RoleId>,
@@ -466,7 +619,12 @@ pub enum ResolveError {
     },
     /// A session override pins a role to a provider and model that cannot
     /// serve it.
-    #[error("session override for role `{role}` on {provider} cannot serve it: {reason}")]
+    #[error(
+        "session override for role `{}` on {} cannot serve it: {}",
+        Escaped::line(role),
+        Escaped::line(provider),
+        Escaped::line(reason)
+    )]
     OverrideRejected {
         /// The pinned role.
         role: RoleId,
@@ -478,7 +636,12 @@ pub enum ResolveError {
         trace: Trace,
     },
     /// No provider could serve the role or any role in its fallback chain.
-    #[error("no provider can serve role `{role}` or its fallbacks")]
+    /// The message gives each reason that comes from a data policy.
+    #[error(
+        "no provider can serve role `{}` or its fallbacks{}",
+        Escaped::line(role),
+        Escaped::line(policy_reasons(trace))
+    )]
     Unresolved {
         /// The role that was asked for.
         role: RoleId,
@@ -500,8 +663,19 @@ impl ResolveError {
     }
 }
 
+/// The data policy reasons of `trace`, to end the message of an error with.
+fn policy_reasons(trace: &Trace) -> String {
+    let reasons = trace.data_policy_reasons();
+    if reasons.is_empty() {
+        return String::new();
+    }
+    let reasons: Vec<_> = reasons.iter().map(ToString::to_string).collect();
+    format!(": {}", reasons.join("; "))
+}
+
 fn unknown_role(role: &RoleId, referenced_by: Option<&RoleId>) -> String {
-    match referenced_by {
+    let role = Escaped::line(role);
+    match referenced_by.map(Escaped::line) {
         Some(by) => format!("role `{role}`, the fallback of `{by}`, is not defined"),
         None => format!("role `{role}` is not defined"),
     }
@@ -519,8 +693,8 @@ fn join(providers: &[ProviderId]) -> String {
 ///
 /// ```
 /// use std::collections::{BTreeMap, BTreeSet};
-/// use verona_roles::prefs::ProviderId;
 /// use verona_roles::resolve::{ModelInfo, Resolver, ResolverInput};
+/// use verona_types::ProviderId;
 ///
 /// // A role nobody wrote code for, defined entirely in data.
 /// let input: ResolverInput = toml::from_str(r#"
@@ -565,7 +739,8 @@ impl fmt::Debug for Resolver<'_> {
 /// A provider and model that passed every check.
 struct Choice<'a> {
     provider: &'a ProviderId,
-    model: &'a ModelId,
+    /// The model's id, also when the preference or the override has an alias.
+    model: ModelId,
     source: PreferenceSource,
     known_model: bool,
     preference: Option<&'a RolePreference>,
@@ -669,7 +844,7 @@ impl<'a> Resolver<'a> {
     fn pinned(
         &self,
         role: &RoleId,
-        kind: RoleKind,
+        kind: ModelKind,
         requirements: &RoleRequirements,
         session: &'a SessionOverride,
         trace: &mut Trace,
@@ -680,15 +855,16 @@ impl<'a> Resolver<'a> {
             model: session.model.clone(),
         });
         self.availability_of(&session.provider)?;
-        let known_model = self.check(&session.provider, &session.model, kind, requirements)?;
+        let (model, known_model) =
+            self.check(&session.provider, &session.model, kind, requirements)?;
         // The provider's own tuning still applies when it names the same model.
         let preference = self
             .preference(&session.provider, role)
             .map(|(pref, _)| pref)
-            .filter(|pref| pref.model == session.model);
+            .filter(|pref| self.id_of(&session.provider, &pref.model) == model);
         Ok(Choice {
             provider: &session.provider,
-            model: &session.model,
+            model,
             source: PreferenceSource::SessionOverride,
             known_model,
             preference,
@@ -700,7 +876,7 @@ impl<'a> Resolver<'a> {
     fn first_provider(
         &self,
         role: &RoleId,
-        kind: RoleKind,
+        kind: ModelKind,
         requirements: &RoleRequirements,
         providers: &[&'a ProviderId],
         trace: &mut Trace,
@@ -710,10 +886,23 @@ impl<'a> Resolver<'a> {
                 let (preference, source) = self
                     .preference(provider, role)
                     .ok_or(SkipReason::NoPreference)?;
-                let known_model = self.check(provider, &preference.model, kind, requirements)?;
+                let mut checked = self.check(provider, &preference.model, kind, requirements);
+                if let Err(reason) = &checked
+                    && reason.is_data_policy()
+                    && let Some(substitute) = &preference.policy_substitute
+                {
+                    trace.push(TraceStep::Substitute {
+                        role: role.clone(),
+                        provider: provider.clone(),
+                        model: substitute.clone(),
+                        reason: reason.clone(),
+                    });
+                    checked = self.check(provider, substitute, kind, requirements);
+                }
+                let (model, known_model) = checked?;
                 Ok(Choice {
                     provider,
-                    model: &preference.model,
+                    model,
                     source,
                     known_model,
                     preference: Some(preference),
@@ -747,21 +936,35 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// Checks a provider's model against a role. Returns whether the catalog
-    /// knows the model.
+    /// The id to send for the model that a preference or an override names. A
+    /// name that the catalog does not know can still be an id.
+    fn id_of(&self, provider: &ProviderId, name: &ModelId) -> ModelId {
+        self.catalog
+            .model_id(provider, name)
+            .unwrap_or_else(|| name.clone())
+    }
+
+    /// Checks a provider's model against the provider's data policy and a
+    /// role. Returns the model's id and whether the catalog knows the model.
+    /// Every check is about that id, because the request goes out with it.
+    ///
+    /// The policy is the reason for a model that is known to break it, even if
+    /// the catalog lacks the model. For a model without a record, any other
+    /// reason comes first, because a misspelled id has no record either.
     fn check(
         &self,
         provider: &ProviderId,
-        model: &ModelId,
-        kind: RoleKind,
+        name: &ModelId,
+        kind: ModelKind,
         requirements: &RoleRequirements,
-    ) -> Result<bool, SkipReason> {
+    ) -> Result<(ModelId, bool), SkipReason> {
+        let model = &self.id_of(provider, name);
         if let Availability::Unavailable { reason } =
             self.availability.model_availability(provider, model, kind)
         {
             return Err(SkipReason::Unavailable { detail: reason });
         }
-        match self.catalog.model_info(provider, model) {
+        let fits = match self.catalog.model_info(provider, model) {
             None if requirements.is_empty() => Ok(false),
             None => Err(SkipReason::UnknownModel {
                 model: model.clone(),
@@ -777,7 +980,25 @@ impl<'a> Resolver<'a> {
                     })
                 }
             }
-        }
+        };
+        let known = match self.ruled_out(provider, model) {
+            Some(conflict) if conflict.needs.is_some() || fits.is_ok() => {
+                return Err(SkipReason::DataRetention(Box::new(conflict)));
+            }
+            Some(_) | None => fits?,
+        };
+        Ok((model.clone(), known))
+    }
+
+    /// Why the data policy of `provider` rules out `model`, if it does.
+    fn ruled_out(&self, provider: &ProviderId, model: &ModelId) -> Option<RetentionConflict> {
+        let policy = &self.input.providers.get(provider)?.data_policy;
+        let needs = self.catalog.data_retention(provider, model);
+        (!policy.allows_retention(model, needs)).then(|| RetentionConflict {
+            provider: provider.clone(),
+            model: model.clone(),
+            needs,
+        })
     }
 }
 
@@ -832,7 +1053,8 @@ fn dedup(order: &[ProviderId]) -> Vec<&ProviderId> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::prefs::{Effort, ParamValue};
+    use crate::prefs::ParamValue;
+    use verona_types::ReasoningEffort;
 
     /// A catalog with a large and a small model on two providers.
     ///
@@ -843,11 +1065,11 @@ mod tests {
     /// - `acme/judge`: a decision model.
     fn catalog() -> BTreeMap<(ProviderId, ModelId), ModelInfo> {
         let llm = |tools, vision, reasoning, context| ModelInfo {
-            kind: RoleKind::Llm,
+            kind: ModelKind::Llm,
             tools,
             vision,
             reasoning,
-            context_window: Some(context),
+            context_window: Some(BilledTokens::new(context)),
         };
         BTreeMap::from([
             (
@@ -869,7 +1091,7 @@ mod tests {
             (
                 ("acme".into(), "judge".into()),
                 ModelInfo {
-                    kind: RoleKind::Decision,
+                    kind: ModelKind::Decision,
                     ..ModelInfo::default()
                 },
             ),
@@ -924,12 +1146,43 @@ mod tests {
         input
     }
 
+    /// [`catalog`] with a record that `anthropic/big` needs 30 days of data
+    /// retention and `anthropic/small` none. `anthropic/hidden` needs 30 days
+    /// too, but is not in the catalog.
+    struct Recorded(BTreeMap<(ProviderId, ModelId), ModelInfo>);
+
+    impl ModelCatalog for Recorded {
+        fn model_info(&self, provider: &ProviderId, model: &ModelId) -> Option<ModelInfo> {
+            self.0
+                .model_info(provider, &self.model_id(provider, model)?)
+        }
+
+        /// `large` and `tiny` are aliases of `anthropic/big` and
+        /// `anthropic/small`.
+        fn model_id(&self, provider: &ProviderId, model: &ModelId) -> Option<ModelId> {
+            let id = match (provider.as_str(), model.as_str()) {
+                ("anthropic", "large") => "big",
+                ("anthropic", "tiny") => "small",
+                (_, id) => id,
+            };
+            self.0.model_id(provider, &id.into())
+        }
+
+        fn data_retention(&self, provider: &ProviderId, model: &ModelId) -> Option<Duration> {
+            match (provider.as_str(), model.as_str()) {
+                ("anthropic", "big" | "hidden") => Some(Duration::from_hours(720)),
+                ("anthropic", "small") => Some(Duration::ZERO),
+                _ => None,
+            }
+        }
+    }
+
     fn resolve_with(
         input: &ResolverInput,
         available: &BTreeSet<ProviderId>,
         role: &str,
     ) -> Result<Resolution, ResolveError> {
-        Resolver::new(input, available, &catalog()).resolve(&role.into())
+        Resolver::new(input, available, &Recorded(catalog())).resolve(&role.into())
     }
 
     fn resolve(input: &ResolverInput, role: &str) -> Result<Resolution, ResolveError> {
@@ -967,7 +1220,7 @@ mod tests {
             (res.provider.as_str(), res.model.as_str()),
             ("openai", "big")
         );
-        assert_eq!(res.settings.effort, Some(Effort::Xhigh));
+        assert_eq!(res.settings.effort, Some(ReasoningEffort::Xhigh));
         // Anthropic is first in priority but has no preference for the role.
         assert_eq!(
             res.trace.skipped().collect::<Vec<_>>(),
@@ -986,7 +1239,7 @@ mod tests {
             (res.provider.as_str(), res.model.as_str()),
             ("anthropic", "big")
         );
-        assert_eq!(res.settings.effort, Some(Effort::High));
+        assert_eq!(res.settings.effort, Some(ReasoningEffort::High));
         assert_eq!(res.trace.skipped().count(), 0);
         assert!(matches!(
             res.trace.steps().last(),
@@ -1006,7 +1259,7 @@ mod tests {
             (res.provider.as_str(), res.model.as_str()),
             ("openai", "big")
         );
-        assert_eq!(res.settings.effort, Some(Effort::Medium));
+        assert_eq!(res.settings.effort, Some(ReasoningEffort::Medium));
         assert_eq!(
             res.trace.skipped().collect::<Vec<_>>(),
             [(
@@ -1049,8 +1302,8 @@ mod tests {
                     unmet: vec![
                         Unmet::Vision,
                         Unmet::Context {
-                            required: 120_000,
-                            found: Some(100_000)
+                            required: BilledTokens::new(120_000),
+                            found: Some(BilledTokens::new(100_000))
                         }
                     ],
                 }
@@ -1062,6 +1315,29 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("select openai/big for describer"), "{text}");
+    }
+
+    #[test]
+    fn context_windows_serialize_as_bare_numbers() {
+        let info = catalog()[&("openai".into(), "small".into())];
+        let text = "kind = \"llm\"\ntools = true\nvision = true\nreasoning = false\n\
+                    context_window = 32000\n";
+        assert_eq!(toml::to_string(&info).expect("serializes"), text);
+        assert_eq!(toml::from_str::<ModelInfo>(text).expect("parses"), info);
+
+        let requirements = RoleRequirements {
+            min_context: Some(BilledTokens::new(150_000)),
+            ..RoleRequirements::default()
+        };
+        let text = "tools = false\nvision = false\nreasoning = false\nmin_context = 150000\n";
+        assert_eq!(toml::to_string(&requirements).expect("serializes"), text);
+
+        let [unmet] = info.unmet(ModelKind::Llm, &requirements)[..] else {
+            panic!("only the context falls short");
+        };
+        let text = "requirement = \"context\"\nrequired = 150000\nfound = 32000\n";
+        assert_eq!(toml::to_string(&unmet).expect("serializes"), text);
+        assert_eq!(toml::from_str::<Unmet>(text).expect("parses"), unmet);
     }
 
     #[test]
@@ -1092,8 +1368,8 @@ mod tests {
             Some(&SkipReason::RequirementsUnmet {
                 model: "small".into(),
                 unmet: vec![Unmet::Kind {
-                    required: RoleKind::Decision,
-                    found: RoleKind::Llm
+                    required: ModelKind::Decision,
+                    found: ModelKind::Llm
                 }],
             })
         );
@@ -1206,6 +1482,46 @@ mod tests {
         assert_eq!(err.to_string(), "fallback cycle: b -> c -> b");
     }
 
+    /// A checkout's configuration can name a role, a provider or a model.
+    #[test]
+    fn a_line_break_in_a_name_cannot_add_a_line_to_an_error() {
+        for (settings, expected) in [
+            (
+                "[roles.NAME]\ndescription = ''\nfallback = NAME",
+                r"fallback cycle: a\nb -> a\nb",
+            ),
+            (
+                "[roles.NAME]\ndescription = ''\nfallback = 'none'",
+                r"role `none`, the fallback of `a\nb`, is not defined",
+            ),
+            ("", r"role `a\nb` is not defined"),
+            (
+                "[roles.NAME]\ndescription = ''",
+                r"no provider can serve role `a\nb` or its fallbacks",
+            ),
+            (
+                "[roles.NAME]\ndescription = ''\n\
+                 [overrides.NAME]\nprovider = NAME\nmodel = NAME",
+                r"session override for role `a\nb` on a\nb cannot serve it: unavailable",
+            ),
+            (
+                "[roles.NAME]\ndescription = ''\nrequirements = { tools = true }\n\
+                 [overrides.NAME]\nprovider = 'openai'\nmodel = NAME",
+                r"session override for role `a\nb` on openai cannot serve it: a\nb is not in the catalog",
+            ),
+            (
+                "[roles.NAME]\ndescription = ''\n[providers.openai]\n\
+                 default = { model = NAME }\ndata_policy = { retention = 'zero' }",
+                r"no provider can serve role `a\nb` or its fallbacks: the catalog does not say whether a\nb needs",
+            ),
+        ] {
+            let input = input(&settings.replace("NAME", r#""a\nb""#));
+            let message = resolve(&input, "a\nb").expect_err(expected).to_string();
+            assert!(message.starts_with(expected), "{message}");
+            assert_eq!(message.lines().count(), 1, "{message}");
+        }
+    }
+
     #[test]
     fn role_that_falls_back_to_itself_is_a_cycle() {
         let input = input(
@@ -1289,7 +1605,7 @@ mod tests {
             (res.provider.as_str(), res.model.as_str()),
             ("openai", "small")
         );
-        assert_eq!(res.settings.effort, Some(Effort::Minimal));
+        assert_eq!(res.settings.effort, Some(ReasoningEffort::Minimal));
         assert!(matches!(
             res.trace.steps().last(),
             Some(TraceStep::Select {
@@ -1299,7 +1615,7 @@ mod tests {
         ));
         // A role the provider names still uses its own preference.
         let main = resolve(&input, "main").expect("resolves");
-        assert_eq!(main.settings.effort, Some(Effort::Medium));
+        assert_eq!(main.settings.effort, Some(ReasoningEffort::Medium));
     }
 
     #[test]
@@ -1349,7 +1665,7 @@ mod tests {
         // role's defaults win over its fallbacks', and the preference's
         // parameters win over every role default.
         let res = resolve(&input(""), "summarizer").expect("resolves");
-        assert_eq!(res.settings.effort, Some(Effort::High));
+        assert_eq!(res.settings.effort, Some(ReasoningEffort::High));
         assert_eq!(
             res.settings.params,
             Params::from([
@@ -1375,7 +1691,7 @@ mod tests {
             ("openai", "big")
         );
         // OpenAI's own preference names the same model, so its effort holds.
-        assert_eq!(res.settings.effort, Some(Effort::Medium));
+        assert_eq!(res.settings.effort, Some(ReasoningEffort::Medium));
         assert_eq!(
             res.settings.params["max_output_tokens"],
             ParamValue::Integer(64000)
@@ -1406,7 +1722,7 @@ mod tests {
             "#,
         );
         let res = resolve(&input, "main").expect("resolves");
-        assert_eq!(res.settings.effort, Some(Effort::Max));
+        assert_eq!(res.settings.effort, Some(ReasoningEffort::Max));
         assert_eq!(res.settings.params["temperature"], ParamValue::Float(1.0));
     }
 
@@ -1440,6 +1756,264 @@ mod tests {
                 reason: SkipReason::Unavailable { .. },
                 ..
             }
+        ));
+    }
+
+    #[test]
+    fn a_choice_after_a_failed_resolution_says_first_why_that_one_failed() {
+        let pin = "[overrides.main]\nprovider = 'openai'\nmodel = 'big'";
+        let role =
+            "role main (llm, requires tools, reasoning): try [anthropic, openai] (global priority)";
+        let pinned = "  session override pins main to openai/big";
+        for (extra, expected) in [
+            (
+                "",
+                &[
+                    role,
+                    "  skip anthropic: unavailable (no credentials)",
+                    "  skip openai: unavailable (no credentials)",
+                    role,
+                    "  skip anthropic: unavailable (no credentials)",
+                    "  select openai/big for main (role preference)",
+                ][..],
+            ),
+            (
+                pin,
+                &[
+                    role,
+                    pinned,
+                    "  skip openai: unavailable (no credentials)",
+                    role,
+                    pinned,
+                    "  select openai/big for main (session override)",
+                ],
+            ),
+        ] {
+            let input = input(extra);
+            let error = resolve_with(&input, &BTreeSet::new(), "main").expect_err("no provider");
+            let openai = BTreeSet::from([ProviderId::from("openai")]);
+            let choice = resolve_with(&input, &openai, "main").expect("openai serves it");
+            let after = choice.clone().after(&error);
+            assert_eq!(after.trace.to_string(), expected.join("\n"));
+            let trace = after.trace.clone();
+            assert_eq!(after, Resolution { trace, ..choice });
+        }
+    }
+
+    /// What [`SkipReason::DataRetention`] says about a model of `provider`.
+    fn retention_reason(provider: &str, model: &str, needs: Option<Duration>) -> SkipReason {
+        SkipReason::DataRetention(Box::new(RetentionConflict {
+            provider: provider.into(),
+            model: model.into(),
+            needs,
+        }))
+    }
+
+    const DAYS_30: Option<Duration> = Some(Duration::from_hours(720));
+    const ZERO: &str = "[providers.anthropic.data_policy]\nretention = 'zero'\n";
+
+    #[test]
+    fn a_policy_skips_a_model_that_needs_retention_and_says_why() {
+        let res = resolve(&input(ZERO), "main").expect("resolves");
+        assert_eq!(
+            (res.provider.as_str(), res.model.as_str()),
+            ("openai", "big")
+        );
+        let reason = retention_reason("anthropic", "big", DAYS_30);
+        assert_eq!(
+            res.trace.skipped().collect::<Vec<_>>(),
+            [(
+                &RoleId::from("main"),
+                &ProviderId::from("anthropic"),
+                &reason
+            )]
+        );
+        assert_eq!(res.trace.data_policy_reasons(), [&reason]);
+        assert_eq!(
+            reason.to_string(),
+            "big needs 30-day data retention, which providers.anthropic.data_policy.retention = \
+             \"zero\" rules out unless providers.anthropic.data_policy.zero_retention_models \
+             lists the model"
+        );
+        // A model that needs none still serves its role.
+        let utility = resolve(&input(ZERO), "utility").expect("resolves");
+        assert_eq!(utility.model.as_str(), "small");
+        assert_eq!(utility.provider.as_str(), "anthropic");
+        assert_eq!(
+            utility.trace.data_policy_reasons(),
+            Vec::<&SkipReason>::new()
+        );
+    }
+
+    #[test]
+    fn without_a_policy_retention_does_not_matter() {
+        for extra in [
+            "",
+            "[providers.anthropic.data_policy]\nretention = 'standard'\n",
+        ] {
+            let res = resolve(&input(extra), "main").expect("resolves");
+            assert_eq!(res.provider.as_str(), "anthropic");
+            assert_eq!(res.trace, resolve(&input(""), "main").expect("main").trace);
+        }
+    }
+
+    #[test]
+    fn an_approved_model_serves_its_role_under_the_policy() {
+        let approved = format!("{ZERO}zero_retention_models = ['big']\n");
+        let res = resolve(&input(&approved), "main").expect("resolves");
+        assert_eq!(res.provider.as_str(), "anthropic");
+        assert_eq!(res.trace.data_policy_reasons(), Vec::<&SkipReason>::new());
+    }
+
+    #[test]
+    fn an_alias_gives_the_id_that_the_provider_knows() {
+        // `large` is an alias of `big`, for a preference and for an override.
+        let preferred = "[providers.anthropic.roles.main]\nmodel = 'large'\neffort = 'high'\n";
+        let named = |text: &str| -> ResolverInput {
+            let mut input = input("");
+            let extra: ResolverInput = toml::from_str(text).expect("input parses");
+            input.overrides = extra.overrides;
+            for (provider, prefs) in extra.providers {
+                let known = input
+                    .providers
+                    .get_mut(&provider)
+                    .expect("a known provider");
+                known.data_policy = prefs.data_policy;
+                known.roles.extend(prefs.roles);
+            }
+            input
+        };
+        let pin = "[overrides.main]\nprovider = 'anthropic'\nmodel = 'large'\n";
+        for text in [preferred, pin, &format!("{preferred}{pin}")] {
+            let res = resolve(&named(text), "main").expect("resolves");
+            assert_eq!(res.provider.as_str(), "anthropic", "{text}");
+            assert_eq!(res.model.as_str(), "big", "{text}");
+            // The preference tunes the model by either name.
+            assert_eq!(res.settings.effort, Some(ReasoningEffort::High), "{text}");
+            assert!(
+                matches!(res.trace.steps().last(), Some(TraceStep::Select { model, .. })
+                    if model.as_str() == "big"),
+                "{text}"
+            );
+        }
+
+        // The policy is about the model, so its alias neither avoids the rule
+        // nor approves the model.
+        for policy in [ZERO, &format!("{ZERO}zero_retention_models = ['large']\n")] {
+            let error = resolve(&named(&format!("{policy}{pin}")), "main").expect_err("refused");
+            let ResolveError::OverrideRejected { reason, .. } = error else {
+                panic!("{error:?}");
+            };
+            assert_eq!(reason, retention_reason("anthropic", "big", DAYS_30));
+        }
+        let approved = format!("{ZERO}zero_retention_models = ['big']\n{pin}");
+        let res = resolve(&named(&approved), "main").expect("resolves");
+        assert_eq!(res.model.as_str(), "big");
+    }
+
+    #[test]
+    fn a_model_without_a_record_is_ruled_out_and_the_reason_says_so() {
+        let zero = "[providers.openai.data_policy]\nretention = 'zero'\n";
+        let available = BTreeSet::from([ProviderId::from("openai")]);
+        let err = resolve_with(&input(zero), &available, "main").expect_err("no record");
+        let reason = retention_reason("openai", "big", None);
+        assert_eq!(err.trace().data_policy_reasons(), [&reason]);
+        assert_eq!(
+            reason.to_string(),
+            "the catalog does not say whether big needs data retention, so \
+             providers.openai.data_policy.retention = \"zero\" rules it out unless \
+             providers.openai.data_policy.zero_retention_models lists the model"
+        );
+        let listed = format!("{zero}zero_retention_models = ['big']\n");
+        let res = resolve_with(&input(&listed), &available, "main").expect("resolves");
+        assert_eq!(res.provider.as_str(), "openai");
+    }
+
+    #[test]
+    fn the_policy_is_the_reason_only_where_it_decides() {
+        let refused = |model: &str| {
+            let pin =
+                format!("{ZERO}[overrides.main]\nprovider = 'anthropic'\nmodel = '{model}'\n");
+            match resolve(&input(&pin), "main").expect_err("refused") {
+                ResolveError::OverrideRejected { reason, .. } => reason,
+                other => panic!("expected a rejected override, got {other:?}"),
+            }
+        };
+        // A record counts even for a model that the catalog lacks.
+        assert_eq!(
+            refused("hidden"),
+            retention_reason("anthropic", "hidden", DAYS_30)
+        );
+        // A misspelled id has no record, but the policy is not what is wrong.
+        assert_eq!(
+            refused("bgi"),
+            SkipReason::UnknownModel {
+                model: "bgi".into()
+            }
+        );
+        // Nor is it for a model that fails the role's requirements.
+        assert!(matches!(
+            refused("small"),
+            SkipReason::RequirementsUnmet { .. }
+        ));
+    }
+
+    #[test]
+    fn a_substitute_serves_the_role_when_the_policy_rules_out_the_preferred_model() {
+        let with = |substitute: &str, policy: &str| {
+            let extra = format!(
+                "[roles.draft]\ndescription = 'Drafts.'\nrequirements = {{ tools = true }}\n\
+                 [providers.anthropic.roles.draft]\nmodel = 'big'\neffort = 'high'\n\
+                 policy_substitute = '{substitute}'\nparams = {{ temperature = 0.5 }}\n{policy}"
+            );
+            resolve(&input(&extra), "draft")
+        };
+        let plain = with("small", "").expect("resolves");
+        assert_eq!(plain.model.as_str(), "big");
+
+        let res = with("small", ZERO).expect("resolves");
+        assert_eq!(
+            (res.provider.as_str(), res.model.as_str()),
+            ("anthropic", "small")
+        );
+        assert_eq!(res.settings, plain.settings);
+        assert_eq!(res.trace.skipped().count(), 0);
+        assert_eq!(
+            res.trace.to_string(),
+            "role draft (llm, requires tools): try [anthropic, openai] (global priority)\n  \
+             try anthropic/small instead: big needs 30-day data retention, which \
+             providers.anthropic.data_policy.retention = \"zero\" rules out unless \
+             providers.anthropic.data_policy.zero_retention_models lists the model\n  \
+             select anthropic/small for draft (role preference)"
+        );
+
+        // The substitute must meet the policy too.
+        let err = with("hidden", ZERO).expect_err("nothing serves it");
+        assert_eq!(
+            err.trace().skipped().next().map(|(_, _, reason)| reason),
+            Some(&retention_reason("anthropic", "hidden", DAYS_30))
+        );
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "no provider can serve role `draft` or its fallbacks: {}; {}",
+                retention_reason("anthropic", "big", DAYS_30),
+                retention_reason("anthropic", "hidden", DAYS_30)
+            )
+        );
+    }
+
+    #[test]
+    fn a_substitute_does_not_replace_a_model_that_fails_for_another_reason() {
+        let input = input(&format!(
+            "[roles.seer]\nrequirements = {{ vision = true }}\n\
+             [providers.anthropic.roles.seer]\nmodel = 'small'\npolicy_substitute = 'big'\n\
+             {ZERO}"
+        ));
+        let err = resolve(&input, "seer").expect_err("small has no vision");
+        assert!(matches!(
+            err.trace().skipped().next(),
+            Some((_, _, SkipReason::RequirementsUnmet { .. }))
         ));
     }
 

@@ -1,9 +1,6 @@
 //! Offline Vertex exchanges through the normal provider boundary (#223).
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use google_cloud_auth::{
     credentials::{CredentialsProvider, EntityTag},
@@ -17,11 +14,13 @@ use verona_content::{
     item::{Item, Role},
 };
 use verona_provider::{
-    adapter::{Change, Secret},
+    adapter::Change,
     event::{DecodedResponse, ResponseAccumulator, StopReason},
-    http::ProxyConfig,
+    http::{HttpError, HttpStatusError, ProxyConfig},
     request::{Provenance, RequestItem, ToolDefinition, ToolLoad},
 };
+use verona_types::secret::Secret;
+use verona_types::{BilledTokens, MediaType, error::ErrorChain};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{header, method, path},
@@ -67,10 +66,26 @@ impl CredentialsProvider for Rotating {
     }
 }
 
+fn project() -> GcpProject {
+    GcpProject::new(PROJECT).expect("project ID")
+}
+
+fn location(name: &str) -> Location {
+    Location::new(name).expect("location")
+}
+
 fn local(server: &MockServer, credentials: impl Into<GoogleCredentials>) -> Vertex {
+    local_project(server, &project(), credentials)
+}
+
+fn local_project(
+    server: &MockServer,
+    project: &GcpProject,
+    credentials: impl Into<GoogleCredentials>,
+) -> Vertex {
     let mut vertex = Vertex::with_credentials(
-        PROJECT,
-        "us-central1",
+        project,
+        &location("us-central1"),
         credentials.into(),
         HttpConfig {
             proxy: ProxyConfig::Disabled,
@@ -92,7 +107,7 @@ fn to_loopback(client: &mut Vertex, origin: &str) {
 
 fn question(model: &str) -> CanonicalRequest {
     let mut request = CanonicalRequest::new(model);
-    request.output.max_output_tokens = Some(1024);
+    request.output.max_output_tokens = Some(BilledTokens::new(1024));
     request.preamble.tools.push(ToolDefinition::function(
         "declaration",
         "read",
@@ -122,7 +137,7 @@ fn prepare(client: &Vertex, request: &CanonicalRequest) -> (LoweredRequest, Valu
 }
 
 async fn send(client: &Vertex, request: LoweredRequest) -> Result<DecodedResponse, ProviderError> {
-    let mut stream = client.stream(request, Credentials::None, CancelToken::new());
+    let mut stream = client.stream(request, Credentials::None, CancellationToken::new());
     let mut response = ResponseAccumulator::new();
     while let Some(event) = stream.try_next().await? {
         response.apply(&event).expect("canonical events");
@@ -162,16 +177,16 @@ async fn exchange(model: &str, operation: &str, call: &str, answer: &str) {
         assert_eq!(value["tools"][0]["functionDeclarations"][0]["name"], "read");
     }
     let reply = send(&client, first.clone()).await.expect("call response");
-    assert_eq!(reply.model.as_deref(), Some(model));
+    assert_eq!(reply.model, Some(model.into()));
     assert_eq!(reply.stop, Some(StopReason::ToolUse));
-    assert_eq!(reply.usage.input_tokens, Some(40));
-    assert_eq!(reply.usage.output_tokens, Some(10));
+    assert_eq!(reply.usage.input_tokens, Some(BilledTokens::new(40)));
+    assert_eq!(reply.usage.output_tokens, Some(BilledTokens::new(10)));
     assert!(
         reply
             .blocks
             .iter()
             .any(|b| matches!(b, ContentBlock::ToolCall(c)
-        if c.id=="read-01" && c.name=="read" && c.arguments==json!({"path":"file.txt"})))
+        if c.id.as_str()=="read-01" && c.name.as_str()=="read" && c.arguments==json!({"path":"file.txt"})))
     );
 
     let stored = serde_json::to_vec(&reply.blocks).expect("store call");
@@ -189,6 +204,13 @@ async fn exchange(model: &str, operation: &str, call: &str, answer: &str) {
     if model == CLAUDE {
         assert_eq!(value["messages"][2]["content"][0]["tool_use_id"], "read-01");
     } else {
+        let binding = reply
+            .blocks
+            .iter()
+            .find_map(ContentBlock::binding)
+            .expect("signed Gemini thought");
+        assert_eq!(binding.provider, *verona_types::GOOGLE_NAMESPACE);
+        assert_eq!(second.adapter.id.as_str(), "vertex");
         assert_eq!(
             value["contents"][1]["parts"][0]["thoughtSignature"],
             "c2lnbmF0dXJlLTE="
@@ -275,6 +297,10 @@ fn credentials_file(origin: &str) -> String {
 // A fresh process isolates ADC discovery without modifying global environment
 // variables in the test runner. Both OAuth and the inference URL are loopback.
 #[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test reruns itself in a child process to isolate ADC discovery"
+)]
 async fn sdk_application_default_credentials() {
     const CHILD: &str = "VERONA_VERTEX_TEST_PORT";
     const FILE: &str = "GOOGLE_APPLICATION_CREDENTIALS";
@@ -283,7 +309,7 @@ async fn sdk_application_default_credentials() {
         let origin = format!("http://127.0.0.1:{port}");
         let file = std::env::var_os(FILE).expect("fixture path");
         assert!(std::fs::read_to_string(file).is_ok_and(|text| text == credentials_file(&origin)));
-        let mut vertex = Vertex::new(PROJECT, "global").expect("ADC");
+        let mut vertex = Vertex::new(&project(), &location("global")).expect("ADC");
         to_loopback(&mut vertex, &origin);
         let (prepared, _) = prepare(&vertex, &question(GEMINI));
         let reply = send(&vertex, prepared).await.expect("authorized response");
@@ -343,7 +369,9 @@ fn locations_select_only_the_documented_google_hosts() {
         ("eu", "aiplatform.eu.rep.googleapis.com"),
         ("europe-west4", "europe-west4-aiplatform.googleapis.com"),
     ] {
-        let root = endpoint::root("123456789012", location).expect("project number");
+        let number = GcpProject::new("123456789012").expect("project number");
+        let location = Location::new(location).expect("location");
+        let root = endpoint::root(&number, &location).expect("root");
         let model = ModelId::new("claude-haiku-4-5@20251001");
         let url = Publisher::for_model(&model)
             .expect("dated model")
@@ -366,8 +394,214 @@ fn locations_select_only_the_documented_google_hosts() {
         "-leading",
         "trailing-",
     ] {
-        assert!(endpoint::root(bad, "global").is_err());
-        assert!(endpoint::root(PROJECT, bad).is_err());
+        assert!(matches!(GcpProject::new(bad), Err(ClientError::Project)));
+        assert!(matches!(Location::new(bad), Err(ClientError::Location)));
+    }
+}
+
+/// reqwest's error for this proxy quotes the whole URL.
+#[test]
+fn a_transport_that_cannot_be_built_does_not_show_a_proxy_password() {
+    let config = HttpConfig {
+        proxy: ProxyConfig::Url("user:private@proxy.example:99999".into()),
+        ..HttpConfig::default()
+    };
+    let error = Vertex::with_credentials(
+        &project(),
+        &location("global"),
+        Rotating::default().into(),
+        config,
+    )
+    .expect_err("a refused transport");
+    let shown = format!("{error:?} {}", ErrorChain::new(&error));
+    assert!(!shown.contains("private"), "{shown}");
+}
+
+#[test]
+fn projects_and_locations_keep_the_documented_lengths_and_characters() {
+    let id = |len: usize| format!("a{}", "1".repeat(len - 1));
+    let number = |len: usize| "1".repeat(len);
+    for good in [
+        id(6),
+        id(30),
+        number(1),
+        number(20),
+        PROJECT.into(),
+        // A valid project ID that is also a location name: only the types
+        // keep the two arguments of `Vertex::new` apart.
+        "global".into(),
+        // A project ID goes into the URL path, not the host, so the reserved
+        // hyphens a location refuses are fine here.
+        "ab--cd".into(),
+        "xn--project".into(),
+    ] {
+        assert_eq!(
+            GcpProject::new(good.as_str()).expect("project").as_str(),
+            good
+        );
+    }
+    for bad in [
+        id(5),
+        id(31),
+        number(21),
+        "1-project".into(),
+        "Fixture-project".into(),
+        "fixture_project".into(),
+        "fixture-project-".into(),
+        " fixture-project".into(),
+    ] {
+        assert!(
+            matches!(GcpProject::new(bad.as_str()), Err(ClientError::Project)),
+            "{bad}"
+        );
+    }
+    for good in [
+        id(1),
+        id(52),
+        "us".into(),
+        "eu".into(),
+        "us-central1".into(),
+    ] {
+        assert_eq!(
+            Location::new(good.as_str()).expect("location").to_string(),
+            good
+        );
+    }
+    for bad in [
+        id(53),
+        "US".into(),
+        "1us".into(),
+        "us_central1".into(),
+        "us-central1-".into(),
+        "us central1".into(),
+        "xn--0".into(),
+        "xn--us-central1".into(),
+        "ab--c".into(),
+    ] {
+        assert!(
+            matches!(Location::new(bad.as_str()), Err(ClientError::Location)),
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        "global".parse::<Location>().expect("parse"),
+        location("global")
+    );
+    assert_eq!(PROJECT.parse::<GcpProject>().expect("parse"), project());
+}
+
+/// Model ids by the publisher each selects, or `None` for one that is refused.
+const PUBLISHERS: &[(Option<Publisher>, &[&str])] = &[
+    (
+        Some(Publisher::Claude),
+        &[
+            "claude-sonnet-4-6",
+            "claude-3.7-sonnet",
+            "claude-haiku-4-5@20251001",
+            "claude-3-5-sonnet-v2@20241022",
+            "claude-sonnet-4-5-20250929",
+            "claude-sonnet-4-5-20250929@20250929",
+            "claude-3-5-sonnet-latest",
+            "claude-opus-4-6-v1",
+            "claude-Opus_4",
+            "claude-4",
+            // `ModelIdParts` reads a platform prefix in these.
+            "claude-sonnet.x",
+            "claude-sonnet.x@20250101",
+            "claude-sonnet.claude-opus-4",
+            "claude-sonnet.gemini-pro",
+        ],
+    ),
+    (
+        Some(Publisher::Gemini),
+        &[
+            "gemini-2.5-flash",
+            "gemini-flash-latest",
+            "gemini-2.0-flash-001",
+            "gemini-Pro_1",
+            "gemini-flash.x",
+            "gemini-flash.gemini-pro",
+            "gemini-flash.claude-opus-4",
+        ],
+    ),
+    (
+        None,
+        &[
+            // No family, another one, or nothing after it.
+            "",
+            "-",
+            "claude",
+            "gemini",
+            "claude-",
+            "gemini-",
+            "-claude-sonnet-4-6",
+            "Claude-sonnet-4-6",
+            "Gemini-2.5-flash",
+            "claudes-sonnet-4-6",
+            "claude3-sonnet",
+            "gpt-5",
+            "mistral-large@20240701",
+            // The name after the family starts with a letter or digit.
+            "claude--sonnet",
+            "claude-.x",
+            "claude-_x",
+            "claude-@20250101",
+            "gemini--flash",
+            "gemini-.x",
+            "gemini-@20250101",
+            // A Claude version is one 8-digit date; Gemini has none.
+            "claude-haiku-4-5@",
+            "claude-haiku-4-5@2025100",
+            "claude-haiku-4-5@202510011",
+            "claude-haiku-4-5@2025100x",
+            "claude-haiku-4-5@latest",
+            "claude-haiku-4-5@20251001@20251001",
+            "claude-haiku-4-5@\u{661}\u{661}\u{661}\u{661}",
+            "claude-sonnet-4-5-20250929@latest",
+            "claude-sonnet.x@latest",
+            "claude@20251001-x",
+            "gemini-2.5-flash@20251001",
+            "gemini-2.5-flash@",
+            "gemini-flash.x@20251001",
+            // Routing and platform prefixes belong to other providers and
+            // to resource names.
+            "anthropic/claude-sonnet-4-6",
+            "google/gemini-2.5-flash",
+            "publishers/anthropic/models/claude-sonnet-4-6",
+            "publishers/google/models/gemini-2.5-flash",
+            "claude-x/claude-sonnet-4-6",
+            "anthropic.claude-sonnet-4-6",
+            "us.anthropic.claude-sonnet-4-6",
+            "google.gemini-2.5-flash",
+            "claude.claude-sonnet-4-6",
+            "gemini.gemini-2.5-flash",
+            // Characters outside the set allowed in the URL path segment.
+            "claude-sonnet-4-6:thinking",
+            "claude-opus-4-6-v1:0",
+            "claude-sonnet:x@20250101",
+            "claude-sonnet 4",
+            "claude-sonnet%2F4",
+            "claude-sonnet?x",
+            "claude-sonnet#x",
+            "claude-sonnet\\x",
+            "claude-sonnet\n",
+            "claude-sonn\u{e9}t",
+            "claude-\u{e9}",
+            "claude-sonnet/../x",
+            "gemini-2.5-flash:x",
+            "gemini-2.5-flash?x",
+            "gemini-2.5-flash/x",
+            "gemini-fl\u{e4}sh",
+        ],
+    ),
+];
+
+#[test]
+fn model_ids_select_a_publisher_only_in_the_checked_forms() {
+    for &(publisher, ids) in PUBLISHERS {
+        for &id in ids {
+            assert_eq!(Publisher::for_model(&ModelId::new(id)), publisher, "{id:?}");
+        }
     }
 }
 
@@ -377,12 +611,26 @@ proptest! {
         text in ".{0,60}", separator in prop::sample::select(vec!["/", "?", "#", ":", "%", "@@", "\\", "\n"]),
     ) {
         let input = format!("{text}{separator}");
-        prop_assert!(endpoint::root(&input, "global").is_err());
-        prop_assert!(endpoint::root(PROJECT, &input).is_err());
+        prop_assert!(GcpProject::new(input.as_str()).is_err());
+        prop_assert!(Location::new(input.as_str()).is_err());
         for model in [CLAUDE, GEMINI] {
             let changed = ModelId::new(format!("{model}{input}"));
             prop_assert!(Publisher::for_model(&changed).is_none());
         }
+    }
+
+    #[test]
+    fn every_checked_location_names_a_google_host(name in "[a-z]([a-z0-9-]{0,50}[a-z0-9])?") {
+        // Reserved labels such as `xn--0` are refused; see the unit test above.
+        prop_assume!(name.get(2..4) != Some("--"));
+        let location = Location::new(name.as_str()).expect("checked location");
+        let root = endpoint::root(&project(), &location).expect("root");
+        prop_assert_eq!(root.scheme(), "https");
+        prop_assert!(root.host_str().is_some_and(|host| host.ends_with(".googleapis.com")));
+        prop_assert_eq!(
+            root.path(),
+            format!("/v1/projects/{PROJECT}/locations/{name}/publishers")
+        );
     }
 }
 
@@ -433,7 +681,7 @@ async fn only_a_frozen_vertex_request_with_google_authorization_can_send() {
         Err(ProviderError::InvalidRequest(_))
     ));
     let key = Credentials::ApiKey(Secret::new("not-a-google-credential"));
-    let mut stream = client.stream(prepared.clone(), key, CancelToken::new());
+    let mut stream = client.stream(prepared.clone(), key, CancellationToken::new());
     assert!(matches!(
         stream.next().await,
         Some(Err(ProviderError::Auth(_)))
@@ -512,7 +760,36 @@ async fn vertex_context_limits_are_distinct_from_other_bad_requests_and_never_ec
             other => panic!("unexpected {model} error {other:?}"),
         };
         assert_eq!(detail.status, Some(400));
-        assert_eq!(detail.request_id.as_deref(), Some("req-context"));
+        assert_eq!(detail.request_id, Some("req-context".into()));
+    }
+}
+
+#[tokio::test]
+async fn publishers_share_a_quota_only_within_the_project() {
+    use verona_provider::ratelimit::{Limits, RateLimits};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "120"))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let limits = RateLimits::new(Limits::default(), Duration::ZERO);
+    for project in [PROJECT, "second-project"] {
+        let id = GcpProject::new(project).unwrap();
+        let mut client = local_project(&server, &id, Rotating::default());
+        client.http = client.http.with_rate_limits(limits.clone());
+        assert_eq!(client.quota.as_str(), format!("vertex/{project}"));
+        let (claude, _) = prepare(&client, &question(CLAUDE));
+        assert!(matches!(
+            send(&client, claude).await,
+            Err(ProviderError::RateLimited { .. })
+        ));
+        let (gemini, _) = prepare(&client, &question(GEMINI));
+        assert!(matches!(
+            send(&client, gemini).await,
+            Err(ProviderError::Admission(_))
+        ));
     }
 }
 
@@ -542,8 +819,9 @@ async fn failures_preserve_retry_information_without_echoing_or_retrying() {
             ProviderError::RateLimited {
                 detail,
                 retry_after,
+                ..
             } if status == 429 => {
-                assert_eq!(detail.request_id.as_deref(), Some("req-001"));
+                assert_eq!(detail.request_id, Some("req-001".into()));
                 assert_eq!(retry_after, Some(Duration::from_secs(3)));
             }
             ProviderError::InvalidRequest(detail) if status == 307 => {
@@ -553,6 +831,55 @@ async fn failures_preserve_retry_information_without_echoing_or_retrying() {
         }
     }
     assert_eq!(server.received_requests().await.expect("traffic").len(), 2);
+}
+
+#[test]
+fn a_rejection_takes_the_shared_default_for_its_status() {
+    let retry_after = Some(Duration::from_secs(3));
+    for code in 300..=599 {
+        // Only a 400 can mean that the prompt is too long.
+        let message = match code {
+            400 => "private",
+            _ => "prompt is too long: private",
+        };
+        let body = json!({"error": {"message": message}}).to_string();
+        for should_retry in [None, Some(true), Some(false)] {
+            let status = http::StatusCode::from_u16(code).unwrap();
+            let error = protocol::http(HttpError::Status(Box::new(HttpStatusError {
+                status,
+                headers: HeaderMap::new(),
+                request_id: Some("req-001".into()),
+                retry_after,
+                should_retry,
+                body: body.clone(),
+            })));
+            let detail = ErrorDetail {
+                request_id: Some("req-001".into()),
+                ..ErrorDetail::new("Vertex request failed")
+            };
+            let expected = ProviderError::from_status(status, detail, retry_after, should_retry);
+            assert_eq!(error, expected, "{code} {should_retry:?}");
+        }
+    }
+}
+
+#[test]
+fn transport_failures_keep_the_request_id_and_a_fixed_message() {
+    let error = protocol::http(HttpError::IdleTimeout {
+        after: Duration::from_secs(3),
+        request_id: Some("req-001".into()),
+    });
+    let detail = ErrorDetail {
+        request_id: Some("req-001".into()),
+        ..ErrorDetail::new("Vertex transport failed")
+    };
+    assert_eq!(
+        error,
+        ProviderError::Network {
+            detail,
+            should_retry: None
+        }
+    );
 }
 
 #[derive(Debug)]
@@ -575,9 +902,9 @@ impl CredentialsProvider for Pending {
 async fn cancellation_interrupts_sdk_lookup_before_inference() {
     let server = MockServer::start().await;
     let waiting = Arc::new(tokio::sync::Notify::new());
-    let client = local(&server, Pending(waiting.clone()));
+    let client = local(&server, Pending(Arc::clone(&waiting)));
     let (prepared, _) = prepare(&client, &question(GEMINI));
-    let cancel = CancelToken::new();
+    let cancel = CancellationToken::new();
     let mut stream = client.stream(prepared, Credentials::None, cancel.clone());
     let events = tokio::time::timeout(Duration::from_secs(5), async {
         let cancel_pending = async {
@@ -654,11 +981,11 @@ async fn google_managed_claude_loads_manuals_and_keeps_ordinary_system_messages(
     let mut request = question("claude-opus-5-5");
     request.preamble.tools.push(ToolDefinition::function(
         ToolLoad::SEARCH_SOURCE,
-        ToolLoad::SEARCH,
+        "tool_search",
         "find a tool",
         json!({"type":"object"}),
     ));
-    tool_turn(&mut request, ToolLoad::SEARCH, ContentBlock::text("found"));
+    tool_turn(&mut request, "tool_search", ContentBlock::text("found"));
     let load = ToolLoad {
         call_id: "lookup".into(),
         name: "mcp__local__weather".into(),
@@ -704,6 +1031,121 @@ async fn google_managed_claude_loads_manuals_and_keeps_ordinary_system_messages(
         .entry("anthropic".into())
         .or_default()
         .insert("betas".into(), json!(["a-beta", "inline-tools-2026-09-15"]));
+    assert!(matches!(
+        client.lower(&request),
+        Err(LowerError::Unsupported { .. })
+    ));
+}
+
+#[tokio::test]
+async fn google_managed_claude_reports_and_enforces_its_own_request_size() {
+    const LIMIT: usize = 30_000_000;
+    let server = MockServer::start().await;
+    let client = local(&server, Rotating::default());
+    let model = ModelId::new(CLAUDE);
+    let limits = client.capabilities(&model).media_limits.expect("limits");
+    assert_eq!(limits.inline_bytes, LIMIT);
+    let first_party = AnthropicClient::with_http(client.http.clone()).capabilities(&model);
+    let mut first_party = first_party.media_limits.expect("limits");
+    assert_eq!(first_party.inline_bytes, 128 * 1024 * 1024);
+    first_party.inline_bytes = LIMIT;
+    assert_eq!(limits, first_party, "only the size differs");
+
+    let mut request = question(CLAUDE);
+    request
+        .items
+        .push(RequestItem::new("padding", Item::text(Role::User, "a")));
+    let (small, _) = prepare(&client, &request);
+    let mut pad = |bytes: usize| {
+        let text = "a".repeat(1 + bytes - small.body.len());
+        request.items[1].item = Item::text(Role::User, text);
+        request.clone()
+    };
+    let largest = client.lower(&pad(LIMIT)).expect("at the limit");
+    assert_eq!(largest.body.len(), LIMIT);
+    let over = pad(LIMIT + 1);
+    let refused = client.lower(&over).expect_err("above the limit");
+    assert_eq!(
+        refused,
+        LowerError::Unsupported {
+            what: "Vertex Claude request exceeds 30,000,000 bytes".into()
+        }
+    );
+    lower::lower(&over).expect("within the first-party limit");
+}
+
+#[tokio::test]
+async fn google_managed_claude_counts_documents_toward_the_large_image_threshold() {
+    let server = MockServer::start().await;
+    let client = local(&server, Rotating::default());
+    // The header of a GIF of 3,001 by 1 pixels, which is all that lowering reads.
+    let image = ContentBlock::Image(ImageBlock {
+        source: MediaSource::Base64 {
+            media_type: MediaType::IMAGE_GIF,
+            data: "R0lGODlhuQsBAAAAADs=".into(),
+        },
+    });
+    let document = ContentBlock::Document(DocumentBlock {
+        source: MediaSource::Text {
+            media_type: MediaType::TEXT_PLAIN,
+            text: "Notes".into(),
+        },
+        title: None,
+        context: None,
+        enable_citations: false,
+    });
+    let mut request = question(CLAUDE);
+    let content = &mut request.items[0].item.content;
+    content.push(image);
+    content.extend(vec![document.clone(); 19]);
+    client.lower(&request).expect("20 images and documents");
+    request.items[0].item.content.push(document);
+    lower::lower(&request).expect("the Claude API counts one image");
+    let refused = client.lower(&request).expect_err("21 images and documents");
+    assert!(
+        matches!(&refused, LowerError::Unsupported { what }
+            if what.contains("is 3001, above the limit of 3000")),
+        "{refused}"
+    );
+}
+
+#[tokio::test]
+async fn vertex_gemini_keeps_its_own_inline_media_support() {
+    let server = MockServer::start().await;
+    let client = local(&server, Rotating::default());
+    assert_eq!(
+        client.info().version,
+        format!(
+            "v1-messages-{}-gemini-generate-content-v1",
+            lower::ADAPTER_VERSION
+        )
+    );
+    let mut request = question(GEMINI);
+    let capabilities = client.capabilities(&request.model);
+    assert!(capabilities.images && capabilities.documents);
+    let pdf = ContentBlock::Document(DocumentBlock {
+        source: MediaSource::Base64 {
+            media_type: MediaType::APPLICATION_PDF,
+            data: "YQ==".into(),
+        },
+        title: None,
+        context: None,
+        enable_citations: false,
+    });
+    tool_turn(&mut request, "read", pdf);
+    let wire = client.lower(&request).unwrap();
+    let body: Value = serde_json::from_slice(&wire.body).unwrap();
+    assert_eq!(
+        body["contents"][2]["parts"][0]["functionResponse"]["parts"][0]["inlineData"]["mimeType"],
+        "application/pdf"
+    );
+    let ContentBlock::ToolResult(result) = &mut request.items[2].item.content[0] else {
+        panic!("tool result")
+    };
+    let ContentBlock::Document(doc) = &mut result.content[0] else {
+        panic!("PDF")
+    };
+    doc.title = Some("manual.pdf".into());
     assert!(matches!(
         client.lower(&request),
         Err(LowerError::Unsupported { .. })
@@ -758,7 +1200,7 @@ async fn google_managed_claude_requires_inline_media_in_messages_and_results() {
         &mut request,
         "read",
         document(MediaSource::Text {
-            media_type: "text/plain".into(),
+            media_type: MediaType::TEXT_PLAIN,
             text: "inline".into(),
         }),
     );
@@ -775,4 +1217,107 @@ async fn google_managed_claude_requires_inline_media_in_messages_and_results() {
             .is_empty()
     );
     assert_eq!(credentials.0.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_catalog_that_lists_a_new_claude_model_enables_its_media_input() {
+    const NEW: &str = "claude-fixture-9";
+    let server = MockServer::start().await;
+    let bundled = local(&server, Rotating::default());
+    // The new model accepts what claude-sonnet-4-6 does. The catalog lists no
+    // other, so claude-sonnet-4-6 itself loses its media input.
+    let mut listed = lower::bundled_catalog()
+        .get("anthropic", CLAUDE)
+        .expect("bundled model")
+        .clone();
+    listed.id = NEW.into();
+    listed.aliases.clear();
+    let catalog = Catalog::new(None, [listed]).expect("catalog");
+    let refreshed = bundled.clone().with_catalog(Arc::new(catalog));
+    assert_eq!(format!("{refreshed:?}"), "Vertex { .. }");
+
+    let known = bundled.capabilities(&CLAUDE.into());
+    assert!(known.images && known.documents);
+    let unlisted = bundled.capabilities(&NEW.into());
+    assert!(!unlisted.images && !unlisted.documents);
+    assert_eq!(refreshed.capabilities(&NEW.into()), known);
+    assert_eq!(refreshed.capabilities(&CLAUDE.into()), unlisted);
+
+    // The header of a GIF of one pixel, which is all that lowering reads.
+    let pixel = "R0lGODlhAQABAAAAADs=";
+    let with_image = |model| {
+        let mut request = question(model);
+        let source = MediaSource::Base64 {
+            media_type: MediaType::IMAGE_GIF,
+            data: pixel.into(),
+        };
+        request.items[0]
+            .item
+            .content
+            .push(ContentBlock::Image(ImageBlock { source }));
+        request
+    };
+    for (accepts, refuses, model) in [(&refreshed, &bundled, NEW), (&bundled, &refreshed, CLAUDE)] {
+        let (_, body) = prepare(accepts, &with_image(model));
+        let sent = &body["messages"][0]["content"][1];
+        assert_eq!(sent["source"]["data"], pixel, "{model}");
+        let refused = refuses
+            .lower(&with_image(model))
+            .expect_err("no image input");
+        assert!(
+            matches!(&refused, LowerError::Unsupported { what }
+                if what.contains("does not advertise this media input")),
+            "{model}: {refused}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_dialect_and_extras_key_follow_the_publisher() {
+    let server = MockServer::start().await;
+    let client = local(&server, Rotating::default());
+    let id = client.info().id;
+    for (model, dialect, key) in [
+        (CLAUDE, WireDialect::Messages, "anthropic"),
+        (
+            "claude-opus-4-1@20250805",
+            WireDialect::Messages,
+            "anthropic",
+        ),
+        (GEMINI, WireDialect::Gemini, "vertex"),
+    ] {
+        let found = client.dialect(&ModelId::new(model));
+        assert_eq!(found, dialect, "{model}");
+        assert_eq!(found.extras_key(&id).as_str(), key, "{model}");
+    }
+
+    // The Anthropic lowerer sends unrecognized extras as top-level fields.
+    let key = client.dialect(&ModelId::new(CLAUDE)).extras_key(&id);
+    let mut request = question(CLAUDE);
+    request
+        .extras
+        .entry(key)
+        .or_default()
+        .insert("temperature".into(), json!(0.25));
+    let (_, body) = prepare(&client, &request);
+    assert_eq!(body["temperature"], 0.25);
+
+    // The adapter id is not a Messages namespace.
+    let mut request = question(CLAUDE);
+    request
+        .extras
+        .entry("vertex".into())
+        .or_default()
+        .insert("temperature".into(), json!(0.25));
+    assert!(matches!(
+        client.lower(&request),
+        Err(LowerError::Unsupported { .. })
+    ));
+    assert!(
+        server
+            .received_requests()
+            .await
+            .expect("no dispatch")
+            .is_empty()
+    );
 }

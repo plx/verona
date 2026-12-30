@@ -1,12 +1,25 @@
 //! Prospective provider input at a single journal frontier (#623).
 
-use verona_model::id::{EpochId, ObjectRef, RevisionId, Seq};
-use verona_provider::adapter::{LoweredRequest, ProviderAdapter};
+use std::collections::BTreeMap;
+
+use verona_model::epoch::Epoch;
+use verona_model::id::{EntryId, EpochId, ObjectRef, RevisionId, Seq};
+use verona_model::invocation::InvocationInput;
+use verona_model::state::SessionState;
+use verona_provider::adapter::{
+    LoweredRequest, OmittedBlocks, ProviderAdapter, SourceMap, Transformation,
+};
+use verona_store::objects::ObjectStore;
+use verona_tokens::estimator::TokenEstimator;
+use verona_types::BaselineTokens;
 
 use super::{ApiError, SessionReader, transcript::read_object};
 use crate::{
-    prepare::{ModelConfig, PrepareError, RequestPreamble, RequestView},
-    scope_tools::materialize::StoreMaterializer,
+    prepare::{
+        ModelConfig, PrepareError, RequestCosts, RequestPreamble, RequestView,
+        select_with_positions,
+    },
+    scope_tools::materialize::{StoreMaterializer, recorded_dialect},
     session::track_epoch,
 };
 
@@ -47,8 +60,10 @@ impl SessionReader {
     /// work, appends a notice or freezes a new invocation.
     ///
     /// The next live turn may select a different role, apply policy, measure
-    /// fit or admit new inputs. For a historical invocation, read its frozen
-    /// request with [`Self::object`] and check its recorded dispatch status.
+    /// fit or admit new inputs. While it replays reasoning, it also keeps the
+    /// edit tools and the search that the reasoning was produced under. This
+    /// read does not. For a historical invocation, read its frozen request
+    /// with [`Self::object`] and check its recorded dispatch status.
     ///
     /// # Errors
     ///
@@ -84,7 +99,7 @@ impl SessionReader {
         let preamble: RequestPreamble = read_object(self.objects.as_ref(), epoch.preamble_ref)?;
         let materializer = StoreMaterializer::new(self.objects.as_ref())
             .with_state(&state)
-            .with_adapter(&adapter.info().id);
+            .with_dialect(adapter.dialect(&config.model));
         let view = RequestView {
             session_id: self.id(),
             epoch: &epoch,
@@ -100,4 +115,78 @@ impl SessionReader {
             lowered: view.preview(&materializer, adapter)?,
         })
     }
+}
+
+/// Counts what each entry on the live path of `state` adds to a request,
+/// for an offline report (#943).
+///
+/// The counts come from the items that preparation selects. A scope result
+/// costs what it lowers to: a placed message, the answer to the entering
+/// call or a replayed trace. A tool result includes the notice that marks
+/// its output as untrusted, when the epoch's preamble adds one.
+///
+/// Each entry is charged for all of its items. [`RequestCosts::count`]
+/// instead files the archived items of a replayed trace under the entries
+/// they came from. An entry that adds no item costs zero.
+///
+/// `epoch` is the record of the live path's epoch, which [`track_epoch`]
+/// finds in the journal. `latest` is the invocation whose wire dialect and
+/// model settings the count follows. Without one, the count uses the
+/// Messages rules and each tool's default definition. Media counts as
+/// recorded, before preparation converts any that an adapter cannot send.
+///
+/// A block that the adapter left out of the request of `latest` costs
+/// nothing, such as the search results of another provider. An entry that
+/// this request did not hold yet counts in full.
+///
+/// # Errors
+///
+/// [`PreviewError::NoContext`] when `state` has no live path,
+/// [`PreviewError::Read`] when the epoch's preamble or the changes recorded
+/// with `latest` cannot be read, and [`PreviewError::Prepare`] when no request
+/// can carry the path.
+pub fn entry_costs(
+    store: &dyn ObjectStore,
+    state: &SessionState,
+    epoch: &Epoch,
+    latest: Option<(&InvocationInput, &ModelConfig)>,
+    estimator: &dyn TokenEstimator,
+) -> Result<BTreeMap<EntryId, BaselineTokens>, PreviewError> {
+    let path = state.context.head().ok_or(PreviewError::NoContext)?;
+    let preamble: RequestPreamble = read_object(store, epoch.preamble_ref)?;
+    let mut materializer = StoreMaterializer::new(store).with_state(state);
+    // An empty model name matches no tool family.
+    let mut config = &ModelConfig::new("");
+    let mut omitted = OmittedBlocks::default();
+    if let Some((input, settings)) = latest {
+        materializer = materializer.with_dialect(recorded_dialect(input));
+        config = settings;
+        if let Some((changes, map)) = input.reported_transformations_ref.zip(input.source_map_ref) {
+            let changes: Vec<Transformation> = read_object(store, changes)?;
+            let map: SourceMap = read_object(store, map)?;
+            omitted = OmittedBlocks::new(&changes, &map);
+        }
+    }
+    let view = RequestView {
+        session_id: epoch.session_id,
+        epoch,
+        preamble: &preamble,
+        path,
+        config,
+    };
+    let (built, positions) = select_with_positions(&view, &materializer)?;
+    let mut items = built.request.items.iter();
+    let mut counted = 0;
+    let mut costs = BTreeMap::new();
+    for entry in path.entries() {
+        let through = positions[&entry.id()];
+        let tokens = items
+            .by_ref()
+            .take(through - counted)
+            .map(|item| RequestCosts::sent_tokens(item, &omitted, estimator))
+            .sum();
+        costs.insert(entry.id(), tokens);
+        counted = through;
+    }
+    Ok(costs)
 }

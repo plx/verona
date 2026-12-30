@@ -29,6 +29,9 @@
 //! Edits in a sequence apply in order, each to the text the ones before it
 //! left. If any fails, [`apply_edits`] returns the failure and the tools
 //! write nothing.
+//!
+//! Like the write tool, both refuse a path that the model may not see at any
+//! hop of its symbolic-link resolution (#745).
 
 use std::borrow::Cow;
 use std::fmt;
@@ -38,15 +41,17 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use verona_tools::context::ToolContext;
-use verona_tools::meta::ToolMeta;
+use verona_tools::meta::{FileAccess, ToolMeta};
 use verona_tools::result::{ClientRendering, FileDiff, ToolError, ToolResult};
 use verona_tools::tool::Tool;
+use verona_types::{BuiltinTool, ByteSize, LineNumber};
 
 use crate::detect::FileLimits;
 use crate::state::{FileStateTracker, StaleFile, WriteCheck};
 use crate::structural::Dialect;
-use crate::text::{self, DecodeError, LineEnding, convert_line_endings, normalize_line_endings};
-use crate::write::{self, Target, plural, unified_diff};
+use crate::text::{self, LineEnding, convert_line_endings, normalize_line_endings};
+use crate::visibility::PathVisibility;
+use crate::write::{self, Target, plural};
 
 /// One exact replacement in a file.
 ///
@@ -106,7 +111,6 @@ impl Edit {
 
 /// A near miss that explains why `old_string` matched nowhere.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum NearMatch {
     /// `old_string` matches once the line-number prefixes that the read tool
     /// puts before each line (spaces, digits and a tab) are removed.
@@ -114,15 +118,14 @@ pub enum NearMatch {
     /// The lines of `old_string` match lines of the file apart from
     /// indentation and trailing whitespace.
     Whitespace {
-        /// The line where the match starts, counted from 1.
-        line: usize,
+        /// The line where the match starts.
+        line: LineNumber,
     },
 }
 
 /// Why an edit could not be applied. The messages are written for the
 /// model.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum EditError {
     /// `old_string` is empty.
     EmptyOldString,
@@ -339,7 +342,8 @@ fn apply_structural(
             &view.text,
             &normalize_line_endings(&edit.new_string),
             edit.replace_all,
-            usize::try_from(limits.max_text_bytes).unwrap_or(usize::MAX),
+            // A cap larger than memory can hold caps nothing.
+            limits.max_text_bytes.to_usize().unwrap_or(usize::MAX),
         )
         .map_err(|error| ToolError::failed(error.to_string()))?;
     let (text, lines) = splice(
@@ -458,7 +462,7 @@ fn strip_line_numbers(old: &str) -> Option<String> {
 
 /// The line where the lines of `old`, ignoring blank lines at either end,
 /// match lines of `text` apart from leading and trailing whitespace.
-fn whitespace_match(text: &str, old: &str) -> Option<usize> {
+fn whitespace_match(text: &str, old: &str) -> Option<LineNumber> {
     let wanted: Vec<&str> = old.lines().map(str::trim).collect();
     let first = wanted.iter().position(|line| !line.is_empty())?;
     let last = wanted.iter().rposition(|line| !line.is_empty())?;
@@ -467,7 +471,7 @@ fn whitespace_match(text: &str, old: &str) -> Option<usize> {
     lines
         .windows(wanted.len())
         .position(|window| window == wanted)
-        .map(|index| index + 1)
+        .map(|index| LineNumber::FIRST.saturating_add(index as u64))
 }
 
 /// `line 4`, `lines 4 and 9`, `lines 4, 9 and 30`, listing at most ten
@@ -569,6 +573,8 @@ fn path_property() -> Value {
 pub struct EditTool {
     files: Arc<FileStateTracker>,
     limits: FileLimits,
+    visibility: PathVisibility,
+    description: String,
 }
 
 impl EditTool {
@@ -579,7 +585,19 @@ impl EditTool {
         Self {
             files,
             limits: FileLimits::default(),
+            visibility: PathVisibility::default(),
+            description: String::new(),
         }
+        .with_visibility(PathVisibility::default())
+    }
+
+    /// Asks this filter which paths are off limits, the one that every tool
+    /// of the session shares.
+    #[must_use]
+    pub fn with_visibility(mut self, visibility: PathVisibility) -> Self {
+        self.description = write::describe(EDIT_DESCRIPTION, &visibility, "edited");
+        self.visibility = visibility;
+        self
     }
 
     /// Uses these size limits. A file over [`FileLimits::max_text_bytes`]
@@ -603,11 +621,11 @@ struct EditArgs {
 #[async_trait]
 impl Tool for EditTool {
     fn name(&self) -> &'static str {
-        "edit"
+        BuiltinTool::Edit.name()
     }
 
     fn description(&self) -> &str {
-        EDIT_DESCRIPTION
+        &self.description
     }
 
     fn input_schema(&self) -> Value {
@@ -643,7 +661,9 @@ impl Tool for EditTool {
     }
 
     fn meta(&self) -> ToolMeta {
-        ToolMeta::conservative().with_open_world(false)
+        ToolMeta::conservative()
+            .with_files(FileAccess::Edit)
+            .with_open_world(false)
     }
 
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
@@ -658,7 +678,7 @@ impl Tool for EditTool {
             Some(dialect) => Changes::Structural(dialect, edit),
             None => Changes::Exact(std::slice::from_ref(&edit)),
         };
-        let edited = edit_file(ctx, &self.files, self.limits, &path, changes).await?;
+        let edited = edit_file(ctx, self.settings(), &path, changes).await?;
         let lines = edited.applied.replacements.concat();
         let summary = format!(
             "Edited {}: replaced {} at {}.",
@@ -689,6 +709,8 @@ impl Tool for EditTool {
 pub struct MultiEditTool {
     files: Arc<FileStateTracker>,
     limits: FileLimits,
+    visibility: PathVisibility,
+    description: String,
 }
 
 impl MultiEditTool {
@@ -699,7 +721,19 @@ impl MultiEditTool {
         Self {
             files,
             limits: FileLimits::default(),
+            visibility: PathVisibility::default(),
+            description: String::new(),
         }
+        .with_visibility(PathVisibility::default())
+    }
+
+    /// Asks this filter which paths are off limits, the one that every tool
+    /// of the session shares.
+    #[must_use]
+    pub fn with_visibility(mut self, visibility: PathVisibility) -> Self {
+        self.description = write::describe(MULTI_EDIT_DESCRIPTION, &visibility, "edited");
+        self.visibility = visibility;
+        self
     }
 
     /// Uses these size limits. A file over [`FileLimits::max_text_bytes`]
@@ -721,11 +755,11 @@ struct MultiEditArgs {
 #[async_trait]
 impl Tool for MultiEditTool {
     fn name(&self) -> &'static str {
-        "multi_edit"
+        BuiltinTool::MultiEdit.name()
     }
 
     fn description(&self) -> &str {
-        MULTI_EDIT_DESCRIPTION
+        &self.description
     }
 
     fn input_schema(&self) -> Value {
@@ -763,7 +797,9 @@ impl Tool for MultiEditTool {
     }
 
     fn meta(&self) -> ToolMeta {
-        ToolMeta::conservative().with_open_world(false)
+        ToolMeta::conservative()
+            .with_files(FileAccess::Edit)
+            .with_open_world(false)
     }
 
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
@@ -782,8 +818,7 @@ impl Tool for MultiEditTool {
                 ))
             })?;
         }
-        let edited =
-            edit_file(ctx, &self.files, self.limits, &path, Changes::Exact(&edits)).await?;
+        let edited = edit_file(ctx, self.settings(), &path, Changes::Exact(&edits)).await?;
         let count = edited.applied.replacement_count();
         let summary = format!(
             "Edited {}: applied {}, replacing {}.",
@@ -825,55 +860,70 @@ enum Changes<'a> {
     Structural(Dialect, Edit),
 }
 
+/// What the edit tools share: the tracker, the size limits and the ignore
+/// rules.
+#[derive(Clone, Copy)]
+struct Settings<'a> {
+    files: &'a FileStateTracker,
+    limits: FileLimits,
+    visibility: &'a PathVisibility,
+}
+
+impl EditTool {
+    fn settings(&self) -> Settings<'_> {
+        Settings {
+            files: &self.files,
+            limits: self.limits,
+            visibility: &self.visibility,
+        }
+    }
+}
+
+impl MultiEditTool {
+    fn settings(&self) -> Settings<'_> {
+        Settings {
+            files: &self.files,
+            limits: self.limits,
+            visibility: &self.visibility,
+        }
+    }
+}
+
 async fn edit_file(
     ctx: &ToolContext,
-    files: &FileStateTracker,
-    limits: FileLimits,
+    settings: Settings<'_>,
     path: &str,
     changes: Changes<'_>,
 ) -> Result<Edited, ToolError> {
+    let Settings {
+        files,
+        limits,
+        visibility,
+    } = settings;
     let env = write::environment(ctx)?.as_ref();
-    let target = Target::resolve(env, path)?;
+    let target = Target::resolve(env, path, visibility).await?;
     let Some(existing) = write::load(env, &target, limits).await? else {
-        return Err(ToolError::failed(if files.get(&target.path).is_some() {
-            format!("{} was deleted after it was last read.", target.display)
-        } else {
-            format!(
+        let missing = files.check_write(&target.path, &target.display, None);
+        return Err(ToolError::failed(match missing {
+            Err(deleted) => deleted.to_string(),
+            Ok(_) => format!(
                 "{} does not exist. Check the path, or use write to create a new file.",
                 target.display
-            )
+            ),
         }));
     };
-    let seen = match files.check_write(&target.path, Some(&existing.snapshot)) {
+    let seen = match files.check_write(&target.path, &target.display, Some(&existing.snapshot)) {
         Ok(WriteCheck::Unchanged(record)) => record.range,
         // Only a missing file counts as new, and this one exists.
         Ok(WriteCheck::NewFile) => {
-            let error = StaleFile::NotRead {
-                path: target.path.clone(),
-            };
-            return Err(write::stale_error(&target, &error));
+            let shown = target.display;
+            return Err(ToolError::failed(StaleFile::NotRead { shown }.to_string()));
         }
-        Err(error) => return Err(write::stale_error(&target, &error)),
+        Err(error) => return Err(ToolError::failed(error.to_string())),
     };
 
-    let decoded = text::decode(&existing.bytes).map_err(|error| {
-        ToolError::failed(match error {
-            DecodeError::Binary(info) => format!(
-                "{} is a binary file ({info}), so it cannot be edited as text.",
-                target.display
-            ),
-            DecodeError::UnsupportedEncoding(encoding) => format!(
-                "{} is encoded as {encoding}, which the edit tools cannot write.",
-                target.display
-            ),
-        })
-    })?;
-    if decoded.lossy {
-        return Err(ToolError::failed(format!(
-            "{} has bytes that are not valid {}, and editing it as text would change them. Change it another way, such as with a shell command.",
-            target.display, decoded.format.encoding
-        )));
-    }
+    let decoded = text::decode_for_edit(&target.display, &existing.bytes)
+        .map_err(|error| ToolError::failed(error.to_string()))?;
 
     let structural = matches!(changes, Changes::Structural(..));
     let (decoded, applied) = match changes {
@@ -898,7 +948,7 @@ async fn edit_file(
         .map_err(|error| write::encode_error(&target, &error))?;
     if structural {
         limits
-            .check(bytes.len() as u64)
+            .check(ByteSize::from_len(bytes.len()))
             .map_err(|error| ToolError::failed(error.to_string()))?;
         // Parsing the original and the result can outlast a concurrent
         // change. Compare the file with the actual input to this plan.
@@ -920,11 +970,12 @@ async fn edit_file(
 
     ctx.check_cancelled()?;
     write::commit(env, files, &target, &bytes, seen).await?;
-    let diff = unified_diff(
-        &target.display,
-        Some(&decoded.normalized()),
-        &normalize_line_endings(&applied.text),
-    );
+    let diff = write::diff_of_write(
+        &target,
+        Some(decoded.normalized().into_owned()),
+        normalize_line_endings(&applied.text).into_owned(),
+    )
+    .await?;
     Ok(Edited {
         target,
         applied,
@@ -954,14 +1005,14 @@ fn failure_message(failure: &EditFailure, total: usize) -> String {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use verona_tools::context::CancellationToken;
+    use tokio_util::sync::CancellationToken;
     use verona_tools::meta::ConcurrencyClass;
 
     use super::*;
     use crate::read::ReadTool;
     use crate::state::ReadRange;
     use crate::write::WriteTool;
-    use crate::write::testing::Workspace;
+    use crate::write::testing::{Workspace, with_one_blocking_thread};
 
     fn apply(text: &str, ending: LineEnding, edits: &[Edit]) -> Result<Applied, EditFailure> {
         apply_edits(text, ending, edits)
@@ -1204,7 +1255,9 @@ mod tests {
         assert_eq!(
             error,
             EditError::NotFound {
-                near: Some(NearMatch::Whitespace { line: 2 })
+                near: Some(NearMatch::Whitespace {
+                    line: LineNumber::FIRST.saturating_add(1)
+                })
             }
         );
         assert!(error.to_string().contains("starts at line 2"), "{error}");
@@ -1278,7 +1331,7 @@ mod tests {
             .joined_text();
         assert_eq!(paths, "a.py\nlib/b.py");
         let mut diffs = String::new();
-        let read = crate::read::ReadTool::new(Arc::clone(&ws.files));
+        let read = ReadTool::new(Arc::clone(&ws.files));
         for path in paths.lines() {
             let args = json!({"path":path,"old_string":"old($A)","new_string":"new($A)",
                 "replace_all":true,"structural":"python"});
@@ -1467,8 +1520,14 @@ mod tests {
     async fn a_partial_read_is_enough_to_edit() {
         let ws = Workspace::new();
         ws.put("a.txt", "1\n2\n3\n");
-        ws.read_range("a.txt", ReadRange::Lines { first: 2, count: 1 })
-            .await;
+        ws.read_range(
+            "a.txt",
+            ReadRange::Lines {
+                first: LineNumber::FIRST.saturating_add(1),
+                count: 1,
+            },
+        )
+        .await;
         edit(
             &ws,
             json!({"path": "a.txt", "old_string": "2", "new_string": "two"}),
@@ -1796,7 +1855,9 @@ mod tests {
 
         ws.put("big.txt", "0123456789\n");
         ws.read("big.txt").await;
-        let small = FileLimits { max_text_bytes: 4 };
+        let small = FileLimits {
+            max_text_bytes: ByteSize::new(4),
+        };
         let error = edit_tool(&ws)
             .with_limits(small)
             .call(
@@ -1833,10 +1894,144 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_cancelled_during_its_diff_still_reports_the_change() {
+        with_one_blocking_thread(async {
+            let ws = Workspace::new();
+            ws.put("a.txt", "one\ntwo\n");
+            ws.read("a.txt").await;
+            let args = json!({"path": "a.txt", "old_string": "two", "new_string": "2"});
+            let result = ws.cancel_during_diff(&edit_tool(&ws), "a.txt", args).await;
+            assert_eq!(ws.get("a.txt"), b"one\n2\n");
+            assert_eq!(
+                result.rendering,
+                Some(ClientRendering::Diff {
+                    files: vec![FileDiff::new(
+                        "a.txt",
+                        "--- a.txt\n+++ a.txt\n@@ -1,2 +1,2 @@\n one\n-two\n+2\n"
+                    )],
+                })
+            );
+        });
+    }
+
+    #[tokio::test]
+    async fn agent_ignored_paths_are_not_edited() {
+        let ws = Workspace::new();
+        ws.put_ignore_files().await;
+        let mut refused = vec!["secrets/key.txt", "src/../secrets/key.txt"];
+        #[cfg(unix)]
+        refused.extend(["alias", "door/key.txt"]);
+        for path in refused {
+            let single = edit(
+                &ws,
+                json!({"path": path, "old_string": "hunter2", "new_string": "leaked"}),
+            )
+            .await;
+            let several = multi(
+                &ws,
+                json!({"path": path, "edits": [{"old_string": "hunter2", "new_string": "leaked"}]}),
+            )
+            .await;
+            for result in [single, several] {
+                let error = result.unwrap_err();
+                assert!(
+                    matches!(error, ToolError::PermissionDenied { .. }),
+                    "{path}: {error}"
+                );
+                assert!(
+                    error
+                        .to_string()
+                        .contains("so the agent may not create, change or delete it"),
+                    "{path}: {error}"
+                );
+            }
+        }
+        assert_eq!(ws.get("secrets/key.txt"), b"hunter2\n");
+
+        // A chain of links through an excluded directory, back out to a file
+        // that could otherwise be edited.
+        #[cfg(unix)]
+        {
+            let single = edit(
+                &ws,
+                json!({"path": "chain", "old_string": "started", "new_string": "leaked"}),
+            )
+            .await;
+            let several = multi(
+                &ws,
+                json!({"path": "chain", "edits": [{"old_string": "started", "new_string": "leaked"}]}),
+            )
+            .await;
+            for result in [single, several] {
+                let error = result.unwrap_err();
+                assert!(
+                    error.to_string().starts_with(
+                        "Permission denied: `chain` follows symbolic links through a path a \
+                         .veronaignore file excludes, so the agent may not create, change or \
+                         delete it."
+                    ),
+                    "{error}"
+                );
+            }
+            assert_eq!(ws.get("debug.log"), b"started\n");
+        }
+
+        // A `.gitignore` rule does not stop an edit.
+        edit(
+            &ws,
+            json!({"path": "debug.log", "old_string": "started", "new_string": "running"}),
+        )
+        .await
+        .unwrap();
+        multi(
+            &ws,
+            json!({"path": "debug.log", "edits": [{"old_string": "running", "new_string": "done"}]}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ws.get("debug.log"), b"done\n");
+
+        // Nor does a chain of links through allowed paths only.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("debug.log", ws.path("log-link")).unwrap();
+            std::os::unix::fs::symlink("log-link", ws.path("log-chain")).unwrap();
+            ws.read("log-chain").await;
+            edit(
+                &ws,
+                json!({"path": "log-chain", "old_string": "done", "new_string": "linked"}),
+            )
+            .await
+            .unwrap();
+            assert_eq!(ws.get("debug.log"), b"linked\n");
+        }
+    }
+
+    #[test]
     fn definitions_describe_the_tools() {
         let files = Arc::new(FileStateTracker::new());
+        let note = "\n- Paths that a .veronaignore file excludes cannot be edited, whatever the \
+                    permission rules or approvals say. Do not reach them another way, such as \
+                    with a shell command; ask the user to change .veronaignore if you need one.";
+        let edit = EditTool::new(Arc::clone(&files));
+        assert_eq!(edit.description(), format!("{EDIT_DESCRIPTION}{note}"));
+        let multi = MultiEditTool::new(Arc::clone(&files));
+        assert_eq!(
+            multi.description(),
+            format!("{MULTI_EDIT_DESCRIPTION}{note}")
+        );
+        let off = PathVisibility::everything();
+        assert_eq!(
+            edit.with_visibility(off.clone()).description(),
+            EDIT_DESCRIPTION
+        );
+        assert_eq!(
+            multi.with_visibility(off).description(),
+            MULTI_EDIT_DESCRIPTION
+        );
+
         let edit = EditTool::new(Arc::clone(&files)).definition();
-        assert_eq!(edit.name, "edit");
+        assert_eq!(edit.name.as_str(), "edit");
         assert_eq!(
             edit.input_schema["required"],
             json!(["path", "old_string", "new_string"])
@@ -1847,7 +2042,7 @@ mod tests {
         );
 
         let multi = MultiEditTool::new(files).definition();
-        assert_eq!(multi.name, "multi_edit");
+        assert_eq!(multi.name.as_str(), "multi_edit");
         assert_eq!(multi.input_schema["required"], json!(["path", "edits"]));
         assert_eq!(
             multi.input_schema["properties"]["edits"]["items"]["required"],

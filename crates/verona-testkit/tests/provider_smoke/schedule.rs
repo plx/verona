@@ -1,15 +1,10 @@
 //! The only path that may contact a provider (#298). No config discovery,
 //! retries, arbitrary URLs, redirects or ambient proxy settings.
 
-use futures::TryStreamExt;
-use std::{
-    env,
-    fs::File,
-    io::Write,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
-use verona_provider::http::{HttpClient, HttpConfig, ProxyConfig};
+use std::{env, fs::File, io::Write, time::Duration};
+use verona_provider::http::{BodyError, HttpClient, HttpConfig, ProxyConfig};
 use verona_testkit::cassette::{Body, RecordedRequest};
+use verona_types::time::{Clock, SystemClock};
 
 use super::{
     Anthropic, Check, Failure, Gemini, Jev, OpenAi, PROVIDERS, Provider, RESPONSE_BYTES, Sample,
@@ -114,18 +109,21 @@ impl Grant {
         {
             return Err(Failure::Contract);
         }
-        let mut stream = res.into_byte_stream();
-        let mut body = Vec::new();
-        while let Some(chunk) = stream.try_next().await.map_err(|_| Failure::Unavailable)? {
-            if chunk.len() > RESPONSE_BYTES - body.len() {
-                return Err(Failure::Budget);
-            }
-            body.extend_from_slice(&chunk);
-        }
-        Ok(body)
+        let body = res
+            .bytes_limited(RESPONSE_BYTES)
+            .await
+            .map_err(|error| match error {
+                BodyError::TooLarge { .. } => Failure::Budget,
+                BodyError::Read(_) => Failure::Unavailable,
+            })?;
+        Ok(body.into())
     }
 
     // The origin, clock and timeout can only be substituted by offline tests.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a scheduled run has a provider's key and answer, and its log is public, so a failure gives only its kind"
+    )]
     pub(super) async fn probe(
         &self,
         origin: &str,
@@ -170,13 +168,16 @@ impl Grant {
 #[ignore = "opt-in scheduled checks with a time-limited provider budget"]
 async fn live() -> Check {
     let grant = Grant::read(|k| env::var(k).ok())?;
-    let now = || {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs()
-    };
+    // The grant's deadline is a real time, so the live run reads the system
+    // clock. A time before the epoch reads as 0, as before, which puts any
+    // real deadline more than VALIDITY away, so the grant check fails.
+    let clock: &dyn Clock = &SystemClock;
+    let now = || u64::try_from(clock.now().as_unix_secs()).unwrap_or(0);
     let bytes = grant.probe(grant.origin(), now, TIMEOUT).await?;
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a scheduled run has a provider's key and answer, and its log is public, so a failure gives only its kind"
+    )]
     File::create_new("provider-smoke.json")
         .and_then(|mut f| f.write_all(&bytes))
         .map_err(|_| Failure::Artifact)

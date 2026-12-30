@@ -28,34 +28,43 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::hash::BuildHasher;
-use std::io::{self, Read};
-use std::os::unix::process::CommandExt;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
-use secrecy::ExposeSecret;
 use secrecy::zeroize::Zeroize;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    keychain::{CredentialStore, StoreError},
-    secret::ApiKey,
-};
-use verona_config::paths::{PathsError, StorageLayout};
+use crate::keychain::{CredentialName, CredentialStore, StoreError};
+use crate::oauth::OAuthError;
+use verona_config::paths::{PathsError, StorageLayout, home_dir};
+use verona_config::schema::{CREDENTIALS, Section, SectionSpec};
+use verona_process::RunError;
+use verona_types::secret::{ExposeSecret, Secret};
+use verona_types::time::{Clock, SystemClock};
+use verona_types::{EnvVarName, ProviderId, Secs};
 
-/// Default environment variable names, by provider id.
+/// Default environment variable names, by provider registration key.
 ///
 /// A provider not listed here has no default and resolves from the
 /// environment only if its [`ProviderCredentials::env`] list names a variable.
-pub const DEFAULT_ENV_VARS: &[(&str, &[&str])] = &[
-    ("anthropic", &["ANTHROPIC_API_KEY"]),
-    ("openai", &["OPENAI_API_KEY"]),
-    ("google", &["GEMINI_API_KEY"]),
-    ("openrouter", &["OPENROUTER_API_KEY"]),
-    ("subq", &["SUBQUADRATIC_API_TOKEN", "SUBQ_API_KEY"]),
+pub const DEFAULT_ENV_VARS: &[(&str, &[EnvVarName])] = &[
+    ("anthropic", &[EnvVarName::from_static("ANTHROPIC_API_KEY")]),
+    ("openai", &[EnvVarName::from_static("OPENAI_API_KEY")]),
+    ("google", &[EnvVarName::from_static("GEMINI_API_KEY")]),
+    (
+        "openrouter",
+        &[EnvVarName::from_static("OPENROUTER_API_KEY")],
+    ),
+    (
+        "subq",
+        &[
+            EnvVarName::from_static("SUBQUADRATIC_API_TOKEN"),
+            EnvVarName::from_static("SUBQ_API_KEY"),
+        ],
+    ),
 ];
 
 /// How long a helper command may run before it is killed.
@@ -65,14 +74,14 @@ pub const DEFAULT_HELPER_TIMEOUT: Duration = Duration::from_secs(30);
 ///
 /// The result is empty for a provider with no default.
 #[must_use]
-pub fn default_env_vars(provider: &str) -> &'static [&'static str] {
+pub fn default_env_vars(provider: &ProviderId) -> &'static [EnvVarName] {
     DEFAULT_ENV_VARS
         .iter()
-        .find(|(id, _)| *id == provider)
+        .find(|(id, _)| *id == provider.as_str())
         .map_or(&[], |(_, names)| names)
 }
 
-/// Credential settings for every provider, keyed by provider id.
+/// Credential settings for every provider, keyed by registration key.
 ///
 /// In TOML each provider is a table:
 ///
@@ -88,14 +97,20 @@ pub fn default_env_vars(provider: &str) -> &'static [&'static str] {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct CredentialsConfig {
-    /// Settings for each provider, keyed by provider id such as `anthropic`.
-    pub providers: BTreeMap<String, ProviderCredentials>,
+    /// Settings for each provider, keyed by registration key such as
+    /// `anthropic`.
+    pub providers: BTreeMap<ProviderId, ProviderCredentials>,
+}
+
+/// The host's `[credentials]` section.
+impl Section for CredentialsConfig {
+    const SPEC: &'static SectionSpec = &CREDENTIALS;
 }
 
 impl CredentialsConfig {
     /// Returns the settings for `provider`, if any are configured.
     #[must_use]
-    pub fn provider(&self, provider: &str) -> Option<&ProviderCredentials> {
+    pub fn provider(&self, provider: &ProviderId) -> Option<&ProviderCredentials> {
         self.providers.get(provider)
     }
 }
@@ -106,12 +121,15 @@ impl CredentialsConfig {
 pub struct ProviderCredentials {
     /// Environment variables to check, in order. When set, replaces the
     /// provider's defaults from [`DEFAULT_ENV_VARS`]; an empty list turns
-    /// environment lookup off for the provider.
+    /// environment lookup off for the provider. The resolver skips
+    /// [`verona_types::LOG_PRIVATE_ENV_VAR`], which telemetry owns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub env: Option<Vec<String>>,
+    pub env: Option<Vec<EnvVarName>>,
 
-    /// A file whose contents are the key. A leading `~/` expands to the home
-    /// directory; a relative path resolves against the working directory.
+    /// A file whose contents are the key. A leading `~/` expands to the
+    /// resolver's home directory (see [`CredentialResolver::new`]), and is
+    /// left as written when there is none. A relative path resolves against
+    /// the working directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<PathBuf>,
 
@@ -120,18 +138,29 @@ pub struct ProviderCredentials {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub helper: Option<Vec<String>>,
 
-    /// Seconds the helper may run before it is killed. Defaults to
-    /// [`DEFAULT_HELPER_TIMEOUT`].
+    /// Seconds the helper may run before it is killed, any whole number.
+    /// Defaults to [`DEFAULT_HELPER_TIMEOUT`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub helper_timeout_secs: Option<u64>,
+    pub helper_timeout_secs: Option<Secs>,
 }
 
 impl ProviderCredentials {
+    // Telemetry alone reads the disclosure request, even if a credential
+    // alias names it. Preserve the distinction between no list and an
+    // explicit list with no usable entries.
+    pub(crate) fn env_aliases(&self) -> Option<impl Iterator<Item = &EnvVarName>> {
+        self.env.as_ref().map(|names| {
+            names
+                .iter()
+                .filter(|name| !verona_types::is_log_private_env_var(name))
+        })
+    }
+
     /// Returns the helper timeout, or the default when none is configured.
     #[must_use]
     pub fn helper_timeout(&self) -> Duration {
         self.helper_timeout_secs
-            .map_or(DEFAULT_HELPER_TIMEOUT, Duration::from_secs)
+            .map_or(DEFAULT_HELPER_TIMEOUT, Secs::duration)
     }
 }
 
@@ -142,33 +171,40 @@ impl ProviderCredentials {
 pub trait EnvSource {
     /// Returns the value of `name`, or `None` if it is unset or not valid
     /// Unicode.
-    fn var(&self, name: &str) -> Option<String>;
+    fn var(&self, name: &EnvVarName) -> Option<String>;
 }
 
-/// The process environment.
+/// The process environment, excluding the reserved disclosure request.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ProcessEnv;
 
 impl EnvSource for ProcessEnv {
-    fn var(&self, name: &str) -> Option<String> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ProcessEnv is how verona-credentials reads the credential variables"
+    )]
+    fn var(&self, name: &EnvVarName) -> Option<String> {
+        if verona_types::is_log_private_env_var(name) {
+            return None;
+        }
         std::env::var(name).ok()
     }
 }
 
 impl<S: BuildHasher> EnvSource for HashMap<String, String, S> {
-    fn var(&self, name: &str) -> Option<String> {
-        self.get(name).cloned()
+    fn var(&self, name: &EnvVarName) -> Option<String> {
+        self.get(name.as_str()).cloned()
     }
 }
 
 impl EnvSource for BTreeMap<String, String> {
-    fn var(&self, name: &str) -> Option<String> {
-        self.get(name).cloned()
+    fn var(&self, name: &EnvVarName) -> Option<String> {
+        self.get(name.as_str()).cloned()
     }
 }
 
 impl<T: EnvSource + ?Sized> EnvSource for &T {
-    fn var(&self, name: &str) -> Option<String> {
+    fn var(&self, name: &EnvVarName) -> Option<String> {
         (**self).var(name)
     }
 }
@@ -179,7 +215,7 @@ pub enum KeySource {
     /// An explicit override.
     Override,
     /// The named environment variable.
-    Env(String),
+    Env(EnvVarName),
     /// The file at this path, after `~` expansion.
     File(PathBuf),
     /// The helper command with this program name.
@@ -209,7 +245,7 @@ impl fmt::Display for KeySource {
 #[derive(Debug, Clone)]
 pub struct ResolvedKey {
     /// The key.
-    pub key: ApiKey,
+    pub key: Secret,
     /// Where the key came from.
     pub source: KeySource,
 }
@@ -221,18 +257,18 @@ pub struct ResolvedKey {
 pub enum CredentialError {
     /// A stored OAuth grant could not be used or refreshed.
     #[error(transparent)]
-    OAuth(#[from] crate::oauth::OAuthError),
+    OAuth(#[from] OAuthError),
     /// The host-owned storage layout could not be resolved.
-    #[error("cannot locate host credential storage: {0}")]
+    #[error("cannot locate host credential storage")]
     Layout(#[from] PathsError),
     /// The configured credential store failed its privacy checks or was unavailable.
     #[error(transparent)]
     Store(#[from] StoreError),
     /// No source yielded a non-blank key.
-    #[error("no credentials for provider `{provider}`; checked {}", describe(.checked))]
+    #[error("{}", not_found_after(provider, .checked.iter().map(ToString::to_string)))]
     NotFound {
-        /// The provider id.
-        provider: String,
+        /// The provider's registration key.
+        provider: ProviderId,
         /// The sources checked, in order.
         checked: Vec<KeySource>,
     },
@@ -240,8 +276,8 @@ pub enum CredentialError {
     /// The configured key file could not be read.
     #[error("cannot read key file {} for provider `{provider}`", .path.display())]
     ReadFile {
-        /// The provider id.
-        provider: String,
+        /// The provider's registration key.
+        provider: ProviderId,
         /// The file path, after `~` expansion.
         path: PathBuf,
         /// The underlying error.
@@ -252,15 +288,28 @@ pub enum CredentialError {
     /// The helper command list is empty.
     #[error("helper command for provider `{provider}` is empty")]
     EmptyHelper {
-        /// The provider id.
-        provider: String,
+        /// The provider's registration key.
+        provider: ProviderId,
     },
 
-    /// The helper command could not be started or waited on.
+    /// The helper command could not be started.
     #[error("cannot run helper `{program}` for provider `{provider}`")]
     HelperIo {
-        /// The provider id.
-        provider: String,
+        /// The provider's registration key.
+        provider: ProviderId,
+        /// The helper's program name.
+        program: String,
+        /// The underlying error.
+        #[source]
+        source: io::Error,
+    },
+
+    /// The helper command started, but waiting for it, ending its process
+    /// tree or reading from it failed.
+    #[error("helper `{program}` for provider `{provider}` started, but running it failed")]
+    HelperRun {
+        /// The provider's registration key.
+        provider: ProviderId,
         /// The helper's program name.
         program: String,
         /// The underlying error.
@@ -271,8 +320,8 @@ pub enum CredentialError {
     /// The helper command exited unsuccessfully.
     #[error("helper `{program}` for provider `{provider}` failed: {status}")]
     HelperFailed {
-        /// The provider id.
-        provider: String,
+        /// The provider's registration key.
+        provider: ProviderId,
         /// The helper's program name.
         program: String,
         /// The exit status, as text.
@@ -282,8 +331,8 @@ pub enum CredentialError {
     /// The helper command ran past its timeout and was killed.
     #[error("helper `{program}` for provider `{provider}` timed out after {timeout:?}")]
     HelperTimeout {
-        /// The provider id.
-        provider: String,
+        /// The provider's registration key.
+        provider: ProviderId,
         /// The helper's program name.
         program: String,
         /// The timeout that expired.
@@ -293,22 +342,110 @@ pub enum CredentialError {
     /// The helper command printed output that is not UTF-8.
     #[error("helper `{program}` for provider `{provider}` printed non-UTF-8 output")]
     HelperOutput {
-        /// The provider id.
-        provider: String,
+        /// The provider's registration key.
+        provider: ProviderId,
         /// The helper's program name.
         program: String,
     },
 }
 
-fn describe(checked: &[KeySource]) -> String {
-    if checked.is_empty() {
-        return "no sources (none configured)".to_owned();
+impl CredentialError {
+    /// The error for a reader outside of the host, such as a client of a
+    /// server, without the paths that the whole error can hold (#1440). Of a
+    /// cause it keeps only what cannot hold one, such as the kind of a
+    /// system's error.
+    #[must_use]
+    pub fn without_paths(&self) -> String {
+        match self {
+            Self::Store(StoreError::Files(source))
+            | Self::OAuth(OAuthError::Storage(StoreError::Files(source))) => {
+                format!("{self}: {}", source.kind())
+            }
+            Self::Layout(source @ PathsError::NoHomeDir) => format!("{self}: {source}"),
+            Self::OAuth(OAuthError::Transport(source)) => format!("{self}: {source}"),
+            Self::OAuth(_) | Self::Layout(_) | Self::Store(_) | Self::EmptyHelper { .. } => {
+                self.to_string()
+            }
+            Self::NotFound { provider, checked } => not_found_after(
+                provider,
+                checked.iter().map(|source| match source {
+                    KeySource::File(_) => "key file".to_owned(),
+                    KeySource::Helper(program) => {
+                        KeySource::Helper(program_name(program)).to_string()
+                    }
+                    KeySource::Override
+                    | KeySource::Env(_)
+                    | KeySource::Stored
+                    | KeySource::OAuth(_) => source.to_string(),
+                }),
+            ),
+            Self::ReadFile {
+                provider, source, ..
+            } => format!(
+                "cannot read the key file for provider `{provider}`: {}",
+                source.kind()
+            ),
+            Self::HelperIo {
+                provider,
+                program,
+                source,
+            } => format!(
+                "cannot run helper `{}` for provider `{provider}`: {}",
+                program_name(program),
+                source.kind()
+            ),
+            Self::HelperRun {
+                provider,
+                program,
+                source,
+            } => format!(
+                "helper `{}` for provider `{provider}` started, but running it failed: {}",
+                program_name(program),
+                source.kind()
+            ),
+            Self::HelperFailed {
+                provider,
+                program,
+                status,
+            } => Self::HelperFailed {
+                provider: provider.clone(),
+                program: program_name(program),
+                status: status.clone(),
+            }
+            .to_string(),
+            Self::HelperTimeout {
+                provider,
+                program,
+                timeout,
+            } => Self::HelperTimeout {
+                provider: provider.clone(),
+                program: program_name(program),
+                timeout: *timeout,
+            }
+            .to_string(),
+            Self::HelperOutput { provider, program } => Self::HelperOutput {
+                provider: provider.clone(),
+                program: program_name(program),
+            }
+            .to_string(),
+        }
     }
-    checked
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(", ")
+}
+
+/// The name of `program` without its directory.
+fn program_name(program: &str) -> String {
+    Path::new(program).file_name().map_or_else(
+        || "command".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+fn not_found_after(provider: &ProviderId, checked: impl Iterator<Item = String>) -> String {
+    let mut checked = checked.collect::<Vec<_>>().join(", ");
+    if checked.is_empty() {
+        checked.push_str("no sources (none configured)");
+    }
+    format!("no credentials for provider `{provider}`; checked {checked}")
 }
 
 /// Answers whether a provider has usable credentials, without revealing them.
@@ -317,7 +454,7 @@ fn describe(checked: &[KeySource]) -> String {
 /// stand in a fixed answer.
 pub trait CredentialCheck {
     /// Returns `true` if a non-blank key resolves for `provider`.
-    fn has_credentials(&self, provider: &str) -> bool;
+    fn has_credentials(&self, provider: &ProviderId) -> bool;
 }
 
 /// Resolves provider API keys through the chain described in the
@@ -326,22 +463,26 @@ pub trait CredentialCheck {
 /// ```
 /// use std::collections::BTreeMap;
 /// use verona_credentials::resolve::{CredentialResolver, CredentialsConfig, KeySource};
+/// use verona_types::EnvVarName;
 ///
 /// let env = BTreeMap::from([("ANTHROPIC_API_KEY".to_owned(), "sk-ant".to_owned())]);
-/// let resolver = CredentialResolver::with_env(CredentialsConfig::default(), env);
+/// let resolver = CredentialResolver::with_env(CredentialsConfig::default(), env, None);
 ///
-/// assert!(resolver.has_credentials("anthropic"));
-/// assert!(!resolver.has_credentials("openai"));
-/// let resolved = resolver.resolve("anthropic")?;
-/// assert_eq!(resolved.source, KeySource::Env("ANTHROPIC_API_KEY".into()));
+/// assert!(resolver.has_credentials(&"anthropic".into()));
+/// assert!(!resolver.has_credentials(&"openai".into()));
+/// let resolved = resolver.resolve(&"anthropic".into())?;
+/// const NAME: EnvVarName = EnvVarName::from_static("ANTHROPIC_API_KEY");
+/// assert_eq!(resolved.source, KeySource::Env(NAME));
 /// # Ok::<(), verona_credentials::resolve::CredentialError>(())
 /// ```
 #[derive(Clone)]
 pub struct CredentialResolver<E = ProcessEnv> {
     config: CredentialsConfig,
     env: E,
+    home: Option<PathBuf>,
     store: StoreLookup,
-    overrides: BTreeMap<String, ApiKey>,
+    clock: Arc<dyn Clock>,
+    overrides: BTreeMap<ProviderId, Secret>,
 }
 
 #[derive(Debug, Clone)]
@@ -353,22 +494,36 @@ enum StoreLookup {
 
 /// Shows the configuration and which providers have overrides. The
 /// environment source is omitted, because a map source holds plain values.
+#[expect(
+    clippy::missing_fields_in_debug,
+    reason = "the clock is left out because it is not configuration"
+)]
 impl<E> fmt::Debug for CredentialResolver<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CredentialResolver")
             .field("config", &self.config)
             .field("env", &format_args!("<omitted>"))
+            .field("home", &self.home)
             .field("store", &self.store)
-            .field("overrides", &self.overrides.keys().collect::<Vec<_>>())
+            .field(
+                "overrides",
+                &self
+                    .overrides
+                    .keys()
+                    .map(ProviderId::as_str)
+                    .collect::<Vec<_>>(),
+            )
             .finish()
     }
 }
 
 impl CredentialResolver<ProcessEnv> {
-    /// Creates a resolver over the process environment.
+    /// Creates a resolver over the process environment, the host's credential
+    /// store, and the home directory that [`verona_config::paths::home_dir`]
+    /// resolves for `~` in key file paths.
     #[must_use]
     pub fn new(config: CredentialsConfig) -> Self {
-        let mut resolver = Self::with_env(config, ProcessEnv);
+        let mut resolver = Self::with_env(config, ProcessEnv, home_dir());
         resolver.store = StoreLookup::Process;
         resolver
     }
@@ -376,13 +531,19 @@ impl CredentialResolver<ProcessEnv> {
 
 impl<E: EnvSource> CredentialResolver<E> {
     /// Creates an isolated resolver over a custom environment source.
-    /// Use [`Self::with_store`] to attach a specific credential store.
+    ///
+    /// `home` is the directory a leading `~` in a key file path expands to;
+    /// with `None`, such a path is used as written. The resolver never reads
+    /// `HOME` from `env`. Use [`Self::with_store`] to attach a specific
+    /// credential store.
     #[must_use]
-    pub fn with_env(config: CredentialsConfig, env: E) -> Self {
+    pub fn with_env(config: CredentialsConfig, env: E, home: Option<PathBuf>) -> Self {
         Self {
             config,
             env,
+            home,
             store: StoreLookup::None,
+            clock: Arc::new(SystemClock),
             overrides: BTreeMap::new(),
         }
     }
@@ -394,21 +555,31 @@ impl<E: EnvSource> CredentialResolver<E> {
         self
     }
 
+    /// Decides whether an OAuth grant is fresh, and stamps refreshed grants,
+    /// by the time `clock` reads instead of the system's. The account in a
+    /// returned [`KeySource::OAuth`] keeps this clock
+    /// ([`OAuthAccount::with_clock`](crate::oauth::OAuthAccount::with_clock)).
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
     /// Sets an explicit key for `provider`, which wins over every other
     /// source. A blank key is ignored at resolution time.
-    pub fn set_override(&mut self, provider: impl Into<String>, key: ApiKey) {
+    pub fn set_override(&mut self, provider: impl Into<ProviderId>, key: Secret) {
         self.overrides.insert(provider.into(), key);
     }
 
     /// Builder form of [`CredentialResolver::set_override`].
     #[must_use]
-    pub fn with_override(mut self, provider: impl Into<String>, key: ApiKey) -> Self {
+    pub fn with_override(mut self, provider: impl Into<ProviderId>, key: Secret) -> Self {
         self.set_override(provider, key);
         self
     }
 
     /// Removes the override for `provider`, if any.
-    pub fn clear_override(&mut self, provider: &str) {
+    pub fn clear_override(&mut self, provider: &ProviderId) {
         self.overrides.remove(provider);
     }
 
@@ -421,13 +592,14 @@ impl<E: EnvSource> CredentialResolver<E> {
     /// Returns the environment variable names checked for `provider`, in
     /// order: the configured list if there is one, else the defaults.
     #[must_use]
-    pub fn env_var_names(&self, provider: &str) -> Vec<String> {
-        match self.config.provider(provider).and_then(|p| p.env.as_ref()) {
-            Some(names) => names.clone(),
-            None => default_env_vars(provider)
-                .iter()
-                .map(|&name| name.to_owned())
-                .collect(),
+    pub fn env_var_names(&self, provider: &ProviderId) -> Vec<EnvVarName> {
+        match self
+            .config
+            .provider(provider)
+            .and_then(ProviderCredentials::env_aliases)
+        {
+            Some(names) => names.cloned().collect(),
+            None => default_env_vars(provider).to_vec(),
         }
     }
 
@@ -439,13 +611,14 @@ impl<E: EnvSource> CredentialResolver<E> {
     ///
     /// [`CredentialError::NotFound`] if no source yields a non-blank key, or
     /// another variant if a configured file or helper fails.
-    pub fn resolve(&self, provider: &str) -> Result<ResolvedKey, CredentialError> {
+    pub fn resolve(&self, provider: &ProviderId) -> Result<ResolvedKey, CredentialError> {
         let mut checked = Vec::new();
 
         if let Some(key) = self.overrides.get(provider) {
-            if let Some(key) = non_blank(key.expose_secret().to_owned()) {
+            let value = key.expose_secret().trim();
+            if !value.is_empty() {
                 return Ok(ResolvedKey {
-                    key,
+                    key: Secret::from(value),
                     source: KeySource::Override,
                 });
             }
@@ -467,7 +640,7 @@ impl<E: EnvSource> CredentialResolver<E> {
             let path = self.expand_home(file);
             let contents =
                 std::fs::read_to_string(&path).map_err(|source| CredentialError::ReadFile {
-                    provider: provider.to_owned(),
+                    provider: provider.clone(),
                     path: path.clone(),
                     source,
                 })?;
@@ -485,7 +658,7 @@ impl<E: EnvSource> CredentialResolver<E> {
         {
             let Some((program, args)) = argv.split_first() else {
                 return Err(CredentialError::EmptyHelper {
-                    provider: provider.to_owned(),
+                    provider: provider.clone(),
                 });
             };
             let environment = crate::environment::SecretEnvironment::from_config(&self.config);
@@ -503,6 +676,13 @@ impl<E: EnvSource> CredentialResolver<E> {
             checked.push(source);
         }
 
+        // The store and OAuth steps look the provider up by its id as a
+        // credential name. An id that is not a valid name, such as
+        // `openai/compat`, can have nothing filed under it, so both steps
+        // are skipped and the error lists only the sources checked so far.
+        let Ok(name) = CredentialName::new(provider.as_str()) else {
+            return Err(not_found(provider, checked));
+        };
         let platform;
         let store = match &self.store {
             StoreLookup::None => return Err(not_found(provider, checked)),
@@ -512,7 +692,7 @@ impl<E: EnvSource> CredentialResolver<E> {
                 &platform
             }
         };
-        if let Some(key) = store.get(provider)?
+        if let Some(key) = store.get(&name)?
             && !key.is_blank()
         {
             return Ok(ResolvedKey {
@@ -521,7 +701,8 @@ impl<E: EnvSource> CredentialResolver<E> {
             });
         }
         checked.push(KeySource::Stored);
-        let account = crate::oauth::OAuthAccount::new(store, provider);
+        let account =
+            crate::oauth::OAuthAccount::new(store, name).with_clock(Arc::clone(&self.clock));
         let token = account.access_token()?;
         let source = KeySource::OAuth(account);
         if let Some(key) = token {
@@ -537,146 +718,141 @@ impl<E: EnvSource> CredentialResolver<E> {
     /// credentials; call [`CredentialResolver::resolve`] to see why. Like
     /// `resolve`, this may read a file or run a helper command.
     #[must_use]
-    pub fn has_credentials(&self, provider: &str) -> bool {
+    #[expect(
+        clippy::same_name_method,
+        reason = "the CredentialCheck impl forwards here, so callers need not import the trait"
+    )]
+    pub fn has_credentials(&self, provider: &ProviderId) -> bool {
         self.resolve(provider).is_ok()
     }
 
     fn expand_home(&self, path: &Path) -> PathBuf {
         if let Ok(rest) = path.strip_prefix("~")
-            && let Some(home) = self.env.var("HOME").filter(|h| !h.is_empty())
+            && let Some(home) = &self.home
         {
-            return Path::new(&home).join(rest);
+            return home.join(rest);
         }
         path.to_path_buf()
     }
 }
 
 impl<E: EnvSource> CredentialCheck for CredentialResolver<E> {
-    fn has_credentials(&self, provider: &str) -> bool {
+    fn has_credentials(&self, provider: &ProviderId) -> bool {
         CredentialResolver::has_credentials(self, provider)
     }
 }
 
-fn not_found(provider: &str, checked: Vec<KeySource>) -> CredentialError {
+fn not_found(provider: &ProviderId, checked: Vec<KeySource>) -> CredentialError {
     CredentialError::NotFound {
-        provider: provider.to_owned(),
+        provider: provider.clone(),
         checked,
     }
 }
 
-/// Trims `raw` and wraps it, or returns `None` if it is blank. When trimming
-/// copies the value, the untrimmed original is zeroed before it is dropped.
-fn non_blank(mut raw: String) -> Option<ApiKey> {
+/// Trims `raw` and wraps it, or returns `None` if it is blank. `raw` is
+/// zeroed before it is dropped.
+///
+/// The key is always a copy of its exact size. Wrapping `raw` itself would
+/// give up its spare capacity, and an allocator that moves the bytes for that
+/// leaves the old ones unwiped.
+fn non_blank(mut raw: String) -> Option<Secret> {
     let trimmed = raw.trim();
-    if trimmed.len() == raw.len() {
-        return (!raw.is_empty()).then(|| ApiKey::new(raw));
-    }
-    let key = (!trimmed.is_empty()).then(|| ApiKey::new(trimmed));
+    let key = (!trimmed.is_empty()).then(|| Secret::new(trimmed));
     raw.zeroize();
     key
 }
 
 /// Runs a helper and returns its standard output.
+///
+/// The helper runs in a process tree of its own (see [`verona_process::run`]):
+/// when it exits or `timeout` passes, every process it started that is still
+/// in the tree is killed.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "builds the helper's command for verona_process::run, which kills its process tree and enforces the timeout"
+)]
 fn run_helper(
-    provider: &str,
+    provider: &ProviderId,
     program: &str,
     args: &[String],
     timeout: Duration,
     environment: &crate::environment::SecretEnvironment,
 ) -> Result<String, CredentialError> {
-    let io_err = |source| CredentialError::HelperIo {
-        provider: provider.to_owned(),
-        program: program.to_owned(),
-        source,
-    };
-    let deadline = Instant::now() + timeout;
-
     let mut cmd = Command::new(program);
     environment.scrub(&mut cmd);
-    let mut child = cmd
-        .args(args)
+    cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        // Its own process group, so a timeout can kill anything it started.
-        .process_group(0)
-        .spawn()
-        .map_err(io_err)?;
+        .stderr(Stdio::null());
 
-    // Read stdout on a thread so a helper that fills the pipe cannot block
-    // the wait, and so the read itself is bounded by the deadline.
-    let (tx, rx) = mpsc::channel();
-    if let Some(mut stdout) = child.stdout.take() {
-        thread::spawn(move || {
-            let mut buf = Vec::new();
-            let result = stdout.read_to_end(&mut buf).map(|_| buf);
-            let _ = tx.send(result);
-        });
-    }
+    let output = verona_process::run(cmd, Some(timeout))
+        .map_err(|error| helper_error(provider, program, error))?;
 
-    let timed_out = || CredentialError::HelperTimeout {
-        provider: provider.to_owned(),
-        program: program.to_owned(),
-        timeout,
-    };
-
-    let output = match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        Ok(result) => result.map_err(io_err)?,
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            kill(&mut child);
-            return Err(timed_out());
-        }
-        Err(mpsc::RecvTimeoutError::Disconnected) => Vec::new(),
-    };
-
-    let status = loop {
-        match child.try_wait().map_err(io_err)? {
-            Some(status) => break status,
-            None if Instant::now() >= deadline => {
-                kill(&mut child);
-                return Err(timed_out());
-            }
-            None => thread::sleep(Duration::from_millis(5)),
-        }
-    };
-
-    if !status.success() {
-        let mut output = output;
-        output.zeroize();
+    if !output.status.success() {
+        #[expect(
+            clippy::collection_is_never_read,
+            reason = "wipes the helper's output, which can hold the key"
+        )]
+        let mut stdout = output.stdout;
+        stdout.zeroize();
         return Err(CredentialError::HelperFailed {
-            provider: provider.to_owned(),
+            provider: provider.clone(),
             program: program.to_owned(),
-            status: status.to_string(),
+            status: output.status.to_string(),
         });
     }
 
-    String::from_utf8(output).map_err(|err| {
+    String::from_utf8(output.stdout).map_err(|err| {
+        #[expect(
+            clippy::collection_is_never_read,
+            reason = "wipes the helper's output, which can hold the key"
+        )]
         let mut bytes = err.into_bytes();
         bytes.zeroize();
         CredentialError::HelperOutput {
-            provider: provider.to_owned(),
+            provider: provider.clone(),
             program: program.to_owned(),
         }
     })
 }
 
-/// Kills the helper's whole process group, then the helper itself in case
-/// the group kill could not run, and reaps it.
-fn kill(child: &mut std::process::Child) {
-    let _ = Command::new("kill")
-        .args(["-s", "KILL", "--", &format!("-{}", child.id())])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    let _ = child.kill();
-    let _ = child.wait();
+/// Why `program` returned no output. Only a helper that did not start points
+/// at its program.
+fn helper_error(provider: &ProviderId, program: &str, error: RunError) -> CredentialError {
+    let provider = provider.clone();
+    let program = program.to_owned();
+    match error {
+        RunError::Spawn(source) => CredentialError::HelperIo {
+            provider,
+            program,
+            source,
+        },
+        RunError::Io(source) => CredentialError::HelperRun {
+            provider,
+            program,
+            source,
+        },
+        RunError::TimedOut {
+            timeout,
+            mut output,
+        } => {
+            output.stdout.zeroize();
+            CredentialError::HelperTimeout {
+                provider,
+                program,
+                timeout,
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use crate::oauth::TransportFailure;
+    use std::thread;
+    use std::time::Instant;
+    use verona_types::InvalidEnvVarName;
 
     type Env = BTreeMap<String, String>;
 
@@ -689,30 +865,15 @@ mod tests {
 
     fn config(provider: &str, settings: ProviderCredentials) -> CredentialsConfig {
         CredentialsConfig {
-            providers: BTreeMap::from([(provider.to_owned(), settings)]),
+            providers: BTreeMap::from([(provider.into(), settings)]),
         }
     }
 
-    /// A temporary file removed on drop.
-    struct TempFile(PathBuf);
-
-    impl TempFile {
-        fn new(contents: &str) -> Self {
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let path = std::env::temp_dir().join(format!(
-                "verona-credentials-{}-{}.key",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            std::fs::write(&path, contents).expect("write temp file");
-            Self(path)
-        }
-    }
-
-    impl Drop for TempFile {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
+    /// A temporary file holding `contents`, removed on drop.
+    fn temp_file(contents: &str) -> tempfile::NamedTempFile {
+        let file = tempfile::NamedTempFile::new().expect("create temp file");
+        std::fs::write(file.path(), contents).expect("write temp file");
+        file
     }
 
     fn sh(script: &str) -> Vec<String> {
@@ -720,21 +881,130 @@ mod tests {
     }
 
     fn resolved(resolver: &CredentialResolver<Env>, provider: &str) -> (String, KeySource) {
-        let r = resolver.resolve(provider).expect("resolves");
+        let r = resolver.resolve(&provider.into()).expect("resolves");
         (r.key.expose_secret().to_owned(), r.source)
     }
 
     #[test]
-    fn default_env_var_names() {
-        assert_eq!(default_env_vars("anthropic"), ["ANTHROPIC_API_KEY"]);
-        assert_eq!(default_env_vars("openai"), ["OPENAI_API_KEY"]);
-        assert_eq!(default_env_vars("google"), ["GEMINI_API_KEY"]);
-        assert_eq!(default_env_vars("openrouter"), ["OPENROUTER_API_KEY"]);
+    fn a_key_never_takes_over_the_buffer_that_it_was_read_into() {
+        for text in ["made-up-key", " made-up-key\n"] {
+            let mut raw = String::with_capacity(256);
+            raw.push_str(text);
+            let address = raw.as_ptr();
+            let key = non_blank(raw).expect("not blank");
+            assert_eq!(key.expose_secret(), "made-up-key");
+            // The copy is made while the buffer still exists, so the two can
+            // only have one address if the key took the buffer over.
+            assert_ne!(key.expose_secret().as_ptr(), address, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn an_error_without_paths_still_says_which_source_failed() {
+        const DIR: &str = "/home/ada";
+        let io = || io::Error::new(io::ErrorKind::PermissionDenied, DIR);
+        let provider = || ProviderId::from("acme");
+        let program = || format!("{DIR}/get-key");
+        let checked = vec![
+            KeySource::Env(EnvVarName::from_static("ACME_KEY")),
+            KeySource::File(DIR.into()),
+            KeySource::Helper(program()),
+            KeySource::Stored,
+        ];
+        for (error, expected) in [
+            (
+                not_found(&provider(), checked),
+                "no credentials for provider `acme`; checked environment variable ACME_KEY, \
+                 key file, helper command `get-key`, credential store",
+            ),
+            (
+                CredentialError::ReadFile {
+                    provider: provider(),
+                    path: DIR.into(),
+                    source: io(),
+                },
+                "cannot read the key file for provider `acme`: permission denied",
+            ),
+            (
+                CredentialError::HelperIo {
+                    provider: provider(),
+                    program: program(),
+                    source: io(),
+                },
+                "cannot run helper `get-key` for provider `acme`: permission denied",
+            ),
+            (
+                CredentialError::HelperRun {
+                    provider: provider(),
+                    program: program(),
+                    source: io(),
+                },
+                "helper `get-key` for provider `acme` started, but running it failed: \
+                 permission denied",
+            ),
+            (
+                CredentialError::HelperFailed {
+                    provider: provider(),
+                    program: program(),
+                    status: "exit status: 1".into(),
+                },
+                "helper `get-key` for provider `acme` failed: exit status: 1",
+            ),
+            (
+                CredentialError::HelperTimeout {
+                    provider: provider(),
+                    program: program(),
+                    timeout: Duration::from_secs(3),
+                },
+                "helper `get-key` for provider `acme` timed out after 3s",
+            ),
+            (
+                CredentialError::HelperOutput {
+                    provider: provider(),
+                    program: program(),
+                },
+                "helper `get-key` for provider `acme` printed non-UTF-8 output",
+            ),
+            (
+                CredentialError::Store(io().into()),
+                "cannot access private credential storage: permission denied",
+            ),
+            (
+                CredentialError::OAuth(OAuthError::Storage(io().into())),
+                "cannot access private credential storage: permission denied",
+            ),
+            (
+                CredentialError::Layout(PathsError::RelativeHome("home/ada".into())),
+                "cannot locate host credential storage",
+            ),
+        ] {
+            let whole = verona_types::error::ErrorChain::new(&error).to_string();
+            assert!(whole.contains("home/ada"), "nothing to hide: {whole}");
+            assert_eq!(error.without_paths(), expected);
+        }
+        let empty = not_found(&provider(), vec![]);
+        assert_eq!(empty.without_paths(), empty.to_string());
+        let refused = OAuthError::Transport(TransportFailure::Refused);
         assert_eq!(
-            default_env_vars("subq"),
-            ["SUBQUADRATIC_API_TOKEN", "SUBQ_API_KEY"]
+            CredentialError::OAuth(refused).without_paths(),
+            "the request to the OAuth endpoint failed: connection refused"
         );
-        assert_eq!(default_env_vars("unknown"), [""; 0]);
+    }
+
+    #[test]
+    fn default_env_var_names() {
+        for (provider, names) in [
+            ("anthropic", &["ANTHROPIC_API_KEY"][..]),
+            ("openai", &["OPENAI_API_KEY"]),
+            ("google", &["GEMINI_API_KEY"]),
+            ("openrouter", &["OPENROUTER_API_KEY"]),
+            ("subq", &["SUBQUADRATIC_API_TOKEN", "SUBQ_API_KEY"]),
+            ("unknown", &[]),
+        ] {
+            let defaults = default_env_vars(&provider.into());
+            let defaults: Vec<_> = defaults.iter().map(EnvVarName::as_str).collect();
+            assert_eq!(defaults, names, "{provider}");
+        }
     }
 
     #[test]
@@ -749,6 +1019,7 @@ mod tests {
                 ("SUBQUADRATIC_API_TOKEN", "q"),
                 ("SUBQ_API_KEY", "fallback"),
             ]),
+            None,
         );
         for (provider, value, var) in [
             ("anthropic", "a", "ANTHROPIC_API_KEY"),
@@ -759,24 +1030,28 @@ mod tests {
         ] {
             assert_eq!(
                 resolved(&resolver, provider),
-                (value.to_owned(), KeySource::Env(var.to_owned()))
+                (
+                    value.to_owned(),
+                    KeySource::Env(EnvVarName::from_static(var))
+                )
             );
         }
     }
 
     #[test]
     fn override_beats_env_file_and_helper() {
-        let file = TempFile::new("from-file");
+        let file = temp_file("from-file");
         let settings = ProviderCredentials {
-            file: Some(file.0.clone()),
+            file: Some(file.path().to_path_buf()),
             helper: Some(sh("echo from-helper")),
             ..ProviderCredentials::default()
         };
         let resolver = CredentialResolver::with_env(
             config("anthropic", settings),
             env(&[("ANTHROPIC_API_KEY", "from-env")]),
+            None,
         )
-        .with_override("anthropic", ApiKey::new("from-override"));
+        .with_override("anthropic", Secret::new("from-override"));
         assert_eq!(
             resolved(&resolver, "anthropic"),
             ("from-override".to_owned(), KeySource::Override)
@@ -785,37 +1060,41 @@ mod tests {
 
     #[test]
     fn env_beats_file_and_helper() {
-        let file = TempFile::new("from-file");
+        let file = temp_file("from-file");
         let settings = ProviderCredentials {
-            file: Some(file.0.clone()),
+            file: Some(file.path().to_path_buf()),
             helper: Some(sh("echo from-helper")),
             ..ProviderCredentials::default()
         };
         let resolver = CredentialResolver::with_env(
             config("anthropic", settings),
             env(&[("ANTHROPIC_API_KEY", "from-env")]),
+            None,
         );
         assert_eq!(
             resolved(&resolver, "anthropic"),
             (
                 "from-env".to_owned(),
-                KeySource::Env("ANTHROPIC_API_KEY".into())
+                KeySource::Env(EnvVarName::from_static("ANTHROPIC_API_KEY"))
             )
         );
     }
 
     #[test]
     fn file_beats_helper() {
-        let file = TempFile::new("from-file\n");
+        let file = temp_file("from-file\n");
         let settings = ProviderCredentials {
-            file: Some(file.0.clone()),
+            file: Some(file.path().to_path_buf()),
             helper: Some(sh("echo from-helper")),
             ..ProviderCredentials::default()
         };
-        let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]));
+        let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]), None);
         assert_eq!(
             resolved(&resolver, "anthropic"),
-            ("from-file".to_owned(), KeySource::File(file.0.clone()))
+            (
+                "from-file".to_owned(),
+                KeySource::File(file.path().to_path_buf())
+            )
         );
     }
 
@@ -825,7 +1104,7 @@ mod tests {
             helper: Some(sh("printf 'from-helper\\n'")),
             ..ProviderCredentials::default()
         };
-        let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]));
+        let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]), None);
         assert_eq!(
             resolved(&resolver, "anthropic"),
             ("from-helper".to_owned(), KeySource::Helper("sh".into()))
@@ -834,17 +1113,18 @@ mod tests {
 
     #[test]
     fn blank_sources_fall_through() {
-        let file = TempFile::new("  \n");
+        let file = temp_file("  \n");
         let settings = ProviderCredentials {
-            file: Some(file.0.clone()),
+            file: Some(file.path().to_path_buf()),
             helper: Some(sh("echo from-helper")),
             ..ProviderCredentials::default()
         };
         let resolver = CredentialResolver::with_env(
             config("anthropic", settings),
             env(&[("ANTHROPIC_API_KEY", "")]),
+            None,
         )
-        .with_override("anthropic", ApiKey::new(" "));
+        .with_override("anthropic", Secret::new(" "));
         assert_eq!(
             resolved(&resolver, "anthropic"),
             ("from-helper".to_owned(), KeySource::Helper("sh".into()))
@@ -854,34 +1134,75 @@ mod tests {
     #[test]
     fn configured_env_list_replaces_defaults_in_order() {
         let settings = ProviderCredentials {
-            env: Some(vec!["FIRST_KEY".into(), "SECOND_KEY".into()]),
+            env: Some(vec![
+                EnvVarName::from_static("FIRST_KEY"),
+                EnvVarName::from_static(verona_types::LOG_PRIVATE_ENV_VAR),
+                EnvVarName::from_static("SECOND_KEY"),
+            ]),
             ..ProviderCredentials::default()
         };
         let resolver = CredentialResolver::with_env(
             config("anthropic", settings),
-            env(&[("ANTHROPIC_API_KEY", "default"), ("SECOND_KEY", "second")]),
+            env(&[
+                ("ANTHROPIC_API_KEY", "default"),
+                (verona_types::LOG_PRIVATE_ENV_VAR, "1"),
+                ("SECOND_KEY", "second"),
+            ]),
+            None,
         );
         assert_eq!(
-            resolver.env_var_names("anthropic"),
-            ["FIRST_KEY", "SECOND_KEY"]
+            resolver.env_var_names(&"anthropic".into()),
+            ["FIRST_KEY", "SECOND_KEY"].map(EnvVarName::from_static)
         );
         assert_eq!(
             resolved(&resolver, "anthropic"),
-            ("second".to_owned(), KeySource::Env("SECOND_KEY".into()))
+            (
+                "second".to_owned(),
+                KeySource::Env(EnvVarName::from_static("SECOND_KEY"))
+            )
         );
     }
 
     #[test]
-    fn empty_env_list_disables_env_lookup() {
+    fn disclosure_aliases_follow_the_hosts_environment_rules() {
+        let alias = "verona_log_private";
+        let neighbor = "VERONA_LOG_PRIVATE_OTHER";
         let settings = ProviderCredentials {
-            env: Some(Vec::new()),
+            env: Some([alias, neighbor].map(EnvVarName::from_static).to_vec()),
             ..ProviderCredentials::default()
         };
         let resolver = CredentialResolver::with_env(
             config("anthropic", settings),
-            env(&[("ANTHROPIC_API_KEY", "default")]),
+            env(&[(alias, "case-fixture"), (neighbor, "other-fixture")]),
+            None,
         );
-        assert!(!resolver.has_credentials("anthropic"));
+        let expected = if cfg!(windows) { neighbor } else { alias };
+        assert_eq!(
+            resolved(&resolver, "anthropic").1,
+            KeySource::Env(EnvVarName::from_static(expected))
+        );
+    }
+
+    #[test]
+    fn empty_or_reserved_only_env_list_disables_env_lookup() {
+        for names in [
+            Vec::new(),
+            vec![EnvVarName::from_static(verona_types::LOG_PRIVATE_ENV_VAR)],
+        ] {
+            let settings = ProviderCredentials {
+                env: Some(names),
+                ..ProviderCredentials::default()
+            };
+            let resolver = CredentialResolver::with_env(
+                config("anthropic", settings),
+                env(&[
+                    ("ANTHROPIC_API_KEY", "default"),
+                    (verona_types::LOG_PRIVATE_ENV_VAR, "1"),
+                ]),
+                None,
+            );
+            assert!(!resolver.has_credentials(&"anthropic".into()));
+        }
     }
 
     #[test]
@@ -889,8 +1210,9 @@ mod tests {
         let resolver = CredentialResolver::with_env(
             CredentialsConfig::default(),
             env(&[("OPENAI_API_KEY", "  sk-openai \n")]),
+            None,
         )
-        .with_override("anthropic", ApiKey::new(" sk-ant\n"));
+        .with_override("anthropic", Secret::new(" sk-ant\n"));
         assert_eq!(resolved(&resolver, "openai").0, "sk-openai");
         assert_eq!(resolved(&resolver, "anthropic").0, "sk-ant");
     }
@@ -904,93 +1226,124 @@ mod tests {
                 ("OPENAI_API_KEY", ""),
                 ("OPENROUTER_API_KEY", " \t\n"),
             ]),
+            None,
         );
-        assert!(resolver.has_credentials("anthropic"));
-        assert!(!resolver.has_credentials("openai"));
-        assert!(!resolver.has_credentials("openrouter"));
-        assert!(!resolver.has_credentials("no-such-provider"));
+        assert!(resolver.has_credentials(&"anthropic".into()));
+        assert!(!resolver.has_credentials(&"openai".into()));
+        assert!(!resolver.has_credentials(&"openrouter".into()));
+        assert!(!resolver.has_credentials(&"no-such-provider".into()));
 
         let check: &dyn CredentialCheck = &resolver;
-        assert!(check.has_credentials("anthropic"));
-        assert!(!check.has_credentials("openai"));
+        assert!(check.has_credentials(&"anthropic".into()));
+        assert!(!check.has_credentials(&"openai".into()));
     }
 
     #[test]
     fn has_credentials_with_override_and_clear() {
-        let mut resolver = CredentialResolver::with_env(CredentialsConfig::default(), env(&[]));
-        assert!(!resolver.has_credentials("anthropic"));
-        resolver.set_override("anthropic", ApiKey::new("k"));
-        assert!(resolver.has_credentials("anthropic"));
-        resolver.set_override("anthropic", ApiKey::new(""));
-        assert!(!resolver.has_credentials("anthropic"));
-        resolver.set_override("anthropic", ApiKey::new("k"));
-        resolver.clear_override("anthropic");
-        assert!(!resolver.has_credentials("anthropic"));
+        let mut resolver =
+            CredentialResolver::with_env(CredentialsConfig::default(), env(&[]), None);
+        assert!(!resolver.has_credentials(&"anthropic".into()));
+        resolver.set_override("anthropic", Secret::new("k"));
+        assert!(resolver.has_credentials(&"anthropic".into()));
+        resolver.set_override("anthropic", Secret::new(""));
+        assert!(!resolver.has_credentials(&"anthropic".into()));
+        resolver.set_override("anthropic", Secret::new("k"));
+        resolver.clear_override(&"anthropic".into());
+        assert!(!resolver.has_credentials(&"anthropic".into()));
     }
 
     #[test]
     fn not_found_lists_sources_without_values() {
-        let file = TempFile::new("");
+        let file = temp_file("");
         let settings = ProviderCredentials {
-            file: Some(file.0.clone()),
+            file: Some(file.path().to_path_buf()),
             ..ProviderCredentials::default()
         };
         let resolver = CredentialResolver::with_env(
             config("anthropic", settings),
             env(&[("ANTHROPIC_API_KEY", " ")]),
+            None,
         );
-        let err = resolver.resolve("anthropic").expect_err("blank everywhere");
+        let err = resolver
+            .resolve(&"anthropic".into())
+            .expect_err("blank everywhere");
         let CredentialError::NotFound { provider, checked } = &err else {
             panic!("unexpected error: {err}");
         };
-        assert_eq!(provider, "anthropic");
+        assert_eq!(provider.as_str(), "anthropic");
         assert_eq!(
             checked,
             &[
-                KeySource::Env("ANTHROPIC_API_KEY".into()),
-                KeySource::File(file.0.clone())
+                KeySource::Env(EnvVarName::from_static("ANTHROPIC_API_KEY")),
+                KeySource::File(file.path().to_path_buf())
             ]
         );
         let message = err.to_string();
         assert!(message.contains("environment variable ANTHROPIC_API_KEY"));
 
-        let none = CredentialResolver::with_env(CredentialsConfig::default(), env(&[]));
+        let none = CredentialResolver::with_env(CredentialsConfig::default(), env(&[]), None);
         assert_eq!(
-            none.resolve("custom").expect_err("nothing").to_string(),
+            none.resolve(&"custom".into())
+                .expect_err("nothing")
+                .to_string(),
             "no credentials for provider `custom`; checked no sources (none configured)"
         );
     }
 
     #[test]
     fn missing_file_is_an_error() {
+        let dir = tempfile::tempdir().expect("create temp dir");
         let settings = ProviderCredentials {
-            file: Some(std::env::temp_dir().join("verona-credentials-does-not-exist.key")),
+            file: Some(dir.path().join("does-not-exist.key")),
             helper: Some(sh("echo from-helper")),
             ..ProviderCredentials::default()
         };
-        let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]));
+        let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]), None);
         assert!(matches!(
-            resolver.resolve("anthropic"),
+            resolver.resolve(&"anthropic".into()),
             Err(CredentialError::ReadFile { .. })
         ));
-        assert!(!resolver.has_credentials("anthropic"));
+        assert!(!resolver.has_credentials(&"anthropic".into()));
     }
 
     #[test]
     fn file_path_expands_home() {
-        let file = TempFile::new("from-home");
-        let dir = file.0.parent().expect("parent").to_str().expect("utf8");
-        let name = file.0.file_name().expect("name").to_str().expect("utf8");
+        let file = temp_file("from-home");
+        let dir = file.path().parent().expect("parent");
+        let name = file
+            .path()
+            .file_name()
+            .expect("name")
+            .to_str()
+            .expect("utf8");
         let settings = ProviderCredentials {
             file: Some(PathBuf::from(format!("~/{name}"))),
             ..ProviderCredentials::default()
         };
-        let resolver =
-            CredentialResolver::with_env(config("anthropic", settings), env(&[("HOME", dir)]));
+        // The explicit home wins; `HOME` in the environment source is not
+        // consulted.
+        let resolver = CredentialResolver::with_env(
+            config("anthropic", settings.clone()),
+            env(&[("HOME", "/nonexistent-home")]),
+            Some(dir.to_path_buf()),
+        );
         assert_eq!(
             resolved(&resolver, "anthropic"),
-            ("from-home".to_owned(), KeySource::File(file.0.clone()))
+            (
+                "from-home".to_owned(),
+                KeySource::File(file.path().to_path_buf())
+            )
         );
+        // Without a home, `~` stays as written and is not taken from `HOME`.
+        let resolver = CredentialResolver::with_env(
+            config("anthropic", settings),
+            env(&[("HOME", dir.to_str().expect("utf8"))]),
+            None,
+        );
+        assert!(matches!(
+            resolver.resolve(&"anthropic".into()),
+            Err(CredentialError::ReadFile { path, .. }) if path == Path::new("~").join(name)
+        ));
     }
 
     #[test]
@@ -999,23 +1352,31 @@ mod tests {
             helper: Some(sh("echo leaked-secret; exit 3")),
             ..ProviderCredentials::default()
         };
-        let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]));
-        let err = resolver.resolve("anthropic").expect_err("helper fails");
+        let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]), None);
+        let err = resolver
+            .resolve(&"anthropic".into())
+            .expect_err("helper fails");
         assert!(matches!(err, CredentialError::HelperFailed { .. }), "{err}");
         assert!(!err.to_string().contains("leaked-secret"));
         assert!(!format!("{err:?}").contains("leaked-secret"));
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test checks that the helper was killed long before it would exit"
+    )]
     fn helper_timeout_kills_the_helper() {
         let settings = ProviderCredentials {
             helper: Some(sh("sleep 5")),
-            helper_timeout_secs: Some(0),
+            helper_timeout_secs: Some(Secs::new(0).unwrap()),
             ..ProviderCredentials::default()
         };
-        let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]));
+        let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]), None);
         let started = Instant::now();
-        let err = resolver.resolve("anthropic").expect_err("times out");
+        let err = resolver
+            .resolve(&"anthropic".into())
+            .expect_err("times out");
         assert!(
             matches!(err, CredentialError::HelperTimeout { .. }),
             "{err}"
@@ -1025,26 +1386,82 @@ mod tests {
 
     #[test]
     fn helper_timeout_kills_descendants() {
-        let marker = std::env::temp_dir().join(format!(
-            "verona-credentials-grandchild-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&marker);
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let marker = dir.path().join("grandchild");
         // The helper times out after one second, well after it has started
         // the grandchild, so the kill reaches a settled process group.
         let script = format!("(sleep 2; touch '{}') & wait", marker.display());
         let settings = ProviderCredentials {
             helper: Some(sh(&script)),
-            helper_timeout_secs: Some(1),
+            helper_timeout_secs: Some(Secs::new(1).unwrap()),
             ..ProviderCredentials::default()
         };
-        let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]));
+        let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]), None);
         assert!(matches!(
-            resolver.resolve("anthropic"),
+            resolver.resolve(&"anthropic".into()),
             Err(CredentialError::HelperTimeout { .. })
         ));
         thread::sleep(Duration::from_millis(2000));
         assert!(!marker.exists(), "grandchild outlived the timeout");
+    }
+
+    /// Whether `pid` has exited. A zombie counts: it has exited, but whoever
+    /// adopted it has not reaped it yet.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test reads a process's state with ps, which exits on its own"
+    )]
+    fn exited(pid: &str) -> bool {
+        let state = Command::new("ps")
+            .args(["-o", "stat=", "-p", pid])
+            .output()
+            .expect("run ps");
+        let state = String::from_utf8_lossy(&state.stdout);
+        state.trim().is_empty() || state.trim_start().starts_with('Z')
+    }
+
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test checks that the helper timed out and its grandchild exited in real time"
+    )]
+    fn helper_timeout_leaves_no_grandchild_running() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let pid_file = dir.path().join("grandchild");
+        // The grandchild records its process ID and outlives the timeout by
+        // far, and the helper itself sleeps past the timeout too.
+        let script = format!(
+            r#"sh -c 'echo $$ > "{}.tmp"; mv "{}.tmp" "{}"; exec sleep 30' & sleep 30"#,
+            pid_file.display(),
+            pid_file.display(),
+            pid_file.display(),
+        );
+        let settings = ProviderCredentials {
+            helper: Some(sh(&script)),
+            helper_timeout_secs: Some(Secs::new(1).unwrap()),
+            ..ProviderCredentials::default()
+        };
+        let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]), None);
+        let started = Instant::now();
+        let err = resolver
+            .resolve(&"anthropic".into())
+            .expect_err("times out");
+        assert!(
+            matches!(err, CredentialError::HelperTimeout { .. }),
+            "{err}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+
+        let pid = std::fs::read_to_string(&pid_file).expect("the grandchild started");
+        let pid = pid.trim();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !exited(pid) {
+            assert!(
+                Instant::now() < deadline,
+                "grandchild {pid} outlived the timeout"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]
@@ -1053,9 +1470,9 @@ mod tests {
             helper: Some(Vec::new()),
             ..ProviderCredentials::default()
         };
-        let resolver = CredentialResolver::with_env(config("anthropic", empty), env(&[]));
+        let resolver = CredentialResolver::with_env(config("anthropic", empty), env(&[]), None);
         assert!(matches!(
-            resolver.resolve("anthropic"),
+            resolver.resolve(&"anthropic".into()),
             Err(CredentialError::EmptyHelper { .. })
         ));
 
@@ -1063,11 +1480,23 @@ mod tests {
             helper: Some(vec!["verona-no-such-helper-program".into()]),
             ..ProviderCredentials::default()
         };
-        let resolver = CredentialResolver::with_env(config("anthropic", missing), env(&[]));
+        let resolver = CredentialResolver::with_env(config("anthropic", missing), env(&[]), None);
         assert!(matches!(
-            resolver.resolve("anthropic"),
+            resolver.resolve(&"anthropic".into()),
             Err(CredentialError::HelperIo { .. })
         ));
+    }
+
+    #[test]
+    fn a_helper_that_fails_after_its_start_is_not_reported_as_one_that_cannot_run() {
+        // A real process gives this error only if a system call fails, so
+        // the test builds the error itself.
+        let error = RunError::Io(io::Error::other("cannot kill it"));
+        let error = helper_error(&"acme".into(), "get-key", error);
+        assert_eq!(
+            verona_types::error::ErrorChain::new(&error).to_string(),
+            "helper `get-key` for provider `acme` started, but running it failed: cannot kill it"
+        );
     }
 
     #[test]
@@ -1075,9 +1504,10 @@ mod tests {
         let resolver = CredentialResolver::with_env(
             CredentialsConfig::default(),
             env(&[("ANTHROPIC_API_KEY", "sk-ant-visible")]),
+            None,
         )
-        .with_override("openai", ApiKey::new("sk-openai-visible"));
-        let key = resolver.resolve("anthropic").expect("resolves");
+        .with_override("openai", Secret::new("sk-openai-visible"));
+        let key = resolver.resolve(&"anthropic".into()).expect("resolves");
         let debug = format!("{key:?}");
         assert!(debug.contains("[REDACTED]"));
         assert!(!debug.contains("sk-ant-visible"));
@@ -1085,6 +1515,13 @@ mod tests {
         assert!(!resolver_debug.contains("sk-openai-visible"));
         assert!(!resolver_debug.contains("sk-ant-visible"));
         assert!(resolver_debug.contains("overrides: [\"openai\"]"));
+        assert_eq!(
+            resolver_debug,
+            concat!(
+                "CredentialResolver { config: CredentialsConfig { providers: {} }, ",
+                "env: <omitted>, home: None, store: None, overrides: [\"openai\"] }"
+            )
+        );
     }
 
     #[test]
@@ -1101,16 +1538,47 @@ mod tests {
             "#,
         )
         .expect("parses");
-        let anthropic = config.provider("anthropic").expect("anthropic");
-        assert_eq!(anthropic.env.as_deref(), Some(&["WORK_KEY".to_owned()][..]));
+        let anthropic = config.provider(&"anthropic".into()).expect("anthropic");
+        assert_eq!(
+            anthropic.env.as_deref(),
+            Some(&[EnvVarName::from_static("WORK_KEY")][..])
+        );
         assert_eq!(
             anthropic.file.as_deref(),
             Some(Path::new("~/.config/verona/anthropic.key"))
         );
         assert_eq!(anthropic.helper_timeout(), DEFAULT_HELPER_TIMEOUT);
-        let openrouter = config.provider("openrouter").expect("openrouter");
+        let openrouter = config.provider(&"openrouter".into()).expect("openrouter");
         assert_eq!(openrouter.helper_timeout(), Duration::from_secs(60));
+        let text = toml::to_string(&config).unwrap();
+        assert!(text.contains("helper_timeout_secs = 60\n"), "{text}");
+        for invalid in ["-1", "1.5", "\"60\""] {
+            let text = format!("[openrouter]\nhelper_timeout_secs = {invalid}\n");
+            let error = toml::from_str::<CredentialsConfig>(&text).unwrap_err();
+            assert!(
+                error
+                    .message()
+                    .contains("expected a whole number of seconds"),
+                "{error}"
+            );
+        }
 
         assert!(toml::from_str::<CredentialsConfig>("[anthropic]\nkey = \"x\"\n").is_err());
+    }
+
+    #[test]
+    fn an_invalid_variable_name_rejects_the_settings() {
+        for (name, rule) in [
+            ("", InvalidEnvVarName::Empty),
+            ("BAD=NAME", InvalidEnvVarName::EqualsSign),
+            (r"BAD\u0000NAME", InvalidEnvVarName::Nul),
+        ] {
+            let text = format!("[lab]\nenv = [\"LAB_API_KEY\", \"{name}\"]\n");
+            let error = toml::from_str::<CredentialsConfig>(&text).unwrap_err();
+            assert_eq!(error.message(), rule.to_string());
+        }
+        let text = "[lab]\nenv = [\"LAB_API_KEY\", \"MY.VAR\"]\n";
+        let config: CredentialsConfig = toml::from_str(text).expect("valid names");
+        assert_eq!(toml::to_string(&config).unwrap(), text);
     }
 }

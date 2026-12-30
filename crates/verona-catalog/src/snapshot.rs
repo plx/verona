@@ -18,16 +18,33 @@
 
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use verona_types::{BilledTokens, ModelId, ProviderId, escape::Escaped, time::Timestamp};
 
 use crate::model::{
-    Catalog, CatalogError, Features, Modalities, Modality, Model, ModelId, ModelKind, ModelStatus,
-    Pricing, ProviderId,
+    Catalog, CatalogError, Features, Modalities, Modality, Model, ModelKind, ModelStatus, Pricing,
 };
 
 /// The day the bundled snapshot was fetched, as `YYYY-MM-DD`.
-pub const SNAPSHOT_DATE: &str = "2026-12-12";
+///
+/// Eleven entries differ from that fetch on purpose (#1189):
+///
+/// - `gemini-2.5-pro`, `gemini-3.6-flash`, `gemini-3.7-flash`,
+///   `gemini-3.8-flash` and `gemini-flash-latest` keep the prices Google
+///   charges through 31 December 2026. models.dev already lists the doubled
+///   prices that start on 1 January 2027.
+/// - `gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `gpt-5-pro`, `o3` and `o3-pro` stay
+///   as they were, although models.dev no longer lists them.
+pub const SNAPSHOT_DATE: &str = "2026-12-22";
+
+/// When the bundled snapshot last changed, whether by a fetch or by hand:
+/// 2026-12-22T16:46:00Z.
+///
+/// A catalog that was saved earlier is older than this snapshot, so
+/// [`CatalogCache::load`](crate::refresh::CatalogCache::load) passes it over.
+/// `date -u +%s` prints the value for a change made now.
+pub const SNAPSHOT_CHANGED: Timestamp = Timestamp::from_unix_secs(1_797_957_960);
 
 /// Where the bundled snapshot was fetched from.
 pub const SNAPSHOT_SOURCE: &str = "https://models.dev/api.json";
@@ -70,9 +87,9 @@ pub fn from_models_dev_str(
 /// # Errors
 ///
 /// Returns [`CatalogError::Shape`] when the value is not an object of
-/// providers, [`CatalogError::InvalidModel`] when a model entry lacks its
-/// limits or has a field of the wrong type, and the errors of
-/// [`Catalog::new`].
+/// providers, [`CatalogError::InvalidProvider`] when a provider entry has a
+/// field of the wrong type, [`CatalogError::InvalidModel`] when a model entry
+/// lacks its limits or has such a field, and the errors of [`Catalog::new`].
 pub fn from_models_dev_value(
     value: Value,
     snapshot_date: Option<&str>,
@@ -84,15 +101,19 @@ pub fn from_models_dev_value(
     };
     let mut models = Vec::new();
     for (provider_key, provider_value) in providers {
-        let raw: RawProvider = serde_json::from_value(provider_value)
-            .map_err(|err| CatalogError::Shape(format!("provider {provider_key}: {err}")))?;
+        let raw: RawProvider = serde_json::from_value(provider_value).map_err(|source| {
+            CatalogError::InvalidProvider {
+                provider: ProviderId::new(provider_key.as_str()),
+                source: Escaped::line(source),
+            }
+        })?;
         let provider = ProviderId::new(raw.id.unwrap_or_else(|| provider_key.clone()));
         for (model_key, model_value) in raw.models {
             let raw_model: RawModel = serde_json::from_value(model_value).map_err(|source| {
                 CatalogError::InvalidModel {
                     provider: provider_key.clone(),
                     model: model_key.clone(),
-                    source,
+                    source: Escaped::line(source),
                 }
             })?;
             if let Some(model) = raw_model.into_model(&provider, model_key) {
@@ -103,7 +124,33 @@ pub fn from_models_dev_value(
     Catalog::new(snapshot_date.map(str::to_owned), models)
 }
 
-#[derive(Deserialize)]
+/// The models of `catalog` in the models.dev shape, keyed by provider and
+/// model id. [`from_models_dev_value`] reads the same models from it, so an
+/// override file can change a catalog from any source.
+///
+/// # Errors
+///
+/// When a model cannot be encoded.
+pub(crate) fn to_models_dev_value(catalog: &Catalog) -> Result<Value, CatalogError> {
+    let mut providers = BTreeMap::new();
+    for provider in catalog.providers() {
+        let models = catalog
+            .provider_models(provider)
+            .map(|model| {
+                let raw = serde_json::to_value(RawModel::from(model))?;
+                Ok((model.id.to_string(), raw))
+            })
+            .collect::<Result<_, CatalogError>>()?;
+        let raw = RawProvider {
+            id: Some(provider.to_string()),
+            models,
+        };
+        providers.insert(provider.as_str(), raw);
+    }
+    Ok(serde_json::to_value(providers)?)
+}
+
+#[derive(Serialize, Deserialize)]
 struct RawProvider {
     #[serde(default)]
     id: Option<String>,
@@ -111,13 +158,13 @@ struct RawProvider {
     models: BTreeMap<String, Value>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct RawModel {
     #[serde(default)]
     id: Option<String>,
     #[serde(default)]
     name: Option<String>,
-    #[serde(default, rename = "type")]
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
     model_type: Option<String>,
     #[serde(default)]
     kind: Option<ModelKind>,
@@ -129,24 +176,24 @@ struct RawModel {
     tool_call: bool,
     #[serde(default)]
     structured_output: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     caching: Option<bool>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     knowledge: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     release_date: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     deprecation_date: Option<String>,
     #[serde(default)]
     status: Option<ModelStatus>,
     #[serde(default)]
     modalities: Option<RawModalities>,
     limit: RawLimit,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     cost: Option<Pricing>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct RawModalities {
     #[serde(default)]
     input: Vec<Modality>,
@@ -154,12 +201,74 @@ struct RawModalities {
     output: Vec<Modality>,
 }
 
-#[derive(Deserialize)]
+/// The `limit` object of models.dev, in the provider's billed tokens.
+/// [`RawModel::into_model`] converts each count once.
+#[derive(Serialize, Deserialize)]
 struct RawLimit {
     context: u64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     input: Option<u64>,
     output: u64,
+}
+
+/// Whether a provider that charges `cost` offers prompt caching, for an entry
+/// that does not say so itself.
+fn implied_caching(cost: Option<Pricing>) -> bool {
+    cost.is_some_and(|cost| cost.cache_read.is_some())
+}
+
+/// The inverse of [`RawModel::into_model`].
+impl From<&Model> for RawModel {
+    fn from(model: &Model) -> Self {
+        #[expect(
+            clippy::unneeded_field_pattern,
+            reason = "a new field must not compile until the entry has it too; the provider is the key above it"
+        )]
+        let Model {
+            provider: _,
+            id,
+            aliases,
+            name,
+            kind,
+            context_window,
+            input_limit,
+            output_limit,
+            pricing,
+            modalities,
+            features,
+            knowledge_cutoff,
+            release_date,
+            deprecation_date,
+            status,
+        } = model;
+        Self {
+            id: Some(id.to_string()),
+            name: Some(name.clone()),
+            model_type: None,
+            kind: Some(*kind),
+            aliases: aliases.clone(),
+            reasoning: features.reasoning,
+            tool_call: features.tools,
+            structured_output: features.structured_output,
+            // Left out where the price implies it, so that an override of the
+            // price still decides it.
+            caching: (features.caching != implied_caching(*pricing)).then_some(features.caching),
+            knowledge: knowledge_cutoff.clone(),
+            release_date: release_date.clone(),
+            deprecation_date: deprecation_date.clone(),
+            status: Some(status.clone()),
+            modalities: Some(RawModalities {
+                input: modalities.input.clone(),
+                output: modalities.output.clone(),
+            }),
+            limit: RawLimit {
+                context: context_window.get(),
+                input: input_limit.map(BilledTokens::get),
+                output: output_limit.get(),
+            },
+            cost: *pricing,
+        }
+    }
 }
 
 impl RawModel {
@@ -170,18 +279,16 @@ impl RawModel {
             (None, Some(_)) => return None,
         };
         let id = self.id.unwrap_or(key);
-        let caching = self
-            .caching
-            .unwrap_or_else(|| self.cost.is_some_and(|cost| cost.cache_read.is_some()));
+        let caching = self.caching.unwrap_or_else(|| implied_caching(self.cost));
         Some(Model {
             provider: provider.clone(),
             name: self.name.unwrap_or_else(|| id.clone()),
             id: ModelId::new(id),
             aliases: self.aliases,
             kind,
-            context_window: self.limit.context,
-            input_limit: self.limit.input,
-            output_limit: self.limit.output,
+            context_window: BilledTokens::new(self.limit.context),
+            input_limit: self.limit.input.map(BilledTokens::new),
+            output_limit: BilledTokens::new(self.limit.output),
             pricing: self.cost,
             modalities: self
                 .modalities
@@ -206,6 +313,25 @@ impl RawModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::rate;
+    use verona_model::id::ObjectRef;
+
+    /// The date alone cannot order two changes made on one day, and an entry
+    /// added by hand does not come with a new fetch.
+    #[test]
+    fn a_change_to_the_bundled_snapshot_records_its_time() {
+        assert_eq!(
+            (
+                ObjectRef::of(SNAPSHOT_JSON.as_bytes()).to_string().as_str(),
+                SNAPSHOT_CHANGED.as_unix_secs()
+            ),
+            (
+                "blake3:037500dc9c8ded5a87880bc6914d09c274f3890a60fa8f486db87997a1b7971a",
+                1_797_957_960
+            ),
+            "the data changed: set SNAPSHOT_CHANGED to the time of the change, then update both values here"
+        );
+    }
 
     #[test]
     fn bundled_snapshot_parses_with_its_date() {
@@ -220,8 +346,8 @@ mod tests {
             ["anthropic", "google", "openai"]
         );
         for model in catalog.models() {
-            assert!(model.context_window > 0, "{}", model.id);
-            assert!(model.output_limit > 0, "{}", model.id);
+            assert!(model.context_window > BilledTokens::ZERO, "{}", model.id);
+            assert!(model.output_limit > BilledTokens::ZERO, "{}", model.id);
             assert!(model.output_limit <= model.context_window, "{}", model.id);
             assert_eq!(model.kind, ModelKind::Llm, "{}", model.id);
             assert!(model.pricing.is_some(), "{}", model.id);
@@ -232,6 +358,8 @@ mod tests {
     fn bundled_snapshot_has_current_anthropic_models() {
         let catalog = bundled().unwrap();
         for id in [
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
             "claude-opus-5-5",
             "claude-sonnet-5-5",
             "claude-haiku-5-5",
@@ -243,21 +371,36 @@ mod tests {
             assert!(model.features.tools && model.features.reasoning && model.features.caching);
             assert!(!model.is_deprecated(), "{id}");
         }
-        let opus = catalog.get("anthropic", "claude-opus-5-5").unwrap();
-        assert_eq!(opus.name, "Claude Opus 5.5");
-        assert_eq!(opus.context_window, 1_000_000);
-        assert_eq!(opus.output_limit, 128_000);
-        assert!(opus.modalities.accepts(&Modality::Pdf));
-        assert_eq!(
-            opus.pricing,
-            Some(Pricing {
-                input: 4.0,
-                output: 20.0,
-                cache_read: Some(0.2),
-                cache_write: Some(5.0),
-            })
-        );
-        assert_eq!(opus.release_date.as_deref(), Some("2026-09-22"));
+        let opus = Pricing {
+            input: rate(4.0),
+            output: rate(20.0),
+            cache_read: Some(rate(0.2)),
+            cache_write: Some(rate(5.0)),
+        };
+        let sonnet = Pricing {
+            input: rate(2.0),
+            output: rate(10.0),
+            cache_read: Some(rate(0.1)),
+            cache_write: Some(rate(2.5)),
+        };
+        for (id, name, pricing, released) in [
+            ("claude-opus-5-6", "Claude Opus 5.6", opus, "2026-12-21"),
+            (
+                "claude-sonnet-5-6",
+                "Claude Sonnet 5.6",
+                sonnet,
+                "2026-12-21",
+            ),
+            ("claude-opus-5-5", "Claude Opus 5.5", opus, "2026-09-22"),
+        ] {
+            let model = catalog.get("anthropic", id).unwrap();
+            assert_eq!(model.name, name);
+            assert_eq!(model.context_window.get(), 1_000_000, "{id}");
+            assert_eq!(model.output_limit.get(), 128_000, "{id}");
+            assert!(model.modalities.accepts(&Modality::Pdf), "{id}");
+            assert_eq!(model.pricing, Some(pricing), "{id}");
+            assert_eq!(model.release_date.as_deref(), Some(released), "{id}");
+        }
     }
 
     #[test]
@@ -271,16 +414,16 @@ mod tests {
             assert!(!model.is_deprecated(), "{id}");
         }
         let carbon = catalog.get("google", "gemini-4-carbon").unwrap();
-        assert_eq!(carbon.context_window, 1_048_576);
-        assert_eq!(carbon.output_limit, 32_768);
+        assert_eq!(carbon.context_window.get(), 1_048_576);
+        assert_eq!(carbon.output_limit.get(), 32_768);
         assert!(carbon.modalities.accepts(&Modality::Video));
         assert!(carbon.modalities.accepts(&Modality::Audio));
         assert_eq!(
             carbon.pricing,
             Some(Pricing {
-                input: 4.0,
-                output: 20.0,
-                cache_read: Some(0.2),
+                input: rate(4.0),
+                output: rate(20.0),
+                cache_read: Some(rate(0.2)),
                 cache_write: None,
             })
         );
@@ -303,7 +446,7 @@ mod tests {
             assert!(!model.is_deprecated(), "{id}");
         }
         let sol = catalog.get("openai", "gpt-6.2-sol").unwrap();
-        assert_eq!(sol.input_limit, Some(922_000));
+        assert_eq!(sol.input_limit, Some(BilledTokens::new(922_000)));
         assert!(catalog.get("openai", "gpt-4o").unwrap().is_deprecated());
         assert!(catalog.get("openai", "text-embedding-3-small").is_none());
     }
@@ -331,7 +474,7 @@ mod tests {
         let catalog = from_models_dev_str(json, None).unwrap();
         let model = catalog.get("acme", "rocket-1").unwrap();
         assert_eq!(model.name, "rocket-1");
-        assert_eq!(model.context_window, 1000);
+        assert_eq!(model.context_window.get(), 1000);
         assert!(
             model
                 .modalities
@@ -380,7 +523,7 @@ mod tests {
         ));
         assert!(matches!(
             from_models_dev_str(r#"{"acme": {"models": []}}"#, None),
-            Err(CatalogError::Shape(_))
+            Err(CatalogError::InvalidProvider { ref provider, .. }) if provider.as_str() == "acme"
         ));
         let missing_limit = r#"{"acme": {"models": {"m": {"name": "M"}}}}"#;
         assert!(matches!(

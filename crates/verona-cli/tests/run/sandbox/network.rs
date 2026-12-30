@@ -37,10 +37,10 @@ async fn bypass_still_needs_a_separate_answer_for_each_requested_domain() {
         "{}\n[sandbox.network]\n'docs.example'='ask'\n",
         enabled()
     ));
-    let directory = f.0.join("project");
-    let config = f.0.join("home/config/config.toml");
+    let directory = f.root.join("project");
+    let config = f.root.join("home/config/config.toml");
     let settings = fs::read_to_string(&config).unwrap();
-    let retry_dir = f.0.join("sibling");
+    let retry_dir = f.root.join("sibling");
     fs::write(
         &config,
         settings.replace(
@@ -138,7 +138,7 @@ async fn a_control_change_invalidates_an_unanswered_network_request() {
         "{}\n[sandbox.network]\n'docs.example'='ask'\n",
         enabled()
     ));
-    let directory = f.0.join("project");
+    let directory = f.root.join("project");
     let model =
         crate::sandbox::provider(json!({"command":"touch unexpected","egress":"docs.example"}))
             .await;

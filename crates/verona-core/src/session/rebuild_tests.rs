@@ -8,13 +8,10 @@ use verona_content::{
     item::Role,
 };
 use verona_model::{
-    entry::{EntryBody, Retention},
-    epoch::EpochReason,
     policy::TransitionCost,
     rebuild::{Method, Rebuild, Style, rebuild},
     refs::EntryRef,
     revision::{Trigger, TriggerKind},
-    transition::{Append, NewEntry, append},
 };
 use verona_provider::request::SystemBlock;
 use verona_provider_anthropic::client::AnthropicClient;
@@ -61,7 +58,7 @@ fn add_thought(s: &mut Session) -> EntryRef {
         s.next_id(),
         EntryBody::Content {
             content_ref: s.put_json(&thought).expect("record fixture thought"),
-            source_refs: vec![verona_model::refs::SourceRef::Event { event: at }],
+            source_refs: vec![SourceRef::Event { event: at }],
             origin_attempt_id: None,
             protocol_group_id: None,
         },

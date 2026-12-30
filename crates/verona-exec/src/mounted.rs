@@ -27,7 +27,7 @@ use verona_credentials::environment::SecretEnvironment;
 use crate::{
     env::{
         CancelSignal, DirEntry, DirectoryPage, EnvError, EnvResult, Environment, EnvironmentId,
-        EnvironmentKind, FileKind, Metadata, Roots,
+        EnvironmentKind, FileKind, Metadata, PhysicalPath, ResolvedPath, Roots,
     },
     local::LocalEnvironment,
     process::{CommandSpec, ProcessOutput},
@@ -50,7 +50,9 @@ pub enum Runtime {
     Microsandbox {
         /// Native `msb` executable.
         executable: PathBuf,
-        /// Existing local `MSB_HOME` directory, outside the workspace.
+        /// Existing local `MSB_HOME` directory, outside the workspace. Its
+        /// image must be pulled without registry credentials or imported with
+        /// `msb load`, because Verona runs `msb` without credentials.
         home: PathBuf,
     },
 }
@@ -175,17 +177,19 @@ impl MountedEnvironment {
         self
     }
 
-    async fn working_directory(&self, spec: &CommandSpec) -> EnvResult<PathBuf> {
+    async fn working_directory(&self, spec: &CommandSpec) -> EnvResult<PhysicalPath> {
         let requested = spec.cwd.as_deref().unwrap_or_else(|| Path::new("."));
         let resolved = self.resolve(requested)?;
         if self.metadata(&resolved).await?.kind != FileKind::Dir {
-            return Err(EnvError::NotADirectory { path: resolved });
+            return Err(EnvError::NotADirectory {
+                path: resolved.into_path_buf(),
+            });
         }
         self.physical_path(&resolved).await
     }
 
     fn is_secret(&self, key: &OsStr) -> bool {
-        self.secrets.names().any(|name| key == name)
+        self.secrets.contains(key)
     }
 }
 
@@ -207,7 +211,7 @@ impl Environment for MountedEnvironment {
         true
     }
 
-    fn resolve(&self, path: &Path) -> EnvResult<PathBuf> {
+    fn resolve(&self, path: &Path) -> EnvResult<ResolvedPath> {
         self.files.resolve(path)
     }
 
@@ -215,16 +219,20 @@ impl Environment for MountedEnvironment {
         self.files.read(path).await
     }
 
-    async fn read_prefix(&self, path: &Path, limit: usize) -> EnvResult<Vec<u8>> {
-        self.files.read_prefix(path, limit).await
+    async fn read_prefix(&self, path: &Path, max_bytes: usize) -> EnvResult<Vec<u8>> {
+        self.files.read_prefix(path, max_bytes).await
     }
 
     async fn write_atomic(&self, path: &Path, contents: &[u8]) -> EnvResult<()> {
         self.files.write_atomic(path, contents).await
     }
 
-    async fn physical_path(&self, path: &Path) -> EnvResult<PathBuf> {
+    async fn physical_path(&self, path: &Path) -> EnvResult<PhysicalPath> {
         self.files.physical_path(path).await
+    }
+
+    async fn read_link(&self, path: &Path) -> EnvResult<Option<PathBuf>> {
+        self.files.read_link(path).await
     }
 
     async fn remove_file(&self, path: &Path) -> EnvResult<()> {
@@ -239,8 +247,8 @@ impl Environment for MountedEnvironment {
         self.files.read_dir(path).await
     }
 
-    async fn read_dir_prefix(&self, path: &Path, limit: usize) -> EnvResult<DirectoryPage> {
-        self.files.read_dir_prefix(path, limit).await
+    async fn read_dir_prefix(&self, path: &Path, max_entries: usize) -> EnvResult<DirectoryPage> {
+        self.files.read_dir_prefix(path, max_entries).await
     }
 
     async fn exists(&self, path: &Path) -> EnvResult<bool> {
@@ -249,7 +257,7 @@ impl Environment for MountedEnvironment {
 
     async fn run(&self, spec: CommandSpec, cancel: CancelSignal<'_>) -> EnvResult<ProcessOutput> {
         let cwd = self.working_directory(&spec).await?;
-        let commands = command::Commands::new(self, &cwd, spec)?;
+        let commands = command::Commands::new(self, cwd.as_path(), spec)?;
         guest::run(commands, cancel).await
     }
 }

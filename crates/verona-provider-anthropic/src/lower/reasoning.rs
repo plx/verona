@@ -3,7 +3,8 @@
 use super::{MIN_THINKING_BUDGET, Violation};
 use crate::wire::{Effort, MessagesRequest, ThinkingParam, ToolChoiceParam};
 use serde_json::Value;
-use verona_catalog::anthropic::{EffortLevels, Reasoning, ThinkingModes, base_model_id};
+use verona_catalog::anthropic::{EffortLevels, ModelCapabilities, Reasoning, ThinkingModes};
+use verona_types::{ModelId, ReasoningEffort};
 
 pub(super) fn validate(
     body: &MessagesRequest,
@@ -15,7 +16,7 @@ pub(super) fn validate(
         Ok(values) => values,
         Err(problem) => {
             violations.push(Violation::UnsupportedReasoning {
-                model: body.model.clone(),
+                model: ModelId::new(&body.model),
                 problem,
             });
             return;
@@ -50,7 +51,7 @@ pub(super) fn validate(
     }
     if let Err(problem) = supported(&body.model, thinking, effort) {
         violations.push(Violation::UnsupportedReasoning {
-            model: body.model.clone(),
+            model: ModelId::new(&body.model),
             problem,
         });
     }
@@ -85,13 +86,20 @@ fn settings(
             // Validate the mode as an enabled display. Keep the beta value on the wire.
             shape["display"] = Value::String("omitted".into());
         }
-        thinking = Some(
-            serde_json::from_value(shape)
-                .map_err(|_| "invalid thinking type, display, or budget")?,
-        );
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "serde's error can quote the parameter, and the message names the fields to check"
+        )]
+        let parsed = serde_json::from_value(shape)
+            .map_err(|_| "invalid thinking type, display, or budget")?;
+        thinking = Some(parsed);
     }
     let config = body.output_config.as_ref();
     let effort = match config.and_then(|v| v.extra.get("effort")) {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "serde's error can quote the parameter, and the message names the field to check"
+        )]
         Some(raw) => {
             Some(serde_json::from_value(raw.clone()).map_err(|_| "invalid output effort")?)
         }
@@ -120,13 +128,13 @@ fn supported(
         Some(ThinkingParam::BetweenTools) if !rules.between_tools => {
             return Err("between-tools thinking is unavailable");
         }
-        Some(ThinkingParam::Disabled | ThinkingParam::BetweenTools)
-            if matches!(
-                base_model_id(model),
-                "claude-haiku-5-5" | "claude-opus-5" | "claude-sonnet-5-5"
-            ) && matches!(effort, Some(Effort::Xhigh | Effort::Max)) =>
-        {
-            return Err("selected thinking mode requires high effort or lower");
+        Some(ThinkingParam::Disabled | ThinkingParam::BetweenTools) => {
+            if let Some(cap) = ModelCapabilities::for_model(model)
+                .and_then(|model| model.effort_cap_without_thinking)
+                && effort.is_some_and(|effort| ReasoningEffort::from(effort) > cap)
+            {
+                return Err(above_cap(cap));
+            }
         }
         _ => (),
     }
@@ -137,5 +145,21 @@ fn supported(
         }
         (Some(Effort::Max), EffortLevels::Standard) => Err("max effort is unavailable"),
         _ => Ok(()),
+    }
+}
+
+/// Why an effort above `cap` is refused with thinking disabled or between
+/// tools.
+const fn above_cap(cap: ReasoningEffort) -> &'static str {
+    match cap {
+        ReasoningEffort::None | ReasoningEffort::Minimal => {
+            "selected thinking mode does not accept output effort"
+        }
+        ReasoningEffort::Low => "selected thinking mode requires low effort",
+        ReasoningEffort::Medium => "selected thinking mode requires medium effort or lower",
+        ReasoningEffort::High => "selected thinking mode requires high effort or lower",
+        ReasoningEffort::Xhigh => "selected thinking mode requires xhigh effort or lower",
+        // Nothing is above max.
+        ReasoningEffort::Max => "selected thinking mode requires max effort or lower",
     }
 }

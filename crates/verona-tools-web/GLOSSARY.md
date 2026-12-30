@@ -1,0 +1,31 @@
+# Glossary: verona-tools-web
+
+Shared terms, including the meanings of [provider](../../GLOSSARY.md#provider),
+and the Types table are in the [root glossary](../../GLOSSARY.md).
+
+## Terms
+
+- **Hosted and harness web search**: both are the tool `web_search`
+  (`BuiltinTool::WebSearch`). Hosted search is
+  a [server tool](../../GLOSSARY.md#tool-names) the provider runs, declared
+  as a `ToolSpec::Native`. Harness search is `WebSearch`, which queries the
+  host's SearXNG endpoint. A request offers at most one of them.
+- **Registration**: `Registration`, the search choices frozen in the epoch:
+  whether hosted search is on, and an optional `SearchEndpointDigest`.
+  This BLAKE3 digest covers the parsed SearXNG URL bytes. Only its 32
+  integers enter the epoch. `Registration::select` swaps in the hosted tool. Its
+  `adapter` parameter takes an `AdapterId`. Only `anthropic` and
+  `openai`, for some models, get hosted search, so a `bedrock` or `vertex`
+  request uses SearXNG or drops the tool.
+- **Search settings**: `Settings` in `search.rs`, the `[web_search]` section
+  (`hosted`, `searxng_url`). `HttpEndpoint<SearchEndpoint>` requires HTTPS
+  off [loopback](../../docs/configuration.md#provider-endpoints) and rejects
+  credentials, queries, fragments and malformed web hosts.
+- **Prompted fetch**: a `web_fetch` call with a `prompt`
+  (`crates/verona-tools-web/src/fetch.rs`). The page goes into the call's
+  `SummaryInput`, never into the tool result; the host asks the summarizer
+  role and returns only its answer.
+- **Untrusted Markdown**: what `web_fetch` returns: the page converted to
+  Markdown, without scripts, navigation and the other tags in `CHROME`. It
+  makes one request and follows no redirect, so approving one URL never
+  approves a second.

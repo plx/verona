@@ -1,7 +1,7 @@
 //! Observe only events committed since host registration, never replay (#261).
 
 use std::collections::BTreeMap;
-use verona_hooks::{Event, Point, Request};
+use verona_hooks::{Event, HandlerName, HandlerNameError, Point, RecordedHookRequest, Request};
 use verona_model::{
     apply::{AnyEvent, Payload},
     event::{EventKind, JournalEvent},
@@ -19,7 +19,7 @@ use crate::{
 impl AgentLoop {
     /// Match only end requests from this session's own hook runner. A host
     /// may reconnect after starting a handler but before committing the seal.
-    pub(super) fn end_handlers(&self) -> Result<BTreeMap<OperationId, String>, LoopError> {
+    pub(super) fn end_handlers(&self) -> Result<BTreeMap<OperationId, HandlerName>, LoopError> {
         let mut handlers = BTreeMap::new();
         let rows = self
             .session
@@ -28,26 +28,30 @@ impl AgentLoop {
             .read_events(&self.session.id(), Seq::ZERO)
             .map_err(SessionError::Journal)?;
         for row in rows {
-            if row.seq > self.session.head()
-                || row.kind != EventKind::OperationRequested
-                || !matches!(&row.actor, ActorRef::External { name } if name.starts_with("hook:"))
-            {
+            if row.seq > self.session.head() || row.kind != EventKind::OperationRequested {
                 continue;
             }
+            let Some(handler) = super::actor_handler(&row.actor) else {
+                continue;
+            };
             let seq = row.seq;
             let event =
                 AnyEvent::from_raw(row).map_err(|source| SessionError::Decode { seq, source })?;
             if let JournalEvent::Known(envelope) = event
-                && let ActorRef::External { name } = envelope.actor
                 && let Payload::OperationRequested(op) = envelope.data
                 && op.origin_invocation_id.is_none()
                 && op.origin_attempt_id.is_none()
             {
-                let request: Request = read_object(&self.session, op.request_ref)?;
+                let record: RecordedHookRequest = read_object(&self.session, op.request_ref)?;
+                let request = match Request::try_from(record) {
+                    Ok(request) => request,
+                    // A historical blank name cannot match the nonblank actor.
+                    Err(HandlerNameError) => continue,
+                };
                 if request.session_id == self.session.id()
                     && request.source.is_none()
                     && request.event == Event::SessionEnd
-                    && name.strip_prefix("hook:") == Some(&request.handler)
+                    && handler == request.handler
                 {
                     handlers.insert(op.id, request.handler);
                 }

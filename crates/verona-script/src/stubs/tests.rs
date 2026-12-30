@@ -63,8 +63,8 @@ fn build(input: Value) -> ToolStubs {
 
 #[test]
 fn browse_one_source_and_resolve_qualified_names_from_the_frozen_registry() {
-    let mcp = ToolOrigin::mcp("work");
-    let extension = ToolOrigin::extension("project");
+    let mcp = ToolOrigin::mcp("work".parse().unwrap());
+    let extension = ToolOrigin::extension("project".parse().unwrap());
     let sources = [
         (mcp.clone(), "read_file"),
         (extension.clone(), "read_file"),
@@ -78,7 +78,18 @@ fn browse_one_source_and_resolve_qualified_names_from_the_frozen_registry() {
             .unwrap();
     }
     let tree = ToolStubs::from_registry(&registry).unwrap();
-    registry.remove_origin(&mcp);
+    // Recorded by the pre-ToolName registry. A different digest would
+    // invalidate existing sessions with this unchanged selection.
+    assert_eq!(
+        tree.fingerprint().to_string(),
+        "757ab3e3b06a2a9a1203ab4da521e55272da87259ecc14b3d59bbcc8e1486aef"
+    );
+    // The tree is a snapshot: removing the server's tools afterwards leaves it whole.
+    for (origin, name) in &sources {
+        if *origin == mcp {
+            assert!(registry.unregister(origin.qualify(name).as_str()).is_some());
+        }
+    }
     assert_eq!(
         tree.origins().cloned().collect::<Vec<_>>(),
         [ToolOrigin::Builtin, extension, mcp.clone()]
@@ -88,7 +99,11 @@ fn browse_one_source_and_resolve_qualified_names_from_the_frozen_registry() {
         ["read-file", "read_file"]
     );
     assert!(tree.get(&ToolOrigin::Builtin, "read-file").is_none());
-    assert_eq!(tree.names(&ToolOrigin::mcp("missing")).count(), 0);
+    assert_eq!(
+        tree.names(&ToolOrigin::mcp("missing".parse().unwrap()))
+            .count(),
+        0
+    );
     let mut functions = BTreeMap::new();
     for (origin, name) in &sources {
         let stub = tree.get(origin, name).unwrap();
@@ -97,7 +112,7 @@ fn browse_one_source_and_resolve_qualified_names_from_the_frozen_registry() {
         assert_eq!(stub.tool, origin.qualify(name));
         assert_eq!(
             tree.checked_name(&stub.function, &json!({})).unwrap(),
-            stub.tool
+            &stub.tool
         );
         functions.insert(&stub.function, &stub.tool);
     }
@@ -139,7 +154,8 @@ fn schemas_supply_keyword_signatures_and_exact_validation_without_repair() {
     );
     assert_eq!(
         tree.checked_name("tool_read", &json!({"path":"x","mode":"full"}))
-            .unwrap(),
+            .unwrap()
+            .as_str(),
         "read"
     );
     for wrong in [
@@ -197,7 +213,10 @@ fn only_local_refs_and_quoted_schema_values_enter_the_checker() {
         )
         .unwrap();
     assert_eq!(
-        ToolStubs::from_registry(&registry).unwrap_err().tool,
+        ToolStubs::from_registry(&registry)
+            .unwrap_err()
+            .tool
+            .as_str(),
         "read"
     );
     let mut invalid_output = ToolRegistry::new();
@@ -212,7 +231,10 @@ fn only_local_refs_and_quoted_schema_values_enter_the_checker() {
         )
         .unwrap();
     assert_eq!(
-        ToolStubs::from_registry(&invalid_output).unwrap_err().tool,
+        ToolStubs::from_registry(&invalid_output)
+            .unwrap_err()
+            .tool
+            .as_str(),
         "lookup"
     );
     let key = "value\")\nasync def other(): ...";
@@ -227,7 +249,9 @@ fn only_local_refs_and_quoted_schema_values_enter_the_checker() {
         1
     );
     assert_eq!(
-        tree.checked_name("tool_read", &json!({(key):key})).unwrap(),
+        tree.checked_name("tool_read", &json!({(key):key}))
+            .unwrap()
+            .as_str(),
         "read"
     );
 }
@@ -235,6 +259,8 @@ fn only_local_refs_and_quoted_schema_values_enter_the_checker() {
 proptest! {
     #[test]
     fn qualified_identifiers_are_valid_and_injective(a in "[A-Za-z0-9_-]{1,128}", b in "[A-Za-z0-9_-]{1,128}") {
+        let a = ToolName::new(a);
+        let b = ToolName::new(b);
         let id = identifier(&a);
         prop_assert!(id.starts_with("tool"));
         prop_assert!(id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'));
@@ -387,7 +413,7 @@ fn a_model_can_navigate_one_page_at_a_time_without_loading_unrelated_definitions
         .unwrap();
     registry
         .register(
-            ToolOrigin::mcp("docs"),
+            ToolOrigin::mcp("docs".parse().unwrap()),
             example("read", json!({"type":"object"})),
         )
         .unwrap();
@@ -417,7 +443,10 @@ fn a_model_can_navigate_one_page_at_a_time_without_loading_unrelated_definitions
 #[cfg(feature = "monty")]
 mod worker {
     use super::*;
-    use crate::{HostReply, Limits, Runtime, Step, monty::MontyRuntime};
+    use crate::{
+        HostReply, Limits, Runtime, Step,
+        monty::{MontyRuntime, SnapshotKey},
+    };
     use std::{env, time::Duration};
 
     const LIMITS: Limits = Limits {
@@ -427,9 +456,13 @@ mod worker {
         host_calls: 4,
     };
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "VERONA_TEST_MONTY names the pinned worker for these opt-in tests"
+    )]
     fn runtime() -> MontyRuntime {
         let path = env::var_os("VERONA_TEST_MONTY").expect("run tests/worker/check.py");
-        MontyRuntime::new(path, [12; 32]).unwrap()
+        MontyRuntime::new(path, SnapshotKey::new(Box::new([12; 32]))).unwrap()
     }
 
     fn fixture(minimum: u32) -> ToolStubs {
@@ -444,7 +477,10 @@ mod worker {
             .register(ToolOrigin::Builtin, example("read", schema.clone()))
             .unwrap();
         registry
-            .register(ToolOrigin::mcp("docs"), example("read-file", schema))
+            .register(
+                ToolOrigin::mcp("docs".parse().unwrap()),
+                example("read-file", schema),
+            )
             .unwrap();
         ToolStubs::from_registry(&registry).unwrap()
     }
@@ -491,7 +527,7 @@ mod worker {
         let calls = batch.calls();
         assert_eq!(calls.len(), 2);
         for (call, path) in calls.iter().zip(["a", "b"]) {
-            assert_eq!(call.name, "read");
+            assert_eq!(call.name.as_str(), "read");
             assert_eq!(call.arguments, &json!({"path":path}));
         }
         let Step::Suspended(last) = batch.resume(HostReply::Value(json!(true))).unwrap() else {
@@ -507,7 +543,9 @@ mod worker {
     #[ignore = "requires the pinned Monty worker"]
     fn typed_snapshots_require_the_same_schema_and_restore_the_qualified_call() {
         let stubs = fixture(1);
-        let remote = stubs.get(&ToolOrigin::mcp("docs"), "read-file").unwrap();
+        let remote = stubs
+            .get(&ToolOrigin::mcp("docs".parse().unwrap()), "read-file")
+            .unwrap();
         let source = format!(
             "ok = await {}(path='doc', lines=5)\nawait tool_read(path='next') if ok else False",
             remote.function
@@ -516,7 +554,7 @@ mod worker {
         let Step::Suspended(call) = typed.start(&source, LIMITS).unwrap() else {
             panic!("expected host call")
         };
-        assert_eq!(call.call().name, "mcp__docs__read-file");
+        assert_eq!(call.call().name.as_str(), "mcp__docs__read-file");
         assert_eq!(call.call().arguments, &json!({"path":"doc","lines":5}));
         let snapshot = call.snapshot().unwrap().unwrap();
         drop(call);
@@ -533,7 +571,7 @@ mod worker {
         let Step::Suspended(next) = reopened.resume(HostReply::Value(json!(true))).unwrap() else {
             panic!("second typed host call")
         };
-        assert_eq!(next.call().name, "read");
+        assert_eq!(next.call().name.as_str(), "read");
         assert!(
             matches!(next.resume(HostReply::Value(json!(true))).unwrap(), Step::Complete(answer) if answer == json!(true))
         );

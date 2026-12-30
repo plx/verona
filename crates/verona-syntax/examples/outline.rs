@@ -5,6 +5,7 @@ use std::fs;
 
 use verona_syntax::outline::{Language, Outline};
 
+#[expect(clippy::print_stdout, reason = "the example prints the outline")]
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
     let language = match args.next().as_deref().and_then(|arg| arg.to_str()) {

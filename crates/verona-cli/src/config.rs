@@ -6,15 +6,24 @@ use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 use verona_config::{
+    escape::escape_toml,
     layer::{KeyPath, Origin, Source},
-    load::WarningKind,
     paths::StorageLayout,
 };
-use verona_credentials::resolve::CredentialsConfig;
-use verona_permissions::matcher::{Matcher, PathBases};
+use verona_hooks::{Point, Registry};
 use verona_roles::config::load_roles;
 
-use crate::{Exit, args::ConfigOverride, settings};
+use crate::{
+    Exit,
+    args::{ConfigOverride, OverrideParser},
+    output::write_json_pretty,
+    settings::{
+        self,
+        catalog::LoadError,
+        offline::{SETTINGS, Views},
+    },
+};
+use verona_types::{AbsolutePath, error::ErrorChain, escape::Escaped};
 
 /// Options shared by configuration inspection commands.
 #[derive(Debug, Args)]
@@ -26,7 +35,7 @@ pub(crate) struct ConfigArgs {
     #[arg(short = 'C', long, global = true, value_name = "DIR")]
     cwd: Option<PathBuf>,
     /// Override a configuration value. Later overrides win.
-    #[arg(short = 'c', long = "config", global = true, value_name = "KEY=VALUE")]
+    #[arg(short = 'c', long = "config", global = true, value_name = "KEY=VALUE", value_parser = OverrideParser)]
     overrides: Vec<ConfigOverride>,
     #[command(subcommand)]
     view: View,
@@ -41,7 +50,7 @@ enum View {
     /// Show the effective and overridden sources of a dotted key.
     Explain {
         /// Dotted TOML key, including quoted segments when needed.
-        key: String,
+        key: KeyPath,
     },
     /// Check the configuration and report warnings.
     Validate,
@@ -55,7 +64,7 @@ pub(crate) fn run(args: &ConfigArgs, out: &mut impl Write) -> Result<Exit> {
             if matches!(args.view, View::Validate) {
                 report["valid"] = json!(false);
             }
-            write_json(out, &report)?;
+            write_json_pretty(out, &report)?;
             Ok(Exit::Failure)
         }
         Err(err) => Err(err),
@@ -67,27 +76,32 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
     if matches!(args.view, View::Watch) {
         return watch(args, &cwd, out);
     }
-    let (config, host) = settings::load(&cwd, &StorageLayout::from_env()?, &args.overrides)?;
+    let layout = StorageLayout::from_env()?;
+    let (config, host) = settings::load(&cwd, &layout, &args.overrides)?;
     match &args.view {
+        #[expect(
+            clippy::unreachable,
+            reason = "this function returns for `Watch` before it loads the settings"
+        )]
         View::Watch => unreachable!("watch runs against an ongoing loader"),
         View::Show => {
             if args.json {
-                write_json(
+                write_json_pretty(
                     out,
                     &config_json(&toml::Value::Table(config.values().clone())),
                 )
             } else {
-                write!(out, "{}", toml::to_string_pretty(config.values())?)?;
+                let text = toml::to_string_pretty(config.values())?;
+                write!(out, "{}", escape_toml(&text))?;
                 Ok(())
             }
         }
         View::Explain { key } => {
-            let key = KeyPath::parse(key)?;
             config
-                .get(&key)
+                .get(key)
                 .with_context(|| format!("configuration key {key} is unset"))?;
             let mut leaves = Vec::new();
-            for (leaf, provenance) in config.provenance_under(&key) {
+            for (leaf, provenance) in config.provenance_under(key) {
                 let value = config
                     .get(leaf)
                     .context("missing configuration value for recorded source")?;
@@ -96,7 +110,7 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
                         "effective":origin(&provenance.effective),
                         "overridden":provenance.overridden.iter().map(origin).collect::<Vec<_>>() }));
                 } else {
-                    writeln!(out, "{leaf} = {value}")?;
+                    writeln!(out, "{leaf} = {}", escape_toml(&value.to_string()))?;
                     writeln!(out, "  Set by {}", source_label(&provenance.effective))?;
                     for source in &provenance.overridden {
                         writeln!(out, "  Overrides {}", source_label(source))?;
@@ -104,51 +118,63 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
                 }
             }
             if args.json {
-                write_json(out, &json!({"key":key.to_string(), "values":leaves}))?;
+                write_json_pretty(out, &json!({"key":key.to_string(), "values":leaves}))?;
             }
             Ok(())
         }
         View::Validate => {
-            settings::providers::chat::Clients::load(&host)?;
-            settings::instruction_settings(&config, &host)?;
-            settings::hooks(&config, &host, &cwd)?;
-            config.section::<verona_tools_patch::selection::EditPolicy>("editing")?;
+            let views = Views {
+                config: &config,
+                host: &host,
+                layout: &layout,
+                cwd: &cwd,
+            };
+            for setting in SETTINGS {
+                (setting.read)(&views)?;
+            }
             let roles = load_roles(&config)?;
-            verona_core::decisions::validate_config(&config)?;
-            verona_decision::rules::RulesBackend::from_config(&config)?;
-            verona_core::decisions::shadow::Config::local_rules(&host)?;
-            verona_decision::local::LocalBackend::from_config(&host)?;
-            let execution = config.execution_settings()?;
-            verona_lsp::registry::Registry::from_config(&config)?;
-            verona_core::controls::anthropic_cache_ttl(config.values())?;
-            settings::permission_mode(&config)?;
-            settings::permission_mode(&host)?;
-            verona_skills::grants::Policy::from_config(&config, &settings::config_root(&cwd))?;
-            let mut bases = PathBases::new(cwd);
-            bases.home = settings::permission_home();
-            Matcher::new(&settings::rules(&config)?, bases)?;
-            host.section::<CredentialsConfig>("credentials")?;
-            verona_core::checks::command(execution.values())?;
-            let mut warnings: Vec<_> = config.warnings().iter().filter(|w| !matches!(
-                &w.kind, WarningKind::UnknownKey{key} if key == &KeyPath::new(["credentials"])
-            )).map(ToString::to_string).collect();
+            let hooks = settings::hooks(&config, &host, &cwd)?;
+            let chat = settings::providers::chat::Clients::load(&host)?;
+            let catalog = settings::catalog::load(&layout, &chat).map_err(LoadError::with_file)?;
+            let (_, servers) = settings::inspect_mcp_servers(&config, &host, &layout, &cwd)?;
+            let mut warnings: Vec<_> = config.warnings().iter().map(ToString::to_string).collect();
             warnings.extend(
                 roles
                     .warnings
                     .iter()
                     .map(|w| format!("Suspicious role setting at {}.", w.key)),
             );
+            warnings.extend(catalog.unused());
+            warnings.extend(unreachable_end_hooks(&hooks));
+            warnings.extend(servers.unmatched.values().map(ToString::to_string));
             if args.json {
-                write_json(out, &json!({"valid":true, "warnings":warnings}))
+                write_json_pretty(out, &json!({"valid":true, "warnings":warnings}))
             } else {
                 for warning in warnings {
-                    writeln!(out, "Warning: {warning}")?;
+                    writeln!(out, "Warning: {}", Escaped::line(warning))?;
                 }
                 writeln!(out, "Configuration is valid.")?;
                 Ok(())
             }
         }
     }
+}
+
+/// Name the accepted `session_end` handlers that no CLI session reaches.
+/// Only an explicit end of the session delivers that point, and `run`,
+/// `serve` and `sessions resume` leave every session resumable (#399).
+pub(crate) fn unreachable_end_hooks(hooks: &Registry) -> Option<String> {
+    let names: Vec<_> = hooks
+        .matching(Point::SessionEnd)
+        .map(|(name, _)| format!("`{name}`"))
+        .collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "Hook handlers at session_end will not run under the verona CLI, which cannot end \
+             a session yet (https://github.com/plx/verona/issues/399): {}.",
+            names.join(", ")
+        )
+    })
 }
 
 fn source_label(source: &Source) -> String {
@@ -177,7 +203,7 @@ fn origin(source: &Source) -> Value {
 }
 
 // JSON has no native date, NaN or infinity. Preserve their TOML spelling.
-fn watch(args: &ConfigArgs, cwd: &std::path::Path, out: &mut impl Write) -> Result<()> {
+fn watch(args: &ConfigArgs, cwd: &AbsolutePath, out: &mut impl Write) -> Result<()> {
     let loader = settings::loader(cwd, &StorageLayout::from_env()?, &args.overrides)?;
     let mut watcher = verona_config::watch::ConfigWatcher::new(loader)?;
     if args.json {
@@ -210,10 +236,10 @@ fn watch(args: &ConfigArgs, cwd: &std::path::Path, out: &mut impl Write) -> Resu
                     writeln!(
                         out,
                         "{}",
-                        json!({"event":"error","error":error.to_string()})
+                        json!({"event":"error","error":ErrorChain::new(&error).to_string()})
                     )?;
                 } else {
-                    writeln!(out, "Configuration error: {error}")?;
+                    writeln!(out, "Configuration error: {}", ErrorChain::new(&error))?;
                 }
             }
         }
@@ -234,12 +260,6 @@ fn config_json(value: &toml::Value) -> Value {
         ),
         scalar => json!(scalar),
     }
-}
-
-fn write_json(out: &mut impl Write, value: &Value) -> Result<()> {
-    serde_json::to_writer_pretty(&mut *out, value)?;
-    writeln!(out)?;
-    Ok(())
 }
 
 #[cfg(test)]

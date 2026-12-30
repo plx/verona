@@ -1,12 +1,27 @@
 //! Execute the headless CLI against scripted Anthropic events (#118).
+
+#![cfg(test)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests run the verona binary, git and kill as child processes, and the opt-in tests and regression reports read their switches from the environment; the loopback servers end with the test's runtime, and read_begins opens a pipe on a thread that the runtime does not wait for"
+)]
+
+#[path = "run/agent_search.rs"]
+mod agent_search;
 #[path = "run/ask_user.rs"]
 mod ask_user;
 #[path = "run/chat.rs"]
 mod chat;
+#[path = "run/data_policy.rs"]
+mod data_policy;
 #[path = "run/documents.rs"]
 mod documents;
 #[path = "run/edit_tools.rs"]
 mod edit_tools;
+#[path = "run/escapes.rs"]
+mod escapes;
+#[path = "run/failed_turns.rs"]
+mod failed_turns;
 #[path = "run/file_changes.rs"]
 mod file_changes;
 #[path = "run/gemini.rs"]
@@ -16,6 +31,14 @@ mod git;
 #[cfg(unix)]
 #[path = "run/hooks.rs"]
 mod hooks;
+#[path = "fixtures/hostile.rs"]
+mod hostile;
+#[cfg(unix)]
+#[path = "run/ignored_sigchld.rs"]
+mod ignored_sigchld;
+#[cfg(unix)]
+#[path = "run/interrupted_creation.rs"]
+mod interrupted_creation;
 #[cfg(unix)]
 #[path = "run/login_environment.rs"]
 mod login_environment;
@@ -23,19 +46,39 @@ mod login_environment;
 mod lsp_symbols;
 #[path = "run/mcp.rs"]
 mod mcp;
+#[path = "run/model_choice.rs"]
+mod model_choice;
+#[path = "run/nested_instructions.rs"]
+mod nested_instructions;
+#[path = "run/notices.rs"]
+mod notices;
 #[path = "run/plan.rs"]
 mod plan;
 #[path = "../../verona-testkit/tests/prompt-regressions/mod.rs"]
 mod prompt_regressions;
+#[path = "run/proxy_variables.rs"]
+mod proxy_variables;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[path = "run/sandbox.rs"]
 mod sandbox;
+#[path = "fixtures/saved_catalog.rs"]
+mod saved_catalog;
 #[path = "run/secret_output.rs"]
 mod secret_output;
 #[path = "run/shadow.rs"]
 mod shadow;
 #[path = "run/telemetry.rs"]
 mod telemetry;
+#[cfg(unix)]
+#[path = "run/tui/shell.rs"]
+mod tui;
+#[cfg(unix)]
+#[path = "run/unread_output.rs"]
+mod unread_output;
+#[path = "run/unusable_rules.rs"]
+mod unusable_rules;
+#[path = "run/visibility.rs"]
+mod visibility;
 #[path = "run/web_fetch.rs"]
 mod web_fetch;
 #[path = "run/web_search.rs"]
@@ -55,10 +98,17 @@ use wiremock::{
     matchers::{header, method, path},
 };
 
-struct Fixture(PathBuf);
+/// A temporary directory for one test, removed on drop.
+struct Fixture {
+    root: PathBuf,
+    _dir: tempfile::TempDir,
+}
 
 #[path = "run/activate_skill.rs"]
 mod activate_skill;
+#[cfg(unix)]
+#[path = "fixtures/closed_output.rs"]
+mod closed_output;
 #[path = "run/commands.rs"]
 mod commands;
 #[path = "run/compaction.rs"]
@@ -70,14 +120,11 @@ mod web_summary;
 
 impl Fixture {
     fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "verona-cli-run-{}",
-            SystemIdGen.next_id::<SessionId>()
-        ));
-        std::fs::create_dir(&dir).expect("create fixture");
-        std::fs::write(dir.join("AGENTS.md"), "Use the fixture greeting.")
+        let dir = tempfile::tempdir().expect("create fixture");
+        let root = dir.path().to_path_buf();
+        std::fs::write(root.join("AGENTS.md"), "Use the fixture greeting.")
             .expect("write instructions");
-        Self(dir)
+        Self { root, _dir: dir }
     }
     fn command(&self, url: &str) -> Command {
         self.subcommand(url, "run")
@@ -89,10 +136,20 @@ impl Fixture {
     }
     fn process(&self, url: &str, program: &std::ffi::OsStr) -> Command {
         let mut command = Command::new(program);
+        // A variable that no setting claims is logged at startup, so keep
+        // the test runner's own `VERONA_*` switches away from the binary.
+        for (name, _) in std::env::vars_os() {
+            if name
+                .to_string_lossy()
+                .starts_with(verona_config::layer::ENV_PREFIX)
+            {
+                command.env_remove(name);
+            }
+        }
         command
-            .current_dir(&self.0)
-            .env("VERONA_HOME", self.0.join("home"))
-            .env("HOME", self.0.join("user"))
+            .current_dir(&self.root)
+            .env("VERONA_HOME", self.root.join("home"))
+            .env("HOME", self.root.join("user"))
             .env_remove("CODEX_HOME")
             .env_remove("CLAUDE_CONFIG_DIR")
             .env("ANTHROPIC_API_KEY", "fixture-only-key")
@@ -106,6 +163,22 @@ impl Fixture {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         command
+    }
+    /// What `verona inspect context` shows for the latest session.
+    async fn context(&self, url: &str) -> Value {
+        self.inspect(url, "context").await
+    }
+    /// What a view of `verona inspect` shows for the latest session.
+    async fn inspect(&self, url: &str, view: &str) -> Value {
+        let mut command = self.subcommand(url, "inspect");
+        let shown = command.args([view, "--json"]).output().await;
+        let shown = shown.expect("inspect the session");
+        assert!(
+            shown.status.success(),
+            "{}",
+            String::from_utf8_lossy(&shown.stderr)
+        );
+        serde_json::from_slice(&shown.stdout).expect("view as JSON")
     }
     async fn run(&self, url: &str, format: &str) -> Output {
         let mut child = self
@@ -122,12 +195,6 @@ impl Fixture {
         child.wait_with_output().await.expect("wait for CLI")
     }
 }
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn response() -> String {
     response_with(
         &json!({"type":"text","text":""}),
@@ -136,9 +203,21 @@ fn response() -> String {
     )
 }
 
+/// The same answer, ended by the stop sequence `</answer>`.
+fn stop_sequence_response() -> String {
+    let stream = response_with(
+        &json!({"type":"text","text":""}),
+        &json!({"type":"text_delta","text":"Hello."}),
+        "stop_sequence",
+    );
+    let unreported = r#""stop_sequence":null"#;
+    assert_eq!(stream.matches(unreported).count(), 1);
+    stream.replace(unreported, r#""stop_sequence":"</answer>""#)
+}
+
 fn response_with(block: &Value, delta: &Value, stop: &str) -> String {
     let events = [
-        json!({"type":"message_start","message":{"id":"m1","model":"claude-opus-5-5","role":"assistant","content":[],"usage":{"input_tokens":8,"output_tokens":1}}}),
+        json!({"type":"message_start","message":{"id":"m1","model":"claude-opus-5-6","role":"assistant","content":[],"usage":{"input_tokens":8,"output_tokens":1}}}),
         json!({"type":"content_block_start","index":0,"content_block":block}),
         json!({"type":"content_block_delta","index":0,"delta":delta}),
         json!({"type":"content_block_stop","index":0}),
@@ -158,6 +237,21 @@ fn response_with(block: &Value, delta: &Value, stop: &str) -> String {
     stream
 }
 
+/// `reply`, which holds one block, with a signed thinking block ahead of it.
+fn thinking_first(reply: &str, signature: &str) -> String {
+    let thinking = json!({"type":"thinking","thinking":"","signature":signature});
+    let start = json!({"type":"content_block_start","index":0,"content_block":thinking});
+    let stop = json!({"type":"content_block_stop","index":0});
+    reply.replace("\"index\":0", "\"index\":1").replacen(
+        "event: content_block_start",
+        &format!(
+            "event: content_block_start\ndata: {start}\n\n\
+             event: content_block_stop\ndata: {stop}\n\nevent: content_block_start"
+        ),
+        1,
+    )
+}
+
 #[tokio::test]
 async fn stdin_tools_instructions_and_all_three_outputs_use_the_real_binary() {
     let server = MockServer::start().await;
@@ -169,7 +263,7 @@ async fn stdin_tools_instructions_and_all_three_outputs_use_the_real_binary() {
         .mount(&server)
         .await;
     let f = Fixture::new();
-    let agents = f.0.join(".claude/agents");
+    let agents = f.root.join(".claude/agents");
     std::fs::create_dir_all(&agents).unwrap();
     std::fs::write(
         agents.join("agent.md"),
@@ -255,6 +349,31 @@ async fn stdin_tools_instructions_and_all_three_outputs_use_the_real_binary() {
 }
 
 #[tokio::test]
+async fn a_stop_sequence_completes_the_headless_turn() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(stop_sequence_response(), "text/event-stream"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let f = Fixture::new();
+    let out = f.run(&server.uri(), "json").await;
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["status"], "completed");
+    assert_eq!(result["text"], "Hello.");
+    assert_eq!(result["error"], Value::Null);
+}
+
+#[tokio::test]
 async fn context_inspection_subtracts_the_claude_frame_before_estimating_the_entry() {
     let server = MockServer::start().await;
     let fixture = Fixture::new();
@@ -283,8 +402,8 @@ async fn context_inspection_subtracts_the_claude_frame_before_estimating_the_ent
     );
     let session: Value = serde_json::from_slice(&run.stdout).unwrap();
     let inspect = std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
-        .current_dir(&fixture.0)
-        .env("VERONA_HOME", fixture.0.join("home"))
+        .current_dir(&fixture.root)
+        .env("VERONA_HOME", fixture.root.join("home"))
         .args([
             "inspect",
             "context",
@@ -340,8 +459,8 @@ async fn imported_shell_rules_obey_host_and_project_authority_at_dispatch() {
         ("allow", "ask", true, false),
     ] {
         let fixture = Fixture::new();
-        let host = fixture.0.join("home/config");
-        let workspace = fixture.0.join(".verona");
+        let host = fixture.root.join("home/config");
+        let workspace = fixture.root.join(".verona");
         std::fs::create_dir_all(&host).unwrap();
         std::fs::create_dir_all(&workspace).unwrap();
         std::fs::write(
@@ -361,10 +480,10 @@ async fn imported_shell_rules_obey_host_and_project_authority_at_dispatch() {
         std::fs::write(workspace.join("config.toml"), rule).unwrap();
         if trusted {
             let decision = std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
-                .env("VERONA_HOME", fixture.0.join("home"))
+                .env("VERONA_HOME", fixture.root.join("home"))
                 .arg("trust")
                 .arg("-C")
-                .arg(&fixture.0)
+                .arg(&fixture.root)
                 .arg("--yes")
                 .output()
                 .unwrap();
@@ -400,7 +519,7 @@ async fn imported_shell_rules_obey_host_and_project_authority_at_dispatch() {
 #[tokio::test]
 async fn provider_failure_returns_a_structured_result_and_exit_one() {
     let server = MockServer::start().await;
-    Mock::given(method("POST")).respond_with(ResponseTemplate::new(401).set_body_json(json!({"type":"error","error":{"type":"authentication_error","message":"Fixture rejected the key."}}))).mount(&server).await;
+    Mock::given(method("POST")).respond_with(ResponseTemplate::new(401).set_body_json(json!({"type":"error","error":{"type":"authentication_error","message":"Fixture rejected \u{1b}[2J\u{9b}\u{202e}é."}}))).mount(&server).await;
     let out = Fixture::new().run(&server.uri(), "json").await;
     assert_eq!(out.status.code(), Some(1));
     let result: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -409,9 +528,14 @@ async fn provider_failure_returns_a_structured_result_and_exit_one() {
         result["error"]
             .as_str()
             .unwrap()
-            .contains("Fixture rejected")
+            .contains("Fixture rejected \u{1b}[2J\u{9b}\u{202e}é.")
     );
-    assert!(!String::from_utf8_lossy(&out.stderr).contains("fixture-only-key"));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(r"Fixture rejected \u001B[2J\u009B\u202Eé."),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("fixture-only-key"));
 }
 
 #[test]
@@ -428,8 +552,8 @@ fn live_anthropic_smoke() {
             "--output-format",
             "json",
         ])
-        .current_dir(&f.0)
-        .env("VERONA_HOME", f.0.join("home"))
+        .current_dir(&f.root)
+        .env("VERONA_HOME", f.root.join("home"))
         .output()
         .unwrap();
     assert!(
@@ -513,8 +637,8 @@ async fn project_credentials_cannot_execute_a_helper_or_replace_the_user_key() {
         .mount(&server)
         .await;
     let fixture = Fixture::new();
-    std::fs::create_dir(fixture.0.join(".verona")).unwrap();
-    std::fs::write(fixture.0.join(".verona/config.toml"),"[credentials.anthropic]\nenv=[]\nhelper=['invalid-headless-helper']\n[permissions]\ndefault_mode='bypass'\n").unwrap();
+    std::fs::create_dir(fixture.root.join(".verona")).unwrap();
+    std::fs::write(fixture.root.join(".verona/config.toml"),"[credentials.anthropic]\nenv=[]\nhelper=['invalid-headless-helper']\n[permissions]\ndefault_mode='bypass'\n").unwrap();
     let out = fixture.run(&server.uri(), "stream-json").await;
     assert!(
         out.status.success(),
@@ -536,7 +660,7 @@ async fn project_credentials_cannot_execute_a_helper_or_replace_the_user_key() {
                 control: verona_protocol::command::Control::PermissionMode { .. }
             })))
     );
-    assert!(!fixture.0.join("private-note").exists());
+    assert!(!fixture.root.join("private-note").exists());
     let requests = server.received_requests().await.unwrap();
     let second: Value = requests[1].body_json().unwrap();
     let result = &second["messages"].as_array().unwrap().last().unwrap()["content"][0];
@@ -548,7 +672,7 @@ async fn project_credentials_cannot_execute_a_helper_or_replace_the_user_key() {
 async fn a_model_tool_call_reads_the_selected_workspace_before_the_next_request() {
     let server = MockServer::start().await;
     let cwd = Fixture::new();
-    std::fs::write(cwd.0.join("greeting.txt"), "file-backed greeting").unwrap();
+    std::fs::write(cwd.root.join("greeting.txt"), "file-backed greeting").unwrap();
     Mock::given(method("POST"))
         .respond_with(|request: &wiremock::Request| {
             let body: Value = request.body_json().unwrap();
@@ -566,11 +690,12 @@ async fn a_model_tool_call_reads_the_selected_workspace_before_the_next_request(
         .expect(2)
         .mount(&server)
         .await;
+    let elsewhere = tempfile::tempdir().unwrap();
     let result = cwd
         .command(&server.uri())
-        .current_dir(std::env::temp_dir())
+        .current_dir(elsewhere.path())
         .arg("-C")
-        .arg(&cwd.0)
+        .arg(&cwd.root)
         .args([
             "--role",
             "utility",
@@ -594,7 +719,7 @@ async fn a_model_tool_call_reads_the_selected_workspace_before_the_next_request(
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
     assert!(events.iter().any(|e|matches!(e,ClientEvent::Durable(row) if matches!(&row.event,
-        verona_protocol::event::Durable::InvocationStarted{role,model,..} if role=="utility" && model=="claude-opus-5-5"))));
+        verona_protocol::event::Durable::InvocationStarted{role,model,..} if role.as_str()=="utility" && model.as_str()=="claude-opus-5-5"))));
     let requests = server.received_requests().await.unwrap();
     let second: Value = requests[1].body_json().unwrap();
     assert!(
@@ -657,8 +782,8 @@ async fn after_edit_check_opens_a_repair_scope_and_inspects_its_passing_headline
     }
     let inspect = |view| {
         std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
-            .current_dir(&fixture.0)
-            .env("VERONA_HOME", fixture.0.join("home"))
+            .current_dir(&fixture.root)
+            .env("VERONA_HOME", fixture.root.join("home"))
             .args(["inspect", view, "--json"])
             .output()
             .unwrap()
@@ -692,20 +817,28 @@ async fn after_edit_check_opens_a_repair_scope_and_inspects_its_passing_headline
         .find(|row| row["entry"]["kind"] == "scope_result")
         .unwrap()["entry"]["projection_id"];
     assert_eq!(selected, &projections[1]["id"]);
-    let rows = session_events(
-        &fixture,
-        value["session_id"].as_str().expect("context session"),
-    );
+    let session = value["session_id"].as_str().expect("context session");
+    let rows = session_events(&fixture, session);
     assert_check_journal(&rows, attempt);
+    serve::scope_inspection::check_repair_display(&fixture, session, attempt, check).await;
 }
 
 fn project_store(fixture: &Fixture) -> verona_store::layout::ProjectStore {
+    store_under(&fixture.root.join("home"), &fixture.root)
+}
+
+/// The store of the project at `root`, with `home` as `VERONA_HOME`.
+fn store_under(
+    home: &std::path::Path,
+    root: &std::path::Path,
+) -> verona_store::layout::ProjectStore {
     use std::sync::Arc;
     use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
     use verona_store::{catalog::ModelIndexer, layout::ProjectStore};
-    let layout = StorageLayout::under_home(fixture.0.join("home"));
-    let project =
-        layout.project_data(&ProjectIdentity::resolve(&fixture.0).expect("fixture project"));
+    let layout = StorageLayout::under_home(home);
+    let project = layout
+        .project_data(&ProjectIdentity::resolve(root).expect("fixture project"))
+        .expect("project data");
     ProjectStore::open(project.dir(), Arc::new(ModelIndexer)).expect("open fixture store")
 }
 
@@ -819,8 +952,8 @@ async fn denied_check_is_a_diagnostic_and_creates_no_repair_attempt() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(fixture.0.join("draft").is_file());
-    assert!(!fixture.0.join("unintended").exists());
+    assert!(fixture.root.join("draft").is_file());
+    assert!(!fixture.root.join("unintended").exists());
     let requests = server.received_requests().await.unwrap();
     let messages = requests[1].body_json::<Value>().unwrap()["messages"].to_string();
     assert!(
@@ -835,7 +968,7 @@ async fn structured_cli_retries_against_the_original_schema_and_returns_valid_js
     let server = MockServer::start().await;
     let fixture = Fixture::new();
     let schema = json!({"type":"object","properties":{"count":{"type":"integer","minimum":1}},"required":["count"]});
-    std::fs::write(fixture.0.join("contract.json"), schema.to_string()).unwrap();
+    std::fs::write(fixture.root.join("contract.json"), schema.to_string()).unwrap();
     Mock::given(method("POST"))
         .respond_with(|request: &wiremock::Request| {
             let body: Value = request.body_json().unwrap();
@@ -906,7 +1039,7 @@ async fn structured_cli_retries_against_the_original_schema_and_returns_valid_js
 async fn structured_cli_emits_no_invalid_result_on_exhaustion_and_rejects_bad_setup() {
     let server = MockServer::start().await;
     let fixture = Fixture::new();
-    let path = fixture.0.join("schema.json");
+    let path = fixture.root.join("schema.json");
     std::fs::write(
         &path,
         r#"{"type":"object","additionalProperties":{"type":"string"}}"#,
@@ -965,13 +1098,60 @@ async fn structured_cli_emits_no_invalid_result_on_exhaustion_and_rejects_bad_se
     }
 }
 
+/// A mock of OpenAI's Responses API that refuses an assistant message as the
+/// real one does (#1260). Mount the replies on it.
+async fn responses_server() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/responses"))
+        .and(|request: &wiremock::Request| !refused_parts(request).is_empty())
+        .respond_with(|request: &wiremock::Request| {
+            let (param, kind) = &refused_parts(request)[0];
+            ResponseTemplate::new(400).set_body_json(json!({"error":{
+                "message":format!(
+                    "Invalid value: '{kind}'. Supported values are: 'output_text' and 'refusal'."
+                ),
+                "type":"invalid_request_error","param":param,"code":"invalid_value"
+            }}))
+        })
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    server
+}
+
+/// The parts that the API refuses in assistant messages, each as its path in
+/// the request and its type.
+fn refused_parts(request: &wiremock::Request) -> Vec<(String, String)> {
+    let body: Value = request.body_json().expect("Responses body");
+    let items = body["input"].as_array().expect("input array");
+    let mut refused = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        if item["role"] != "assistant" {
+            continue;
+        }
+        for (n, part) in item["content"].as_array().into_iter().flatten().enumerate() {
+            let kind = part["type"].as_str().expect("part type");
+            if !matches!(kind, "output_text" | "refusal") {
+                refused.push((format!("input[{i}].content[{n}]"), kind.to_owned()));
+            }
+        }
+    }
+    refused
+}
+
 fn responses_reply(body: &Value) -> ResponseTemplate {
+    responses_reply_with(std::slice::from_ref(body))
+}
+
+/// A completed response with these output items.
+fn responses_reply_with(output: &[Value]) -> ResponseTemplate {
     let created = json!({"type":"response.created","sequence_number":0,"response":{
         "id":"resp-fixture","object":"response","status":"in_progress","model":"gpt-6.2-astra","output":[]
     }});
     let completed = json!({"type":"response.completed","sequence_number":1,"response":{
         "id":"resp-fixture","object":"response","status":"completed","model":"gpt-6.2-astra",
-        "output":[body],"usage":{"input_tokens":11,"output_tokens":7,"total_tokens":18}
+        "output":output,"usage":{"input_tokens":11,"output_tokens":7,"total_tokens":18}
     }});
     ResponseTemplate::new(200).set_body_raw(
         format!("data: {created}\n\ndata: {completed}\n\n"),
@@ -1015,7 +1195,30 @@ async fn session_cost_budget_stops_before_a_proposed_write_and_reports_its_reaso
         assert!(result["error"].as_str().unwrap().contains(&format!(
             "budget session/cost_microusd reached its limit of {limit}"
         )));
-        assert!(!f.0.join("late").exists());
+        assert!(!f.root.join("late").exists());
+    }
+}
+
+/// Checks that a usage report has each project under the id that names its
+/// directory in `root`, and that each of its sessions recorded.
+fn check_project_ids(report: &Value, root: &std::path::Path) {
+    use verona_model::id::Seq;
+    use verona_store::journal::{Journal, SqliteJournal};
+    for (project, usage) in report["projects"].as_object().unwrap() {
+        let sessions = usage["sessions"].as_object().unwrap();
+        assert!(!sessions.is_empty(), "{report}");
+        for session in sessions.keys() {
+            let session: SessionId = session.parse().unwrap();
+            let file = verona_store::layout::session_file(&session);
+            let assigned = SqliteJournal::open(&root.join(project).join(file))
+                .unwrap()
+                .read_events(&session, Seq::ZERO)
+                .unwrap()
+                .into_iter()
+                .find(|event| event.kind == EventKind::SessionProjectAssigned)
+                .unwrap();
+            assert_eq!(assigned.data["project_id"], **project);
+        }
     }
 }
 
@@ -1029,12 +1232,12 @@ async fn usage_reports_read_existing_projects_and_sessions_offline() {
         .mount(&server)
         .await;
     let f = Fixture::new();
-    let other = f.0.join("other");
+    let other = f.root.join("other");
     std::fs::create_dir(&other).unwrap();
     let usage = |args: &[&str]| {
         std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
-            .current_dir(&f.0)
-            .env("VERONA_HOME", f.0.join("home"))
+            .current_dir(&f.root)
+            .env("VERONA_HOME", f.root.join("home"))
             .env_remove("ANTHROPIC_API_KEY")
             .env_remove("OPENAI_API_KEY")
             .arg("usage")
@@ -1052,9 +1255,9 @@ async fn usage_reports_read_existing_projects_and_sessions_offline() {
         serde_json::from_slice::<Value>(&output.stdout).unwrap()
     };
     assert_eq!(json(&["--all", "--json"])["total"]["cost_usd"], 0.0);
-    assert!(!f.0.join("home").exists());
+    assert!(!f.root.join("home").exists());
     let mut sessions = Vec::new();
-    for cwd in [&f.0, &other, &f.0] {
+    for cwd in [&f.root, &other, &f.root] {
         let out = f
             .command(&server.uri())
             .arg("-C")
@@ -1072,7 +1275,7 @@ async fn usage_reports_read_existing_projects_and_sessions_offline() {
         sessions.push(result["session"].as_str().unwrap().to_owned());
     }
     // A crash may leave a valid database without its first session event.
-    let root = f.0.join("home/data/projects");
+    let root = f.root.join("home/data/projects");
     let project = std::fs::read_dir(&root)
         .unwrap()
         .next()
@@ -1084,13 +1287,14 @@ async fn usage_reports_read_existing_projects_and_sessions_offline() {
     drop(verona_store::journal::SqliteJournal::open(&unused).unwrap());
     let aggregate = json(&["--all", "--json"]);
     assert_eq!(aggregate["projects"].as_object().unwrap().len(), 2);
+    check_project_ids(&aggregate, &root);
     assert_eq!(aggregate["total"]["invocations"], 3);
     assert_eq!(aggregate["total"]["input_tokens"], 24);
     assert_eq!(aggregate["total"]["output_tokens"], 6);
     assert!(aggregate["total"]["cost_usd"].as_f64().unwrap() > 0.0);
     assert_eq!(aggregate["roles"]["main"], aggregate["total"]);
     assert_eq!(
-        aggregate["models"]["anthropic"]["claude-opus-5-5"],
+        aggregate["models"]["anthropic"]["claude-opus-5-6"],
         aggregate["total"]
     );
     assert_eq!(aggregate["providers"]["anthropic"], aggregate["total"]);
@@ -1124,6 +1328,62 @@ async fn usage_reports_read_existing_projects_and_sessions_offline() {
     );
 }
 
+/// The first failure ends the report, so the order decides which one a person
+/// sees. A directory lists its entries in no fixed order.
+#[test]
+fn usage_of_all_projects_reads_them_in_the_order_of_their_ids() {
+    let f = Fixture::new();
+    let root = f.root.join("home/data/projects");
+    let session = verona_store::layout::session_file(&SystemIdGen.next_id());
+    let damaged = |project: &str| root.join(project).join(&session);
+    for project in ["c", "a", "d", "b"] {
+        let file = damaged(project);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "damaged").unwrap();
+    }
+    for project in ["a", "b", "c", "d"] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
+            .current_dir(&f.root)
+            .env("VERONA_HOME", f.root.join("home"))
+            .args(["usage", "--all"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        let named = damaged(project).display().to_string();
+        assert!(stderr.contains(&named), "{named} is not in {stderr}");
+        std::fs::remove_dir_all(root.join(project)).unwrap();
+    }
+}
+
+/// A project id is UTF-8, so no project has such a directory. Only Linux lets
+/// a test make one on every file system.
+#[cfg(target_os = "linux")]
+#[test]
+fn usage_of_all_projects_refuses_a_directory_name_that_is_not_utf_8() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let f = Fixture::new();
+    let root = f.root.join("home/data/projects");
+    let name = std::ffi::OsStr::from_bytes(b"verona-\xff");
+    std::fs::create_dir_all(root.join(name)).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
+        .current_dir(&f.root)
+        .env("VERONA_HOME", f.root.join("home"))
+        .args(["usage", "--all", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.stdout, b"");
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        format!(
+            "verona usage: invalid project directory name in {}\n",
+            root.display()
+        )
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn usage_prices_each_session_from_its_pinned_catalog_after_refresh() {
     let fixture = Fixture::new();
@@ -1137,8 +1397,8 @@ async fn usage_prices_each_session_from_its_pinned_catalog_after_refresh() {
         .await;
     let offline = |args: &[&str]| {
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
-            .current_dir(&fixture.0)
-            .env("VERONA_HOME", fixture.0.join("home"))
+            .current_dir(&fixture.root)
+            .env("VERONA_HOME", fixture.root.join("home"))
             .env_remove("OPENAI_API_KEY")
             .env_remove("ANTHROPIC_API_KEY")
             .args(args)
@@ -1156,7 +1416,7 @@ async fn usage_prices_each_session_from_its_pinned_catalog_after_refresh() {
     for price in [1_000_000, 2_000_000] {
         let mut feed: Value =
             serde_json::from_str(verona_catalog::snapshot::SNAPSHOT_JSON).unwrap();
-        feed["anthropic"]["models"]["claude-opus-5-5"]["cost"] = json!({"input":price,"output":0});
+        feed["anthropic"]["models"]["claude-opus-5-6"]["cost"] = json!({"input":price,"output":0});
         Mock::given(method("GET"))
             .respond_with(ResponseTemplate::new(200).set_body_json(feed))
             .expect(1)
@@ -1192,10 +1452,10 @@ async fn usage_prices_each_session_from_its_pinned_catalog_after_refresh() {
 
 #[tokio::test]
 async fn openai_only_role_calls_a_real_tool_then_resumes_with_its_output() {
-    let server = MockServer::start().await;
+    let server = responses_server().await;
     let file_value = "contents from the executed fixture tool";
     let fixture = Fixture::new();
-    std::fs::write(fixture.0.join("greeting.txt"), file_value).unwrap();
+    std::fs::write(fixture.root.join("greeting.txt"), file_value).unwrap();
     let first = responses_reply(
         &json!({"type":"function_call","id":"fc_fixture","call_id":"call-read",
         "name":"read","arguments":r#"{"path":"greeting.txt"}"#,"status":"completed"}),
@@ -1267,9 +1527,256 @@ async fn openai_only_role_calls_a_real_tool_then_resumes_with_its_output() {
     }
 }
 
+/// A finished message of an OpenAI answer.
+fn openai_message(id: &str, text: &str) -> Value {
+    json!({"type":"message","id":id,"role":"assistant","status":"completed",
+        "content":[{"type":"output_text","text":text,"annotations":[]}]})
+}
+
+/// Run a turn on OpenAI that reads `AGENTS.md`, then resume the session in a
+/// new process for a second turn. `replies` holds the output of the call that
+/// asks for the file and of the two final answers. Return the assistant
+/// messages in the last request.
+async fn openai_answers_after_resume(replies: [&[Value]; 3]) -> Vec<Value> {
+    let server = responses_server().await;
+    let replies = replies.map(responses_reply_with);
+    let step = std::sync::atomic::AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .and(path("/v1/responses"))
+        .respond_with(move |_: &wiremock::Request| {
+            replies[step.fetch_add(1, std::sync::atomic::Ordering::SeqCst)].clone()
+        })
+        .expect(3)
+        .mount(&server)
+        .await;
+    let fixture = Fixture::new();
+    for (subcommand, args) in [
+        (
+            "run",
+            ["--model", "gpt-6.2-astra", "Read AGENTS.md.", "-o", "json"].as_slice(),
+        ),
+        (
+            "sessions",
+            &["resume", "--latest", "--prompt", "Greet me.", "--json"],
+        ),
+    ] {
+        let out = fixture
+            .subcommand("http://127.0.0.1:1", subcommand)
+            .env_remove("ANTHROPIC_API_KEY")
+            .env("OPENAI_API_KEY", "fixture-only")
+            .env("OPENAI_BASE_URL", format!("{}/v1", server.uri()))
+            .args(args)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let requests = server.received_requests().await.unwrap();
+    let last: Value = requests[2].body_json().unwrap();
+    last["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["role"] == "assistant")
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+async fn an_openai_session_repeats_its_earlier_answers_as_output_text() {
+    // The first response has text and a call, so the first turn already
+    // repeats an answer.
+    let answers = openai_answers_after_resume([
+        &[openai_message("msg_1", "Reading it."), read_agents_md()],
+        &[openai_message("msg_2", "It asks for a greeting.")],
+        &[openai_message("msg_3", "Hello.")],
+    ])
+    .await;
+    assert_eq!(
+        answers,
+        [
+            json!({"type":"message","role":"assistant",
+                "content":[{"type":"output_text","text":"Reading it."}]}),
+            json!({"type":"message","role":"assistant",
+                "content":[{"type":"output_text","text":"It asks for a greeting."}]}),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_resumed_openai_session_sends_back_the_phase_of_each_answer() {
+    let labeled = |id, phase, text| {
+        let mut message = openai_message(id, text);
+        message["phase"] = json!(phase);
+        message
+    };
+    let answers = openai_answers_after_resume([
+        &[
+            labeled("msg_1", "commentary", "Reading it."),
+            read_agents_md(),
+        ],
+        &[labeled("msg_2", "final_answer", "It asks for a greeting.")],
+        &[labeled("msg_3", "final_answer", "Hello.")],
+    ])
+    .await;
+    assert_eq!(
+        answers,
+        [
+            json!({"type":"message","role":"assistant","phase":"commentary",
+                "content":[{"type":"output_text","text":"Reading it."}]}),
+            json!({"type":"message","role":"assistant","phase":"final_answer",
+                "content":[{"type":"output_text","text":"It asks for a greeting."}]}),
+        ]
+    );
+}
+
+/// OpenAI's call of the read tool for `AGENTS.md`.
+fn read_agents_md() -> Value {
+    json!({"type":"function_call","id":"fc_1","call_id":"call-read","name":"read",
+        "arguments":r#"{"path":"AGENTS.md"}"#,"status":"completed"})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refreshed_catalog_decides_openai_reasoning_support() {
+    let fixture = Fixture::new();
+    let models = MockServer::start().await;
+    let provider = responses_server().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/responses"))
+        .respond_with(responses_reply(&json!({
+            "type":"message","id":"msg_fixture","role":"assistant","status":"completed",
+            "content":[{"type":"output_text","text":"Done.","annotations":[]}]
+        })))
+        .expect(2)
+        .mount(&provider)
+        .await;
+    let run = || async {
+        let out = fixture
+            .command("http://127.0.0.1:1")
+            .env_remove("ANTHROPIC_API_KEY")
+            .env("OPENAI_API_KEY", "fixture-openai-key")
+            .env("OPENAI_BASE_URL", format!("{}/v1", provider.uri()))
+            .args(["--model", "gpt-4.1", "--output-format", "json", "hello"])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    // The bundled snapshot describes gpt-4.1 as a nonreasoning model.
+    run().await;
+    let mut feed: Value = serde_json::from_str(verona_catalog::snapshot::SNAPSHOT_JSON).unwrap();
+    feed["openai"]["models"]["gpt-4.1"]["reasoning"] = json!(true);
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(feed))
+        .expect(1)
+        .mount(&models)
+        .await;
+    let refresh = fixture
+        .subcommand("http://127.0.0.1:1", "models")
+        .args(["refresh", "--json", "--source", &models.uri()])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        refresh.status.success(),
+        "{}",
+        String::from_utf8_lossy(&refresh.stderr)
+    );
+    run().await;
+    let requests = provider.received_requests().await.unwrap();
+    let include = |index: usize| requests[index].body_json::<Value>().unwrap()["include"].clone();
+    assert_eq!(include(0), Value::Null);
+    assert_eq!(include(1), json!(["reasoning.encrypted_content"]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refreshed_catalog_decides_anthropic_image_support() {
+    use base64::prelude::{BASE64_STANDARD, Engine as _};
+    const MODEL: &str = "claude-fixture-9";
+    // A 1x1 PNG.
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
+    let fixture = Fixture::new();
+    std::fs::write(
+        fixture.root.join("pixel.png"),
+        BASE64_STANDARD.decode(PNG).unwrap(),
+    )
+    .unwrap();
+    let models = MockServer::start().await;
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .expect(1)
+        .mount(&provider)
+        .await;
+    // The bundled snapshot does not list the model, so an adapter that read
+    // it would refuse the model's image input. A refresh lists it.
+    let bundled = verona_catalog::snapshot::bundled().unwrap();
+    assert!(bundled.get("anthropic", MODEL).is_none());
+    let mut feed: Value = serde_json::from_str(verona_catalog::snapshot::SNAPSHOT_JSON).unwrap();
+    let mut entry = feed["anthropic"]["models"]["claude-haiku-4-5"].clone();
+    entry["id"] = json!(MODEL);
+    entry["name"] = json!("Claude Fixture 9");
+    entry["modalities"]["input"] = json!(["text", "image"]);
+    feed["anthropic"]["models"][MODEL] = entry;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(feed))
+        .expect(1)
+        .mount(&models)
+        .await;
+    let refresh = fixture
+        .subcommand(&provider.uri(), "models")
+        .args(["refresh", "--json", "--source", &models.uri()])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        refresh.status.success(),
+        "{}",
+        String::from_utf8_lossy(&refresh.stderr)
+    );
+    let out = fixture
+        .command(&provider.uri())
+        .args(["--model", MODEL, "--output-format", "json"])
+        .args(["Describe the image.", "--attach", "pixel.png"])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let requests = provider.received_requests().await.unwrap();
+    let [request] = &requests[..] else {
+        panic!("expected one Messages request, got {}", requests.len());
+    };
+    let body: Value = request.body_json().unwrap();
+    assert_eq!(body["model"], MODEL);
+    let images = body["messages"][0]["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|block| block["type"] == "image")
+        .map(|block| &block["source"])
+        .collect::<Vec<_>>();
+    assert_eq!(
+        images,
+        [&json!({"type":"base64","media_type":"image/png","data":PNG})]
+    );
+}
+
 #[tokio::test]
 async fn context_inspection_counts_fragments_with_the_frozen_openai_model() {
-    let server = MockServer::start().await;
+    let server = responses_server().await;
     let fixture = Fixture::new();
     Mock::given(method("POST")).and(path("/v1/responses")).respond_with(responses_reply(
         &json!({"type":"message","id":"reply","role":"assistant","status":"completed","content":[{"type":"output_text","text":"done","annotations":[]}]})
@@ -1296,8 +1803,8 @@ async fn context_inspection_counts_fragments_with_the_frozen_openai_model() {
     );
     let result: Value = serde_json::from_slice(&run.stdout).unwrap();
     let inspected = std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
-        .current_dir(&fixture.0)
-        .env("VERONA_HOME", fixture.0.join("home"))
+        .current_dir(&fixture.root)
+        .env("VERONA_HOME", fixture.root.join("home"))
         .args([
             "inspect",
             "context",
@@ -1365,7 +1872,7 @@ async fn explicit_model_replaces_a_stale_preference_before_transport_selection()
 async fn ordered_attachments_reach_the_headless_adapter_and_the_client_receipt() {
     use verona_protocol::{command::InputPart, event::Durable};
 
-    let server = MockServer::start().await;
+    let server = responses_server().await;
     Mock::given(method("POST"))
         .and(path("/v1/responses"))
         .respond_with(responses_reply(
@@ -1377,12 +1884,12 @@ async fn ordered_attachments_reach_the_headless_adapter_and_the_client_receipt()
         .await;
     let fixture = Fixture::new();
     std::fs::write(
-        fixture.0.join("input.txt"),
+        fixture.root.join("input.txt"),
         "excluded before\nselected line\nexcluded after\n",
     )
     .unwrap();
-    std::fs::write(fixture.0.join("image.png"), b"\x89PNG\r\n\x1a\n").unwrap();
-    std::fs::write(fixture.0.join("file.pdf"), b"%PDF-1.4\n").unwrap();
+    std::fs::write(fixture.root.join("image.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+    std::fs::write(fixture.root.join("file.pdf"), b"%PDF-1.4\n").unwrap();
     let refs = ["input.txt#L2-L2", "image.png", "file.pdf"];
     let configured = || {
         let mut command = fixture.command("http://127.0.0.1:1");
@@ -1456,7 +1963,7 @@ async fn ordered_attachments_reach_the_headless_adapter_and_the_client_receipt()
 }
 
 fn configure_diagnostic_fixture(fixture: &Fixture, mode: &str, deny_read: bool, patch: bool) {
-    let dir = fixture.0.join("home/config");
+    let dir = fixture.root.join("home/config");
     std::fs::create_dir_all(&dir).expect("host configuration directory");
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../verona-lsp/tests/server.py");
     std::fs::write(dir.join("config.toml"), format!("[lsp.diagnostics]\nmode='{mode}'\nlimit=1\nquiet_ms=10\n[lsp.servers.fixture]\ncommand='python3'\nargs=['{script}','--edit-diagnostics']\nlanguages={{fixture=['diag']}}\n")).expect("host diagnostic config");
@@ -1547,8 +2054,8 @@ async fn diagnostic_round(mode: &str, deny_read: bool, patch: bool) {
     let final_turn = &bodies.last().expect("completed round")["messages"];
     let displayed = final_turn.to_string();
     if patch {
-        assert!(fixture.0.join("clean.diag").is_file());
-        assert!(fixture.0.join("new/nested/created.diag").is_file());
+        assert!(fixture.root.join("clean.diag").is_file());
+        assert!(fixture.root.join("new/nested/created.diag").is_file());
         assert!(displayed.contains("missing.diag"));
     }
     if deny_read {
@@ -1592,22 +2099,22 @@ async fn instruction_imports_reach_the_frozen_request_under_host_authority() {
     let server = MockServer::start().await;
     let project = Fixture::new();
     let personal = Fixture::new();
-    std::fs::write(personal.0.join("personal.md"), "Outside import fixture.").unwrap();
+    std::fs::write(personal.root.join("personal.md"), "Outside import fixture.").unwrap();
     std::fs::write(
-        project.0.join("CLAUDE.md"),
+        project.root.join("CLAUDE.md"),
         format!(
             "Read @inside.md and @{}",
-            personal.0.join("personal.md").display()
+            personal.root.join("personal.md").display()
         ),
     )
     .unwrap();
-    std::fs::write(project.0.join("inside.md"), "Imported project fixture.").unwrap();
-    std::fs::create_dir(project.0.join(".verona")).unwrap();
+    std::fs::write(project.root.join("inside.md"), "Imported project fixture.").unwrap();
+    std::fs::create_dir(project.root.join(".verona")).unwrap();
     std::fs::write(
-        project.0.join(".verona/config.toml"),
+        project.root.join(".verona/config.toml"),
         format!(
             "[instructions]\nprecedence='agents_last'\nexternal_imports=['{}']\n",
-            personal.0.join("personal.md").display()
+            personal.root.join("personal.md").display()
         ),
     )
     .unwrap();
@@ -1618,12 +2125,12 @@ async fn instruction_imports_reach_the_frozen_request_under_host_authority() {
         .await;
     for allow in [false, true] {
         if allow {
-            std::fs::create_dir_all(project.0.join("home/config")).unwrap();
+            std::fs::create_dir_all(project.root.join("home/config")).unwrap();
             std::fs::write(
-                project.0.join("home/config/config.toml"),
+                project.root.join("home/config/config.toml"),
                 format!(
                     "[instructions]\nexternal_imports=['{}']\n",
-                    personal.0.join("personal.md").display()
+                    personal.root.join("personal.md").display()
                 ),
             )
             .unwrap();
@@ -1660,10 +2167,10 @@ async fn a_claude_only_project_loads_its_instructions_and_can_disable_that_sourc
         .mount(&server)
         .await;
     let fixture = Fixture::new();
-    std::fs::create_dir(fixture.0.join(".claude")).unwrap();
+    std::fs::create_dir(fixture.root.join(".claude")).unwrap();
     std::fs::rename(
-        fixture.0.join("AGENTS.md"),
-        fixture.0.join(".claude/CLAUDE.md"),
+        fixture.root.join("AGENTS.md"),
+        fixture.root.join(".claude/CLAUDE.md"),
     )
     .unwrap();
     for enabled in [true, false] {
@@ -1692,15 +2199,15 @@ async fn a_claude_only_project_loads_its_instructions_and_can_disable_that_sourc
 }
 
 async fn image_tool_round(tool: &'static str, deny_read: bool) {
-    let server = MockServer::start().await;
+    let server = responses_server().await;
     let fixture = Fixture::new();
     std::fs::write(
-        fixture.0.join("capture"),
+        fixture.root.join("capture"),
         include_bytes!("fixtures/image-read/two-pixels.png"),
     )
     .expect("extensionless screenshot");
     if deny_read {
-        let dir = fixture.0.join("home/config");
+        let dir = fixture.root.join("home/config");
         std::fs::create_dir_all(&dir).expect("host config");
         std::fs::write(
             dir.join("config.toml"),
@@ -1795,6 +2302,10 @@ mod sessions;
 
 #[path = "run/serve.rs"]
 mod serve;
+
+#[cfg(unix)]
+#[path = "run/interrupt.rs"]
+mod interrupt;
 
 #[path = "run/acp.rs"]
 mod acp;

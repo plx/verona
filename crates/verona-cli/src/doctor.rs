@@ -1,31 +1,43 @@
 //! Offline setup diagnostics for the headless CLI (#293).
 
+mod agents;
+mod invalid;
 mod layouts;
 
-use crate::settings::providers::chat::Clients;
+use crate::settings::{
+    offline::{Failure, Views},
+    providers::{BuiltinProvider, chat::Clients, transport_failure},
+};
 use crate::{Exit, args::DoctorArgs, settings};
 use serde::Serialize;
 use std::{
     collections::BTreeSet,
     fmt::Display,
     fs,
-    io::{self, Read, Write},
+    io::{self, Write},
     path::Path,
 };
 use verona_config::{
-    layer::KeyPath,
+    layer::{KeyPath, Source},
     load::{Config, ConfigError, WarningKind},
     paths::StorageLayout,
     personal::ProjectIdentity,
 };
 use verona_core::roles::RoleProviders;
 use verona_credentials::resolve::{CredentialError, CredentialResolver, CredentialsConfig};
+use verona_instructions::DiscoverError;
+use verona_mcp::config::{Inspection, MAX_MANIFEST_BYTES, ManifestError, ServerError};
 use verona_model::id::{EventId, IdGen, SystemIdGen};
+use verona_provider::http::ProxyConfig;
 use verona_roles::{
     config::{RolesConfig, load_roles},
-    prefs::ProviderId,
     resolve::Resolver,
 };
+use verona_store::layout::{catalog_file, objects_dir, objects_staging_dir, sessions_dir};
+use verona_types::{AbsolutePath, ByteSize, ProviderId, error::ErrorChain, escape::Escaped};
+
+/// The advice when the search for the project fails.
+const READABLE_PROJECT: &str = "Check that the project and its Git metadata are readable.";
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -57,6 +69,9 @@ struct Check {
 #[derive(Default, Serialize)]
 struct Report {
     checks: Vec<Check>,
+    /// The invalid settings that have a check, and where each one is set.
+    #[serde(skip)]
+    reported: Vec<(KeyPath, Option<Source>)>,
 }
 
 impl Report {
@@ -95,22 +110,29 @@ impl Report {
     }
 }
 
-pub(crate) fn run(args: &DoctorArgs, out: &mut impl Write) -> anyhow::Result<Exit> {
-    let report = diagnose(args);
-    if args.json {
-        serde_json::to_writer_pretty(&mut *out, &report)?;
-        writeln!(out)?;
+pub(crate) fn run(args: &DoctorArgs, mut out: impl Write + Send + 'static) -> anyhow::Result<Exit> {
+    let (args, json) = (args.clone(), args.json);
+    crate::runtime::offline(
+        move || Ok(diagnose(&args)),
+        move |report| write_report(&report, json, &mut out),
+    )
+}
+
+fn write_report(report: &Report, json: bool, out: &mut impl Write) -> anyhow::Result<Exit> {
+    if json {
+        crate::output::write_json_pretty(out, report)?;
     } else {
+        // A name or message can quote a file from an untrusted checkout.
         for check in &report.checks {
             writeln!(
                 out,
                 "[{}] {}: {}",
                 check.status.label(),
-                check.name,
-                check.message
+                Escaped::line(&check.name),
+                Escaped::line(&check.message)
             )?;
             if let Some(fix) = &check.fix {
-                writeln!(out, "  {fix}")?;
+                writeln!(out, "  {}", Escaped::line(fix))?;
             }
         }
     }
@@ -125,12 +147,30 @@ pub(crate) fn run(args: &DoctorArgs, out: &mut impl Write) -> anyhow::Result<Exi
 
 fn diagnose(args: &DoctorArgs) -> Report {
     let mut report = Report::default();
+    // Permission rules, key files and the default storage roots below all
+    // use this one home directory.
+    match settings::permission_home() {
+        Some(home) => report.add("home", Status::Ok, home.display(), None),
+        None => report.add(
+            "home",
+            Status::Warning,
+            "No absolute home directory. Permission rules anchored at ~ are rejected, and ~ in key file paths and instruction imports is not expanded.",
+            Some("Set HOME to an absolute path."),
+        ),
+    }
+    if let Err(error) = ProxyConfig::Environment.check() {
+        report.failed(
+            "proxy",
+            format!("Verona sends no request through a client that uses a proxy: {error}."),
+            "Use an address such as http://proxy.example:3128, or unset the variable to connect directly. In a user name or password, percent-encode characters such as @ and /.",
+        );
+    }
     let layout = match StorageLayout::from_env() {
         Ok(layout) => layout,
         Err(err) => {
             report.failed(
                 "storage",
-                err,
+                ErrorChain::new(&err),
                 "Set VERONA_HOME to an absolute, writable directory.",
             );
             return report;
@@ -150,47 +190,37 @@ fn diagnose(args: &DoctorArgs) -> Report {
         Err(err) => {
             report.failed(
                 "project",
-                err,
+                format!("{err:#}"),
                 "Use -C to choose an existing project directory.",
             );
             return report;
         }
     };
-    match ProjectIdentity::resolve(&cwd) {
-        Ok(project) => {
-            let paths = layout.project_data(&project);
-            report.path("project", paths.dir());
-            report.path("sessions", &paths.sessions_dir());
-            let objects = paths.objects_dir();
-            report.path("objects", &objects);
-            report.path("objects.tmp", &objects.join("tmp"));
-            let catalog = paths.catalog_file();
+    match ProjectIdentity::resolve(&cwd).and_then(|project| layout.project_data(&project)) {
+        Ok(paths) => {
+            let dir = paths.dir();
+            report.path("project", dir);
+            report.path("sessions", &sessions_dir(dir));
+            report.path("objects", &objects_dir(dir));
+            report.path("objects.tmp", &objects_staging_dir(dir));
+            let catalog = catalog_file(dir);
             report.storage("catalog", &catalog, probe_catalog(&catalog));
         }
-        Err(err) => report.failed(
-            "storage.project",
-            err,
-            "Check that the project and its Git metadata are readable.",
-        ),
+        Err(err) => report.failed("storage.project", ErrorChain::new(&err), READABLE_PROJECT),
     }
     match settings::load(&cwd, &layout, &args.config) {
         Ok((config, host)) => {
-            check_sandbox(&mut report, &host, &cwd);
-            let trust = if config.workspace_trusted() {
-                "Trusted checkout."
-            } else {
-                "Project-defined programs and permission grants are restricted. Use verona trust to review this checkout."
+            let views = Views {
+                config: &config,
+                host: &host,
+                layout: &layout,
+                cwd: &cwd,
             };
-            report.add("workspace.trust", Status::Ok, trust, None);
-            check_config(&mut report, &config, &host, &layout);
-            check_hooks(&mut report, &config, &host, &cwd);
-            if layouts::check(&mut report, &cwd, &layout, &config, &host).is_err() {
-                report.failed(
-                    "layouts",
-                    "Cannot resolve instruction settings or filesystem roots.",
-                    "Check the working directory and [instructions] configuration.",
-                );
-            }
+            check_settings(&mut report, &views);
+        }
+        // Verona does not know whose settings to load, so none is at fault.
+        Err(err) if err.is::<DiscoverError>() => {
+            report.failed("config", format!("{err:#}"), READABLE_PROJECT);
         }
         Err(err) => {
             // A parser's diagnostic can include the literal input. Retain its
@@ -199,8 +229,11 @@ fn diagnose(args: &DoctorArgs) -> Report {
                 Some(ConfigError::Parse { path, location, .. }) => {
                     format!("Invalid TOML at {}:{location}.", path.display())
                 }
-                Some(ConfigError::Invalid { key, .. }) => format!("Invalid value for {key}."),
-                Some(ConfigError::Io { path, source }) => {
+                Some(ConfigError::Invalid { key, at, .. }) => {
+                    let at = at.clone().map(Source::without_override_value);
+                    invalid::name(key, at.as_ref())
+                }
+                Some(ConfigError::Io { path, source, .. }) => {
                     format!("Cannot read {}: {source}", path.display())
                 }
                 _ => "Cannot load project configuration or overrides.".into(),
@@ -215,17 +248,34 @@ fn diagnose(args: &DoctorArgs) -> Report {
     report
 }
 
+fn check_settings(report: &mut Report, views: &Views<'_>) {
+    let &Views {
+        config,
+        host,
+        layout,
+        cwd,
+    } = views;
+    check_sandbox(report, host, cwd.as_path());
+    let trust = if config.workspace_trusted() {
+        "Trusted checkout."
+    } else {
+        "Project-defined programs and permission grants are restricted. Use verona trust to review this checkout."
+    };
+    report.add("workspace.trust", Status::Ok, trust, None);
+    check_config(report, views);
+    check_hooks(report, config, host, cwd);
+    if let Err(err) = layouts::check(report, cwd, layout, config, host) {
+        let failure = Failure::shown(
+            "layouts",
+            "Check the working directory and the [instructions] and [visibility] settings.",
+        );
+        invalid::failed(report, &err, &failure, None);
+    }
+}
+
 // Inspect the host configuration only. The live OS probe belongs to startup.
 fn check_sandbox(report: &mut Report, host: &Config, cwd: &Path) {
-    let Ok(settings) = host.section::<verona_sandbox::Settings>("sandbox") else {
-        report.failed(
-            "sandbox",
-            "Invalid sandbox settings.",
-            "Check the host [sandbox] section.",
-        );
-        return;
-    };
-    match settings.unwrap_or_default().configured(cwd) {
+    match settings::sandbox(host, cwd) {
         Ok(None) => report.add(
             "sandbox",
             Status::Warning,
@@ -238,11 +288,8 @@ fn check_sandbox(report: &mut Report, host: &Config, cwd: &Path) {
             "Shell sandbox configured. Session startup checks OS support.",
             None,
         ),
-        Err(error) => report.failed(
-            "sandbox",
-            error,
-            "Check the host sandbox.worker path and workspace.",
-        ),
+        // `invalid::check` reports it.
+        Err(_) => {}
     }
 }
 
@@ -291,111 +338,72 @@ fn probe_catalog(path: &Path) -> io::Result<()> {
         Err(err)
             if err.kind() == io::ErrorKind::NotFound && fs::symlink_metadata(path).is_err() =>
         {
-            probe_storage(path.parent().expect("catalog path has a project parent"))
+            let parent = path.parent().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "catalog path has no parent")
+            })?;
+            probe_storage(parent)
         }
         Err(err) => Err(err),
     }
 }
 
-fn check_hooks(report: &mut Report, config: &Config, host: &Config, cwd: &Path) {
-    if settings::hooks(config, host, cwd).is_err() {
-        report.failed(
-            "hooks",
-            "Invalid enabled hook settings.",
-            "Run verona config validate to check hook configuration.",
-        );
+fn check_hooks(report: &mut Report, config: &Config, host: &Config, cwd: &AbsolutePath) {
+    // `invalid::check` reports an error.
+    let Ok(hooks) = settings::hooks(config, host, cwd) else {
+        return;
+    };
+    // Removal is no general fix: Claude Code itself still runs an imported
+    // SessionEnd hook from the shared settings file.
+    if let Some(warning) = crate::config::unreachable_end_hooks(&hooks) {
+        report.add("hooks", Status::Warning, warning, None);
     }
 }
 
-fn check_config(report: &mut Report, config: &Config, host: &Config, layout: &StorageLayout) {
+fn check_config(report: &mut Report, views: &Views<'_>) {
+    let &Views {
+        config,
+        host,
+        layout,
+        ..
+    } = views;
     report.add("config", Status::Ok, "Loaded layered configuration.", None);
     for warning in config.warnings() {
         match &warning.kind {
-            WarningKind::UnknownKey { key } if key != &KeyPath::new(["credentials"]) => {
-                report.add(
-                    "config",
-                    Status::Warning,
-                    format!("Unknown configuration key {key}."),
-                    None,
-                );
-            }
+            WarningKind::UnknownKey { key } => report.add(
+                "config",
+                Status::Warning,
+                format!("Unknown configuration key {key}."),
+                None,
+            ),
             WarningKind::IgnoredEnvVar { var, .. } => report.add(
                 "config",
                 Status::Warning,
                 format!("Ignored environment variable {var}."),
                 None,
             ),
-            WarningKind::UnknownKey { .. } => {}
-        }
-    }
-    if settings::rules(config).is_err()
-        || settings::permission_mode(config).is_err()
-        || settings::permission_mode(host).is_err()
-    {
-        report.failed(
-            "permissions",
-            "The permission rules or default mode are invalid.",
-            "Correct permissions.rules and permissions.default_mode in your settings.",
-        );
-    }
-    if let Some(section) = config.values().get("mcp") {
-        match section.get("servers").and_then(|v| v.as_table()) {
-            Some(servers) => {
-                for (name, entry) in servers {
-                    server(
-                        report,
-                        name,
-                        entry
-                            .get("enabled")
-                            .is_some_and(|v| v.as_bool() == Some(false)),
-                        config.workspace_trusted()
-                            || host.get(&KeyPath::new(["mcp", "servers", name])).is_some(),
-                    );
-                }
-            }
-            None => report.failed(
-                "servers.config",
-                "The mcp section has no servers table.",
-                "Use a table under mcp.servers for each configured server.",
+            WarningKind::HostOnlySection { section } => report.add(
+                "config",
+                Status::Warning,
+                format!(
+                    "Host-only section [{}] is ignored in {}.",
+                    section.name, warning.source
+                ),
+                Some(&format!(
+                    "Move [{}] to the user or personal configuration file.",
+                    section.name
+                )),
             ),
         }
     }
-    let roles = match load_roles(config) {
-        Ok(roles) => Some(roles),
-        Err(err) => {
-            report.failed(
-                "roles",
-                err.key().map_or_else(
-                    || "Invalid role definitions or provider preferences.".to_owned(),
-                    |key| format!("Invalid role or provider setting at {key}."),
-                ),
-                "Check role definitions, fallback references and provider preferences.",
-            );
-            None
-        }
-    };
-    let Ok(credentials) = host.section::<CredentialsConfig>("credentials") else {
-        report.failed(
-            "credentials",
-            "Invalid credential source configuration.",
-            "Check the credentials.<provider> table in host settings.",
-        );
+    invalid::check(report, views);
+    // That has a check for each error here. The keys and the roles can only be
+    // checked with settings that load.
+    let roles = load_roles(config).ok();
+    let (Ok(credentials), Ok(chat)) = (host.get_section(), Clients::load(host)) else {
         return;
     };
-    let Ok(chat) = Clients::load(host) else {
-        report.failed(
-            "transport.chat_completions",
-            "Invalid Chat Completions deployment.",
-            "Check chat_completions in the host settings.",
-        );
-        return;
-    };
-    let available = check_credentials(
-        report,
-        credentials.unwrap_or_default(),
-        roles.as_ref(),
-        &chat,
-    );
+    let credentials: CredentialsConfig = credentials.unwrap_or_default();
+    let available = check_credentials(report, credentials, roles.as_ref(), &chat);
     if let Some(roles) = roles {
         check_roles(report, roles, &available, layout, &chat);
     }
@@ -416,39 +424,63 @@ fn check_roles(
             None,
         );
     }
-    let catalog = match verona_catalog::refresh::CatalogCache::new(layout.cache_dir())
-        .load()
-        .map_err(anyhow::Error::from)
-        .and_then(|loaded| chat.catalog(loaded.catalog))
-    {
-        Ok(loaded) => RoleProviders::new(loaded),
-        Err(err) => {
-            report.failed(
-                "catalog",
-                err,
-                "Reinstall Verona with a valid bundled catalog.",
-            );
-            return;
-        }
+    // `invalid::check` reports an error.
+    let Ok(current) = settings::catalog::load(layout, chat) else {
+        return;
     };
+    let (status, fix) = if current.passed_over() {
+        (
+            Status::Warning,
+            Some("Run `verona models refresh` to replace the saved catalog."),
+        )
+    } else {
+        (Status::Ok, None)
+    };
+    report.add(
+        "catalog",
+        status,
+        format!("Using {}.", current.in_use()),
+        fix,
+    );
+    if let Some(changes) = current.changes() {
+        report.add("catalog.overrides", Status::Ok, changes, None);
+    }
+    if let Some(unused) = current.unused() {
+        report.add(
+            "catalog.overrides",
+            Status::Warning,
+            unused,
+            Some("Check the spelling of each key, or run `verona models refresh`."),
+        );
+    }
+    let missing = current.missing;
+    let catalog = RoleProviders::new(current.catalog);
     let resolver = Resolver::new(&roles.input, available, &catalog);
     for role in roles.input.roles.keys() {
         let name = format!("role.{role}");
         match resolver.resolve(role) {
-            Ok(choice) => report.add(
-                name,
-                Status::Ok,
-                format!(
+            Ok(choice) => {
+                let selected = format!(
                     "{} / {} (role {})",
                     choice.provider, choice.model, choice.served_by
-                ),
-                None,
-            ),
-            Err(err) => report.failed(
-                name,
-                err,
-                "Check the provider credentials, model preferences and role requirements.",
-            ),
+                );
+                // The policy can change the choice. An error says so itself.
+                let reasons = choice.trace.data_policy_reasons();
+                let message = reasons
+                    .iter()
+                    .fold(selected, |text, reason| format!("{text}. {reason}"));
+                report.add(name, Status::Ok, message, None);
+            }
+            Err(err) => {
+                let mut fix = "Check the provider credentials, model preferences, data policies and role requirements."
+                    .to_owned();
+                let skipped = err.trace().skipped();
+                let reasons = skipped.map(|(_, provider, reason)| (provider, reason));
+                if let Some(advice) = missing.advice(reasons) {
+                    fix = format!("{fix} {advice}.");
+                }
+                report.failed(name, err, &fix);
+            }
         }
     }
 }
@@ -463,25 +495,27 @@ fn check_credentials(
         .into_iter()
         .chain(chat.names())
         .collect();
-    let mut names: BTreeSet<_> = supported.iter().copied().map(str::to_owned).collect();
+    let mut names: BTreeSet<_> = supported.iter().copied().map(ProviderId::from).collect();
     if let Some(roles) = roles {
-        names.extend(roles.input.providers.keys().map(ToString::to_string));
+        names.extend(roles.input.providers.keys().cloned());
     }
     names.extend(credentials.providers.keys().cloned());
     let resolver = CredentialResolver::new(credentials);
     let mut transports: BTreeSet<_> = chat.names().collect();
-    for provider in settings::providers::SUPPORTED {
-        if settings::providers::adapter(provider).is_ok() {
-            transports.insert(provider);
-        } else {
-            report.failed(
+    for builtin in BuiltinProvider::ALL {
+        let provider = builtin.id();
+        match builtin.adapter(None) {
+            Ok(_) => {
+                transports.insert(provider);
+            }
+            Err(err) => report.failed(
                 format!("transport.{provider}"),
-                format!("Cannot initialize the {provider} transport."),
+                transport_failure(&provider.into(), err),
                 &format!(
-                    "Check {}_BASE_URL and the host TLS configuration.",
-                    provider.to_ascii_uppercase()
+                    "Check {} and the host TLS configuration.",
+                    builtin.base_url_var()
                 ),
-            );
+            ),
         }
     }
     let mut available = BTreeSet::new();
@@ -518,7 +552,7 @@ fn check_credentials(
                         None,
                     );
                     if transports.contains(provider.as_str()) {
-                        available.insert(provider.into());
+                        available.insert(provider);
                     }
                 } else {
                     report.add(name,Status::Warning,format!("Found a key in {}. This provider has no headless transport in this build.",key.source),None);
@@ -543,85 +577,156 @@ fn check_credentials(
                     Some(var) => format!("Set {var} or {alternative}."),
                     None => format!("To supply this key, {alternative}."),
                 };
-                report.failed(name, err, &fix);
+                report.failed(name, ErrorChain::new(&err), &fix);
             }
         }
     }
     available
 }
 
-// Doctor inspects the declarations without starting a server.
-fn check_manifest(report: &mut Report, path: &Path, trusted: bool) {
-    const MAX_MANIFEST_SIZE: u64 = 1024 * 1024;
-    match fs::metadata(path) {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            report.add(
-                "servers.project",
-                Status::Ok,
-                "No project .mcp.json manifest.",
-                None,
-            );
-            return;
+fn check_servers(report: &mut Report, inspection: &Inspection) {
+    const FIX: &str = "Use a table under mcp.servers for each configured server.";
+    // A session ignores what only an unapproved checkout declares.
+    if let Err(error) = &inspection.configuration {
+        report.failed("servers.config", ErrorChain::new(error), FIX);
+    } else if let Err(error) = &inspection.pending_configuration {
+        unapproved(report, "servers.config", ErrorChain::new(error), FIX);
+    }
+    for (name, entry) in &inspection.servers {
+        let error = match &entry.enabled {
+            Ok(enabled) => {
+                server(report, name, !enabled, entry.approved);
+                continue;
+            }
+            Err(error) => error,
+        };
+        let fix = server_fix(&error.source);
+        // The error names the key and where it is, and never a value.
+        let (name, error) = (format!("server.{name}"), ErrorChain::new(error));
+        if entry.approved {
+            report.failed(name, error, fix);
+        } else {
+            unapproved(report, name, error, fix);
         }
-        Ok(meta) if meta.is_file() => {}
-        _ => {
-            report.failed(
-                "servers.project",
-                format!("Cannot read {} as a file.", path.display()),
-                "Check the project MCP manifest path.",
-            );
-            return;
-        }
     }
-    // Bound reads of a project-supplied file, including files that grow
-    // between metadata lookup and open.
-    let mut bytes = Vec::new();
-    if let Err(err) = fs::File::open(path)
-        .and_then(|file| file.take(MAX_MANIFEST_SIZE + 1).read_to_end(&mut bytes))
-    {
-        report.failed(
-            "servers.project",
-            format!("Cannot read {}: {err}", path.display()),
-            "Check the MCP manifest permissions.",
+    // Each of these servers has its own check above, for what it is now.
+    for (name, error) in &inspection.pending_errors {
+        let fix = server_fix(&error.source);
+        unapproved(
+            report,
+            format!("server.{name}"),
+            ErrorChain::new(error),
+            fix,
         );
-        return;
     }
-    if bytes.len() as u64 > MAX_MANIFEST_SIZE {
-        report.failed(
-            "servers.project",
-            "The MCP manifest exceeds 1 MiB.",
-            "Reduce the size of the project MCP manifest.",
-        );
-        return;
-    }
-    let manifest = serde_json::from_slice::<serde_json::Value>(&bytes).ok();
-    let Some(servers) = manifest
-        .as_ref()
-        .and_then(|v| v.get("mcpServers"))
-        .and_then(|v| v.as_object())
-    else {
-        report.failed(
-            "servers.project",
-            format!("{} has no valid mcpServers object.", path.display()),
-            "Use JSON with a top-level mcpServers object.",
-        );
-        return;
-    };
-    if servers.is_empty() {
+    for (name, entry) in &inspection.unmatched {
         report.add(
+            format!("server.{name}"),
+            Status::Warning,
+            format!("{entry}."),
+            Some(
+                "If this is a server of your own, add its command or url. If another project \
+                 declares the server, you can keep the entry for that project.",
+            ),
+        );
+    }
+}
+
+fn server_fix(error: &ServerError) -> &'static str {
+    match error {
+        ServerError::Enablement(_) => "Set enabled or disabled to true or false.",
+        ServerError::Endpoint(_) => {
+            "Set url to an HTTP or HTTPS address without embedded credentials."
+        }
+        ServerError::Namespace(_)
+        | ServerError::Filter(_)
+        | ServerError::Declaration { .. }
+        | ServerError::InvalidOverride { .. } => "Check the MCP server declaration.",
+    }
+}
+
+/// A warning about a declaration that no session reads until the checkout is
+/// approved.
+fn unapproved(report: &mut Report, name: impl Into<String>, problem: impl Display, fix: &str) {
+    report.add(
+        name,
+        Status::Warning,
+        format!("Awaits checkout approval. After that, no session can start: {problem}"),
+        Some(&format!(
+            "{fix} Do this before you approve the checkout with verona trust."
+        )),
+    );
+}
+
+/// The check for the user's Claude state file, if a session cannot read it.
+fn check_claude_state(report: &mut Report, path: &Path, error: &ManifestError) {
+    report.failed(
+        "servers.claude",
+        format!("Cannot use {}: {}", path.display(), ErrorChain::new(error)),
+        "Correct the file, or set instructions.sources.claude to false in the user configuration.",
+    );
+}
+
+fn check_manifest(
+    report: &mut Report,
+    path: &Path,
+    project: &Result<Option<usize>, ManifestError>,
+    approved: bool,
+) {
+    match project {
+        Ok(Some(0)) => report.add(
             "servers.project",
             Status::Ok,
             "No declared project servers.",
             None,
-        );
-    }
-    for (name, entry) in servers {
-        server(
-            report,
-            name,
-            entry.get("disabled").and_then(serde_json::Value::as_bool) == Some(true),
-            trusted,
-        );
+        ),
+        Ok(Some(_)) => {}
+        Ok(None) => report.add(
+            "servers.project",
+            Status::Ok,
+            "No project .mcp.json manifest.",
+            None,
+        ),
+        Err(err) => {
+            let (message, fix) = match err {
+                ManifestError::Inaccessible(_) | ManifestError::NotAFile => (
+                    format!("Cannot read {} as a file.", path.display()),
+                    "Check the project MCP manifest path.",
+                ),
+                ManifestError::Read(err) => (
+                    format!("Cannot read {}: {err}", path.display()),
+                    "Check the MCP manifest permissions.",
+                ),
+                ManifestError::TooLarge => (
+                    format!(
+                        "{} exceeds {}.",
+                        path.display(),
+                        ByteSize::new(MAX_MANIFEST_BYTES)
+                    ),
+                    "Reduce the size of the project MCP manifest.",
+                ),
+                ManifestError::NotUtf8(_) | ManifestError::InvalidJson { .. } => (
+                    format!("Cannot use {}: {}.", path.display(), ErrorChain::new(err)),
+                    "Use JSON with a top-level mcpServers object.",
+                ),
+                ManifestError::MissingServers | ManifestError::InvalidServers => (
+                    format!("{} has no valid mcpServers object.", path.display()),
+                    "Use JSON with a top-level mcpServers object.",
+                ),
+                ManifestError::InvalidDeclaration => (
+                    format!(
+                        "{} declares a server that is not an object.",
+                        path.display()
+                    ),
+                    "Use a JSON object for each server under mcpServers.",
+                ),
+            };
+            if approved {
+                report.failed("servers.project", message, fix);
+            } else {
+                unapproved(report, "servers.project", message, fix);
+            }
+        }
     }
 }
 

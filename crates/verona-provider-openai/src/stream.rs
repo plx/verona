@@ -4,6 +4,7 @@
 //! assigns a block index when each block first appears. Final item and part
 //! snapshots fill in missing suffixes without repeating streamed deltas.
 //! The completed reasoning item supplies the encrypted replay payload.
+//! Each text block keeps the `phase` of its message for the next request.
 //!
 //! [OpenAI streaming guide](https://developers.openai.com/api/docs/guides/streaming-responses)
 //! · [SDK wire types](https://docs.rs/async-openai/0.43.0/async_openai/types/responses/index.html)
@@ -15,7 +16,8 @@
 //!
 //! ```
 //! use futures::{executor::block_on, stream, StreamExt};
-//! use verona_provider::{adapter::CancelToken, event::{ProviderEvent, StopReason}};
+//! use tokio_util::sync::CancellationToken;
+//! use verona_provider::event::{ProviderEvent, StopReason};
 //! use verona_provider_openai::stream::StreamDecoder;
 //!
 //! let bytes = concat!(
@@ -23,10 +25,11 @@
 //!     "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"output\":[]}}\n\n"
 //! );
 //! let body = stream::iter([Ok(bytes.as_bytes())]);
-//! let events = block_on(StreamDecoder::new().into_stream(body, CancelToken::new()).collect::<Vec<_>>());
+//! let events = block_on(StreamDecoder::new().into_stream(body, CancellationToken::new()).collect::<Vec<_>>());
 //! assert_eq!(events.last(), Some(&Ok(ProviderEvent::Stop { reason: StopReason::EndTurn })));
 //! ```
 
+use crate::wire::phase_payload;
 use async_openai::types::responses::{
     FunctionToolCall, InputTokenDetails, OutputTokenDetails, ToolCallCaller,
 };
@@ -34,20 +37,21 @@ use futures::Stream;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use tokio_util::sync::CancellationToken;
 use verona_content::block::{
     Citation, CitationTarget, ContentBlock, NativePayload, OpaqueBlock, ProviderBinding,
-    ReasoningBlock, ToolCallBlock, ToolCaller,
+    ReasoningBlock, TextBlock, ToolCallBlock, ToolCaller,
 };
 use verona_provider::{
-    adapter::{CancelToken, ProviderStream},
+    adapter::ProviderStream,
     error::{ErrorDetail, EventSequenceError, ProviderError},
     event::{Delta, ProviderEvent, RawEvent, StopReason, Usage},
     sse::{SseDecoder, SseEvent, decoded_stream},
 };
-
-const PROVIDER: &str = "openai";
-/// Error code used when a known Responses event violates the wire protocol.
-pub const MALFORMED_STREAM: &str = "malformed_stream";
+use verona_types::{
+    AdapterId, BilledTokens, BindingNamespace, BlockIndex, BuiltinTool, ModelId, OPENAI_ADAPTER,
+    ProviderRequestId, ServerToolCallId, SummaryPartIndex,
+};
 
 #[derive(Debug, Default, Clone, Copy, Eq, PartialEq)]
 enum Phase {
@@ -61,24 +65,28 @@ enum Phase {
 /// Decode the SSE frames of a single Responses request in arrival order.
 #[derive(Debug, Default)]
 pub struct StreamDecoder {
-    provider: Option<String>,
-    request_id: Option<String>,
+    adapter: Option<AdapterId>,
+    request_id: Option<ProviderRequestId>,
     response_id: Option<String>,
     terminal_failure: Option<ProviderError>,
     phase: Phase,
     items: BTreeMap<u32, Item>,
-    blocks: BTreeMap<Key, Block>,
+    blocks: BTreeMap<WireIndex, Block>,
     tool_call: bool,
     refusal: bool,
 }
 
-type Key = (u32, Option<u32>);
+/// A block's wire index: its output item's `output_index` and, for a content
+/// part of a message, the part's `content_index`. It is never a block index.
+type WireIndex = (u32, Option<u32>);
 
 #[derive(Debug)]
 struct Item {
     id: Option<String>,
     kind: String,
     function: Option<ToolCallBlock>,
+    /// The latest `phase` of a message, for the text blocks of its parts.
+    message_phase: Option<NativePayload>,
     done: bool,
 }
 
@@ -96,14 +104,14 @@ enum Field {
     Text,
     Arguments,
     Reasoning(u32),
-    Summary(u32),
+    Summary(SummaryPartIndex),
     Encrypted,
 }
 
 #[derive(Debug)]
 struct Block {
-    provider: String,
-    index: usize,
+    provider: BindingNamespace,
+    index: BlockIndex,
     kind: BlockKind,
     fields: BTreeMap<Field, String>,
     annotations: Vec<Value>,
@@ -112,6 +120,15 @@ struct Block {
 }
 
 type WireResult<T> = Result<T, String>;
+
+/// `n` in a narrower type, or `problem`.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the conversion error says only that the number does not fit, which `problem` says with what it counts"
+)]
+fn narrow<N: TryInto<T>, T>(n: N, problem: &str) -> WireResult<T> {
+    n.try_into().map_err(|_| problem.to_owned())
+}
 
 fn string<'a>(value: &'a Value, key: &str) -> WireResult<&'a str> {
     value
@@ -138,18 +155,22 @@ impl StreamDecoder {
     /// Bind opaque items, reasoning, citations and raw events to this
     /// endpoint's provider instead of the built-in OpenAI namespace (#221).
     #[must_use]
-    pub fn with_provider(mut self, provider: &str) -> Self {
-        self.provider = Some(provider.to_owned());
+    pub fn with_provider(mut self, adapter: &AdapterId) -> Self {
+        self.adapter = Some(adapter.clone());
         self
     }
 
-    fn provider(&self) -> &str {
-        self.provider.as_deref().unwrap_or(PROVIDER)
+    fn adapter(&self) -> &AdapterId {
+        self.adapter.as_ref().unwrap_or(&OPENAI_ADAPTER)
+    }
+
+    fn provider(&self) -> BindingNamespace {
+        BindingNamespace::for_adapter(self.adapter())
     }
 
     /// Attach the HTTP request identifier to transport and protocol errors.
     #[must_use]
-    pub fn with_request_id(mut self, request_id: Option<String>) -> Self {
+    pub fn with_request_id(mut self, request_id: Option<ProviderRequestId>) -> Self {
         self.request_id = request_id;
         self
     }
@@ -157,6 +178,10 @@ impl StreamDecoder {
     /// Whether the response reached a terminal frame. Call [`Self::finish`]
     /// for its outcome after processing the frame’s last events.
     #[must_use]
+    #[expect(
+        clippy::same_name_method,
+        reason = "the SseDecoder impl forwards here, so callers that drive the decoder frame by frame need not import the trait"
+    )]
     pub fn is_finished(&self) -> bool {
         self.phase == Phase::Ended || self.terminal_failure.is_some()
     }
@@ -167,6 +192,10 @@ impl StreamDecoder {
     ///
     /// Returns a provider failure or a protocol error if a known frame cannot
     /// be applied. A failed decoder cannot be reused for a later response.
+    #[expect(
+        clippy::same_name_method,
+        reason = "the SseDecoder impl forwards here, so callers that drive the decoder frame by frame need not import the trait"
+    )]
     pub fn decode(&mut self, frame: &SseEvent) -> Result<Vec<ProviderEvent>, ProviderError> {
         let result = self.frame(frame);
         if result.is_err() {
@@ -180,6 +209,10 @@ impl StreamDecoder {
     /// # Errors
     ///
     /// Returns a network error if a terminal Responses frame never arrived.
+    #[expect(
+        clippy::same_name_method,
+        reason = "the SseDecoder impl forwards here, so callers that drive the decoder frame by frame need not import the trait"
+    )]
     pub fn finish(&mut self) -> Result<(), ProviderError> {
         if let Some(cause) = self.terminal_failure.as_ref() {
             return Err(cause.clone());
@@ -188,21 +221,23 @@ impl StreamDecoder {
             return Ok(());
         }
         self.phase = Phase::Failed;
-        Err(ProviderError::Network(self.detail(
-            "Responses stream ended before its terminal event",
-            None,
-        )))
+        Err(ProviderError::Network {
+            detail: self.detail("Responses stream ended before its terminal event", None),
+            should_retry: None,
+        })
     }
 
+    // jscpd:ignore-start each decoder's entry point wraps the shared decoded_stream, #831
     /// Decode a cancellable byte stream, preserving all previously yielded
     /// data in a [`ProviderError::StreamInterrupted`] after a failure.
-    pub fn into_stream<S, B>(self, chunks: S, cancel: CancelToken) -> ProviderStream
+    pub fn into_stream<S, B>(self, chunks: S, cancel: CancellationToken) -> ProviderStream
     where
         S: Stream<Item = Result<B, ProviderError>> + Send + 'static,
         B: AsRef<[u8]> + Send + 'static,
     {
         decoded_stream(self, chunks, cancel)
     }
+    // jscpd:ignore-end
 
     fn detail(&self, message: impl Into<String>, code: Option<&str>) -> ErrorDetail {
         ErrorDetail {
@@ -213,7 +248,7 @@ impl StreamDecoder {
         }
     }
     fn malformed(&self, message: impl Into<String>) -> ProviderError {
-        ProviderError::Server(self.detail(message, Some(MALFORMED_STREAM)))
+        ProviderError::malformed_stream(message, self.request_id.clone())
     }
 
     fn frame(&mut self, frame: &SseEvent) -> Result<Vec<ProviderEvent>, ProviderError> {
@@ -265,7 +300,7 @@ impl StreamDecoder {
             self.response_id = Some(id.to_owned());
             events.push(ProviderEvent::ResponseStart {
                 response_id: Some(id.into()),
-                model: response["model"].as_str().map(str::to_owned),
+                model: response["model"].as_str().map(ModelId::from),
             });
         } else if let Some(result) = self.apply(kind, &data, &mut events) {
             result.map_err(|err| self.malformed(format!("{kind}: {err}")))?;
@@ -282,9 +317,10 @@ impl StreamDecoder {
                 ),
                 _ => false,
             };
-            // Text blocks have no phase field. Preserve a phased terminal
-            // frame for hosts that replay these original messages verbatim.
-            let phased = self.provider() != PROVIDER
+            // Text blocks keep the phase of their message. Also pass on a
+            // phased terminal frame, for hosts that replay the original
+            // messages verbatim.
+            let phased = self.adapter() != &*OPENAI_ADAPTER
                 && matches!(kind, "response.completed" | "response.incomplete")
                 && data["response"]["output"].as_array().is_some_and(|items| {
                     items
@@ -299,7 +335,7 @@ impl StreamDecoder {
                 events.insert(
                     before_stop,
                     ProviderEvent::Passthrough(RawEvent {
-                        provider: self.provider().into(),
+                        provider: self.provider(),
                         event_type: Some(kind.to_owned()),
                         data,
                     }),
@@ -307,7 +343,7 @@ impl StreamDecoder {
             }
         } else {
             events.push(ProviderEvent::Passthrough(RawEvent {
-                provider: self.provider().into(),
+                provider: self.provider(),
                 event_type: Some(kind.to_owned()),
                 data,
             }));
@@ -398,7 +434,7 @@ impl StreamDecoder {
                 out,
             );
         }
-        let (key, field, text) = if kind.starts_with("response.function_call_arguments.") {
+        let (wire_index, field, text) = if kind.starts_with("response.function_call_arguments.") {
             (
                 (i, None),
                 Field::Arguments,
@@ -411,7 +447,7 @@ impl StreamDecoder {
                 string(data, if snapshot { "text" } else { "delta" })?
             };
             return self.block((i, None))?.update(
-                Field::Summary(number(data, "summary_index")?),
+                Field::Summary(SummaryPartIndex::new(number(data, "summary_index")?)),
                 text,
                 snapshot || kind.contains("_part."),
                 out,
@@ -441,26 +477,26 @@ impl StreamDecoder {
             };
             ((i, Some(p)), Field::Text, string(data, key)?)
         };
-        self.block(key)?.update(field, text, snapshot, out)
+        self.block(wire_index)?.update(field, text, snapshot, out)
     }
 
     fn start(
         &mut self,
-        key: Key,
+        wire_index: WireIndex,
         kind: BlockKind,
         block: ContentBlock,
         out: &mut Vec<ProviderEvent>,
     ) -> WireResult<()> {
-        let index = self.blocks.len();
-        if let Some(prior) = self.blocks.get(&key) {
+        if let Some(prior) = self.blocks.get(&wire_index) {
             if prior.kind != kind {
                 return Err("content type changed during response".into());
             }
         } else {
+            let index: BlockIndex = narrow(self.blocks.len(), "too many content blocks")?;
             self.blocks.insert(
-                key,
+                wire_index,
                 Block {
-                    provider: self.provider().to_owned(),
+                    provider: self.provider(),
                     index,
                     kind,
                     fields: BTreeMap::new(),
@@ -474,10 +510,10 @@ impl StreamDecoder {
         Ok(())
     }
 
-    fn block(&mut self, key: Key) -> WireResult<&mut Block> {
+    fn block(&mut self, wire_index: WireIndex) -> WireResult<&mut Block> {
         self.blocks
-            .get_mut(&key)
-            .ok_or_else(|| format!("unknown content block {key:?}"))
+            .get_mut(&wire_index)
+            .ok_or_else(|| format!("unknown content block {wire_index:?}"))
     }
 
     fn item_snapshot(
@@ -489,13 +525,13 @@ impl StreamDecoder {
     ) -> WireResult<()> {
         let kind = string(value, "type")?;
         let id = value["id"].as_str();
-        let client_search = self.provider() == PROVIDER
+        let client_search = self.adapter() == &*OPENAI_ADAPTER
             && kind == "tool_search_call"
             && value["execution"] == "client";
         let function = if client_search {
             Some(ToolCallBlock::new(
                 string(value, "call_id")?,
-                verona_provider::request::ToolLoad::SEARCH,
+                BuiltinTool::ToolSearch.name(),
                 serde_json::json!({}),
             ))
         } else if kind == "function_call" {
@@ -517,18 +553,20 @@ impl StreamDecoder {
                     id: id.map(str::to_owned),
                     kind: kind.into(),
                     function: function.clone(),
+                    message_phase: None,
                     done: false,
                 },
             );
         }
-        let key = (i, None);
-        match kind {
-            "message" => {
+        let wire_index = (i, None);
+        match (kind, function) {
+            ("message", _) => {
+                self.keep_phase(i, value, out);
                 if let Some(parts) = value["content"].as_array() {
                     for (p, part) in parts.iter().enumerate() {
                         self.part_snapshot(
                             i,
-                            u32::try_from(p).map_err(|_| "too many content parts")?,
+                            narrow(p, "too many content parts")?,
                             part,
                             done,
                             out,
@@ -536,13 +574,8 @@ impl StreamDecoder {
                     }
                 }
             }
-            _ if function.is_some() => {
-                self.start(
-                    key,
-                    BlockKind::Arguments,
-                    function.expect("constructed tool call block").into(),
-                    out,
-                )?;
+            (_, Some(function)) => {
+                self.start(wire_index, BlockKind::Arguments, function.into(), out)?;
                 // A client search supplies a complete arguments object at
                 // completion, unlike a function's streamed JSON fragments.
                 if !client_search || done {
@@ -556,35 +589,66 @@ impl StreamDecoder {
                     } else {
                         string(value, "arguments")?
                     };
-                    self.block(key)?
+                    self.block(wire_index)?
                         .update(Field::Arguments, arguments, true, out)?;
                     self.tool_call = true;
                 }
             }
-            "reasoning" => {
+            ("reasoning", _) => {
                 self.start(
-                    key,
+                    wire_index,
                     BlockKind::Reasoning,
                     ReasoningBlock {
-                        provider_id: id.map(str::to_owned),
+                        item_id: id.map(Into::into),
                         binding: Some(ProviderBinding::provider(self.provider())),
                         ..Default::default()
                     }
                     .into(),
                     out,
                 )?;
-                self.block(key)?.reasoning(value, done, out)?;
+                self.block(wire_index)?.reasoning(value, done, out)?;
             }
-            _ if done => self.start(key, BlockKind::Opaque, opaque(value, self.provider()), out)?,
+            _ if done => {
+                let block = opaque(value, self.provider());
+                self.start(wire_index, BlockKind::Opaque, block, out)?;
+            }
             _ => {}
         }
         if done {
             for (_, block) in self.blocks.range_mut((i, None)..=(i, Some(u32::MAX))) {
                 block.stop(out);
             }
-            self.items.get_mut(&i).expect("item exists").done = true;
+            self.items
+                .get_mut(&i)
+                .ok_or_else(|| format!("unknown output item {i}"))?
+                .done = true;
         }
         Ok(())
+    }
+
+    /// Keep the phase of a message. The text blocks that already started get
+    /// it now, and later ones start with it. A snapshot without a phase
+    /// leaves the known one.
+    fn keep_phase(&mut self, i: u32, message: &Value, out: &mut Vec<ProviderEvent>) {
+        let Some(phase) = message["phase"].as_str() else {
+            return;
+        };
+        let payload = phase_payload(self.provider(), phase);
+        let Some(item) = self.items.get_mut(&i) else {
+            return;
+        };
+        if item.message_phase.as_ref() == Some(&payload) {
+            return;
+        }
+        for (_, block) in self.blocks.range((i, None)..=(i, Some(u32::MAX))) {
+            if matches!(block.kind, BlockKind::Text | BlockKind::Refusal) {
+                out.push(ProviderEvent::TextMetadata {
+                    index: block.index,
+                    payload: payload.clone(),
+                });
+            }
+        }
+        item.message_phase = Some(payload);
     }
 
     fn part_snapshot(
@@ -609,25 +673,29 @@ impl StreamDecoder {
                 out,
             );
         }
-        if self.items.get(&i).is_none_or(|item| item.kind != "message") {
+        let Some(message) = self.items.get(&i).filter(|item| item.kind == "message") else {
             return Err("content part belongs to a non-message item".into());
-        }
-        let key = (i, Some(p));
+        };
+        let text = TextBlock {
+            native: message.message_phase.clone(),
+            ..TextBlock::default()
+        };
+        let wire_index = (i, Some(p));
         match kind {
             "output_text" | "refusal" => {
                 let refusal = kind == "refusal";
                 self.refusal |= refusal;
                 self.start(
-                    key,
+                    wire_index,
                     if refusal {
                         BlockKind::Refusal
                     } else {
                         BlockKind::Text
                     },
-                    ContentBlock::text(""),
+                    text.into(),
                     out,
                 )?;
-                let block = self.block(key)?;
+                let block = self.block(wire_index)?;
                 block.update(
                     Field::Text,
                     string(value, if refusal { "refusal" } else { "text" })?,
@@ -636,19 +704,18 @@ impl StreamDecoder {
                 )?;
                 if let Some(list) = value["annotations"].as_array() {
                     for (n, ann) in list.iter().enumerate() {
-                        block.annotation(
-                            u32::try_from(n).map_err(|_| "too many annotations")?,
-                            ann,
-                            out,
-                        )?;
+                        block.annotation(narrow(n, "too many annotations")?, ann, out)?;
                     }
                 }
             }
-            _ if done => self.start(key, BlockKind::Opaque, opaque(value, self.provider()), out)?,
+            _ if done => {
+                let block = opaque(value, self.provider());
+                self.start(wire_index, BlockKind::Opaque, block, out)?;
+            }
             _ => return Ok(()),
         }
         if done {
-            self.block(key)?.stop(out);
+            self.block(wire_index)?.stop(out);
         }
         Ok(())
     }
@@ -665,12 +732,7 @@ impl StreamDecoder {
 
     fn final_items(&mut self, output: &[Value], out: &mut Vec<ProviderEvent>) -> WireResult<()> {
         for (i, item) in output.iter().enumerate() {
-            self.item_snapshot(
-                u32::try_from(i).map_err(|_| "too many output items")?,
-                item,
-                true,
-                out,
-            )?;
+            self.item_snapshot(narrow(i, "too many output items")?, item, true, out)?;
         }
         Ok(())
     }
@@ -737,22 +799,21 @@ fn usage(response: &Value) -> WireResult<Usage> {
     let write = counts
         .input_tokens_details
         .and_then(|d| d.cache_write_tokens)
-        .map(u64::try_from)
-        .transpose()
-        .map_err(|_| "negative cache write count")?;
+        .map(|n| narrow::<_, u64>(n, "negative cache write count"))
+        .transpose()?;
     let input = counts
         .input_tokens
         .checked_sub(read.unwrap_or_default())
         .and_then(|input| input.checked_sub(write.unwrap_or_default()))
         .ok_or("cached tokens exceed input tokens")?;
     Ok(Usage {
-        input_tokens: Some(input),
-        output_tokens: Some(counts.output_tokens),
-        cache_read_tokens: read,
-        cache_write_tokens: write,
+        input_tokens: Some(BilledTokens::new(input)),
+        output_tokens: Some(BilledTokens::new(counts.output_tokens)),
+        cache_read_tokens: read.map(BilledTokens::new),
+        cache_write_tokens: write.map(BilledTokens::new),
         reasoning_tokens: counts
             .output_tokens_details
-            .map(|d| d.reasoning_tokens.into()),
+            .map(|d| BilledTokens::new(d.reasoning_tokens.into())),
         service_tier: response["service_tier"].as_str().map(str::to_owned),
         ..Usage::default()
     })
@@ -768,10 +829,10 @@ impl Block {
         for (name, is_summary) in [("summary", true), ("content", false)] {
             if let Some(parts) = value[name].as_array() {
                 for (n, part) in parts.iter().enumerate() {
-                    let n = u32::try_from(n).map_err(|_| "too many reasoning parts")?;
+                    let n: u32 = narrow(n, "too many reasoning parts")?;
                     self.update(
                         if is_summary {
-                            Field::Summary(n)
+                            Field::Summary(SummaryPartIndex::new(n))
                         } else {
                             Field::Reasoning(n)
                         },
@@ -846,7 +907,7 @@ impl Block {
                 text: suffix.into(),
             },
             Field::Summary(part) => Delta::ReasoningSummary {
-                part: part as usize,
+                part,
                 text: suffix.into(),
             },
             Field::Encrypted => Delta::Encrypted {
@@ -920,15 +981,15 @@ fn function_block(value: &Value) -> WireResult<ToolCallBlock> {
     if let Some(ToolCallCaller::Program(program)) = wire.caller {
         block.caller = Some(ToolCaller {
             tool_type: "program".into(),
-            call_id: program.caller_id,
+            call_id: ServerToolCallId::new(program.caller_id),
         });
     }
     Ok(block)
 }
 
-fn opaque(value: &Value, provider: &str) -> ContentBlock {
+fn opaque(value: &Value, provider: BindingNamespace) -> ContentBlock {
     OpaqueBlock {
-        provider: provider.into(),
+        provider: provider.clone(),
         raw: value.clone(),
         binding: Some(ProviderBinding::provider(provider)),
     }
@@ -936,8 +997,8 @@ fn opaque(value: &Value, provider: &str) -> ContentBlock {
 }
 
 impl SseDecoder for StreamDecoder {
-    fn decode(&mut self, event: &SseEvent) -> Result<Vec<ProviderEvent>, ProviderError> {
-        self.decode(event)
+    fn decode(&mut self, frame: &SseEvent) -> Result<Vec<ProviderEvent>, ProviderError> {
+        self.decode(frame)
     }
     fn finish(&mut self) -> Result<(), ProviderError> {
         self.finish()

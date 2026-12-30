@@ -30,9 +30,10 @@
 //!
 //! ```
 //! use serde_json::json;
+//! use tokio_util::sync::CancellationToken;
 //! use verona_content::block::{ContentBlock, ToolCallBlock, ToolResultBlock};
 //! use verona_content::item::{Item, Role};
-//! use verona_provider::adapter::{CancelToken, Credentials, ProviderAdapter};
+//! use verona_provider::adapter::{Credentials, ProviderAdapter};
 //! use verona_provider::event::StopReason;
 //! use verona_provider::request::{CanonicalRequest, RequestItem, ToolDefinition};
 //! use verona_testkit::scripted::{Matcher, Script, ScriptedProvider, Turn, collect};
@@ -63,7 +64,7 @@
 //! # futures::executor::block_on(async {
 //! // Step one: the model asks for the file.
 //! let lowered = provider.lower(&request)?;
-//! let first = collect(provider.stream(lowered, Credentials::None, CancelToken::new())).await?;
+//! let first = collect(provider.stream(lowered, Credentials::None, CancellationToken::new())).await?;
 //! assert_eq!(first.stop, Some(StopReason::ToolUse));
 //! assert_eq!(
 //!     first.blocks[1],
@@ -77,7 +78,7 @@
 //!     Item::user(vec![ToolResultBlock::new("call_1", vec![ContentBlock::text("hello")]).into()]),
 //! ));
 //! let lowered = provider.lower(&request)?;
-//! let second = collect(provider.stream(lowered, Credentials::None, CancelToken::new())).await?;
+//! let second = collect(provider.stream(lowered, Credentials::None, CancellationToken::new())).await?;
 //! assert_eq!(second.blocks, [ContentBlock::text("It says hello.")]);
 //! assert_eq!(second.stop, Some(StopReason::EndTurn));
 //!
@@ -101,17 +102,19 @@ use std::time::Duration;
 use futures::StreamExt;
 use futures::stream;
 use serde_json::{Map, Value};
+use tokio_util::sync::CancellationToken;
 use verona_content::block::{ContentBlock, ReasoningBlock, TextBlock, ToolCallBlock};
 use verona_content::item::Role;
 use verona_provider::adapter::{
-    AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
-    ProviderStream, SourceMap,
+    AdapterInfo, Capabilities, Credentials, LoweredRequest, ProviderAdapter, ProviderStream,
+    SourceMap, WireDialect,
 };
 use verona_provider::error::{ErrorDetail, LowerError, ProviderError};
 use verona_provider::event::{
     DecodedResponse, Delta, ProviderEvent, ResponseAccumulator, StopReason, Usage,
 };
-use verona_provider::request::{CanonicalRequest, ModelId};
+use verona_provider::request::CanonicalRequest;
+use verona_types::{BilledTokens, BlockIndex, ModelId, SummaryPartIndex, ToolCallId};
 
 /// The adapter id a [`ScriptedProvider`] reports by default.
 pub const ADAPTER_ID: &str = "scripted";
@@ -216,10 +219,13 @@ impl Matcher {
 
     /// Some item holds a result for the tool call `call_id`.
     #[must_use]
-    pub fn tool_result(call_id: impl Into<String>) -> Self {
+    pub fn tool_result(call_id: impl Into<ToolCallId>) -> Self {
         let call_id = call_id.into();
         Self::new(
-            format!("the request holds a result for tool call {call_id:?}"),
+            format!(
+                "the request holds a result for tool call {:?}",
+                call_id.as_str()
+            ),
             move |request| {
                 request
                     .items
@@ -329,7 +335,7 @@ enum Step {
     Block(ContentBlock),
     /// A tool call whose argument fragments are sent verbatim.
     RawToolCall {
-        id: String,
+        id: ToolCallId,
         name: String,
         arguments: String,
     },
@@ -387,10 +393,11 @@ enum Ending {
 /// let calling = Turn::new().tool_call("call_1", "list", json!({"path": "."}));
 /// let cut_short = Turn::new()
 ///     .text("Half an ans")
-///     .fail(ProviderError::Network(ErrorDetail::new("reset")));
+///     .fail(ProviderError::Network { detail: ErrorDetail::new("reset"), should_retry: None });
 /// let rejected = Turn::error(ProviderError::Overloaded {
 ///     detail: ErrorDetail::new("busy"),
 ///     retry_after: None,
+///     should_retry: None,
 /// });
 /// # let _ = (thinking, calling, cut_short, rejected);
 /// ```
@@ -403,7 +410,7 @@ pub struct Turn {
     interrupt: Option<(usize, ProviderError)>,
     chunking: Option<Chunking>,
     response_id: Option<String>,
-    model: Option<String>,
+    model: Option<ModelId>,
 }
 
 impl Default for Turn {
@@ -465,11 +472,11 @@ impl Turn {
     #[must_use]
     pub fn tool_call(
         self,
-        id: impl Into<String>,
+        id: impl Into<ToolCallId>,
         name: impl Into<String>,
         arguments: Value,
     ) -> Self {
-        self.block(ToolCallBlock::new(id, name, arguments))
+        self.block(ToolCallBlock::new(id, name.into(), arguments))
     }
 
     /// A tool call whose argument text is sent exactly as given, in chunks,
@@ -477,7 +484,7 @@ impl Turn {
     #[must_use]
     pub fn tool_call_text(
         mut self,
-        id: impl Into<String>,
+        id: impl Into<ToolCallId>,
         name: impl Into<String>,
         arguments: impl Into<String>,
     ) -> Self {
@@ -512,8 +519,8 @@ impl Turn {
     #[must_use]
     pub fn tokens(self, input: u64, output: u64) -> Self {
         self.usage(Usage {
-            input_tokens: Some(input),
-            output_tokens: Some(output),
+            input_tokens: Some(BilledTokens::new(input)),
+            output_tokens: Some(BilledTokens::new(output)),
             ..Usage::default()
         })
     }
@@ -587,7 +594,7 @@ impl Turn {
 
     /// The model to report as answering. By default the request's model.
     #[must_use]
-    pub fn model(mut self, model: impl Into<String>) -> Self {
+    pub fn model(mut self, model: impl Into<ModelId>) -> Self {
         self.model = Some(model.into());
         self
     }
@@ -611,10 +618,10 @@ impl Turn {
                 self.response_id
                     .unwrap_or_else(|| format!("scripted-{number}")),
             ),
-            model: Some(self.model.unwrap_or_else(|| model.as_str().to_owned())),
+            model: Some(self.model.unwrap_or_else(|| model.clone())),
         }));
 
-        let mut next_index = 0;
+        let mut next_index = BlockIndex::FIRST;
         let mut called_tool = false;
         let mut failed = false;
         for step in steps {
@@ -623,7 +630,7 @@ impl Turn {
                     called_tool |= matches!(block, ContentBlock::ToolCall(_));
                     let events = block_events(next_index, block, chunking);
                     plan.extend(events.into_iter().map(Planned::Event));
-                    next_index += 1;
+                    next_index = after(next_index);
                 }
                 Step::RawToolCall {
                     id,
@@ -638,13 +645,13 @@ impl Turn {
                         argument_deltas(&arguments, chunking),
                     );
                     plan.extend(events.into_iter().map(Planned::Event));
-                    next_index += 1;
+                    next_index = after(next_index);
                 }
                 Step::Usage(usage) => plan.push_back(Planned::Event(ProviderEvent::Usage(usage))),
                 Step::Delay(delay) => plan.push_back(Planned::Delay(delay)),
                 Step::Event(event) => {
                     if let ProviderEvent::BlockStart { index, .. } = &event {
-                        next_index = index + 1;
+                        next_index = after(*index);
                     }
                     plan.push_back(Planned::Event(event));
                 }
@@ -698,8 +705,20 @@ fn cut_after(plan: &mut VecDeque<Planned>, events: usize, error: ProviderError) 
     plan.push_back(Planned::Fail(error));
 }
 
+/// The block index after `index`. Scripts are written by hand and never come
+/// near the last block index.
+#[expect(
+    clippy::expect_used,
+    reason = "a script is test data written by hand, so one that runs past the last block index fails the test"
+)]
+fn after(index: BlockIndex) -> BlockIndex {
+    index
+        .checked_next()
+        .expect("a script stays below the last block index")
+}
+
 /// The events that stream `block` as block `index`.
-fn block_events(index: usize, block: ContentBlock, chunking: Chunking) -> Vec<ProviderEvent> {
+fn block_events(index: BlockIndex, block: ContentBlock, chunking: Chunking) -> Vec<ProviderEvent> {
     match block {
         ContentBlock::Text(text) => {
             let mut deltas: Vec<Delta> = chunking
@@ -712,7 +731,11 @@ fn block_events(index: usize, block: ContentBlock, chunking: Chunking) -> Vec<Pr
                     .into_iter()
                     .map(|citation| Delta::Citation { citation }),
             );
-            streamed(index, TextBlock::default().into(), deltas)
+            let start = TextBlock {
+                native: text.native,
+                ..TextBlock::default()
+            };
+            streamed(index, start.into(), deltas)
         }
         ContentBlock::Reasoning(reasoning) => {
             // A signature or encrypted state that is present but empty has no
@@ -720,7 +743,7 @@ fn block_events(index: usize, block: ContentBlock, chunking: Chunking) -> Vec<Pr
             let start = ReasoningBlock {
                 signature: reasoning.signature.clone().filter(String::is_empty),
                 encrypted: reasoning.encrypted.clone().filter(String::is_empty),
-                provider_id: reasoning.provider_id,
+                item_id: reasoning.item_id,
                 binding: reasoning.binding,
                 ..ReasoningBlock::default()
             };
@@ -729,7 +752,7 @@ fn block_events(index: usize, block: ContentBlock, chunking: Chunking) -> Vec<Pr
                 .into_iter()
                 .map(|text| Delta::Reasoning { text })
                 .collect();
-            for (part, summary) in reasoning.summary.iter().enumerate() {
+            for (part, summary) in SummaryPartIndex::all().zip(&reasoning.summary) {
                 let mut pieces = chunking.split(summary);
                 if pieces.is_empty() {
                     // An empty part still has to exist.
@@ -778,7 +801,7 @@ fn argument_deltas(text: &str, chunking: Chunking) -> Vec<Delta> {
         .collect()
 }
 
-fn streamed(index: usize, start: ContentBlock, deltas: Vec<Delta>) -> Vec<ProviderEvent> {
+fn streamed(index: BlockIndex, start: ContentBlock, deltas: Vec<Delta>) -> Vec<ProviderEvent> {
     let mut events = Vec::with_capacity(deltas.len() + 2);
     events.push(ProviderEvent::BlockStart {
         index,
@@ -813,6 +836,7 @@ pub struct Script {
     chunking: Chunking,
     info: AdapterInfo,
     capabilities: Capabilities,
+    dialect: WireDialect,
 }
 
 impl Default for Script {
@@ -823,7 +847,8 @@ impl Default for Script {
 
 impl Script {
     /// An empty script with [`Chunking::default`], adapter id
-    /// [`ADAPTER_ID`], and every capability on.
+    /// [`ADAPTER_ID`], every capability on, and the
+    /// [`WireDialect::Messages`] dialect.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -839,6 +864,7 @@ impl Script {
                 documents: true,
                 parallel_tool_calls: true,
             },
+            dialect: WireDialect::Messages,
         }
     }
 
@@ -874,6 +900,15 @@ impl Script {
     #[must_use]
     pub fn capabilities(mut self, capabilities: Capabilities) -> Self {
         self.capabilities = capabilities;
+        self
+    }
+
+    /// The wire dialect to report, for every model. It selects the request
+    /// extras key and the conversation rules the engine applies, not how
+    /// the scripted provider encodes requests.
+    #[must_use]
+    pub fn dialect(mut self, dialect: WireDialect) -> Self {
+        self.dialect = dialect;
         self
     }
 }
@@ -933,6 +968,7 @@ pub struct ScriptedProvider {
     chunking: Chunking,
     info: AdapterInfo,
     capabilities: Capabilities,
+    dialect: WireDialect,
 }
 
 impl ScriptedProvider {
@@ -949,6 +985,7 @@ impl ScriptedProvider {
             chunking: script.chunking,
             info: script.info,
             capabilities: script.capabilities,
+            dialect: script.dialect,
         }
     }
 
@@ -976,6 +1013,10 @@ impl ScriptedProvider {
     /// If a recorded body is not a canonical request, which happens only
     /// when the request was lowered by another adapter.
     #[must_use]
+    #[expect(
+        clippy::panic,
+        reason = "a test that mixes adapters must fail, as the documentation says"
+    )]
     pub fn canonical_requests(&self) -> Vec<CanonicalRequest> {
         self.lock()
             .requests
@@ -1090,6 +1131,10 @@ impl ProviderAdapter for ScriptedProvider {
         self.capabilities
     }
 
+    fn dialect(&self, _model: &ModelId) -> WireDialect {
+        self.dialect
+    }
+
     /// Validate `request` and encode it as JSON, mapping each system block,
     /// tool and item to its place in the body.
     fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {
@@ -1132,7 +1177,7 @@ impl ProviderAdapter for ScriptedProvider {
         &self,
         request: LoweredRequest,
         _credentials: Credentials,
-        cancel: CancelToken,
+        cancel: CancellationToken,
     ) -> ProviderStream {
         let plan = match self.next_turn(&request) {
             Ok((number, turn)) => turn.plan(number, &request.model, self.chunking),
@@ -1164,7 +1209,7 @@ struct Playback {
     /// Tracks what was sent, to report it if the stream fails.
     accumulator: ResponseAccumulator,
     sent_any: bool,
-    cancel: CancelToken,
+    cancel: CancellationToken,
     done: bool,
 }
 
@@ -1189,6 +1234,10 @@ impl Playback {
                 Planned::Event(event) => {
                     // A raw event may break the contract on purpose; it is
                     // still sent, and the accumulator keeps what it can.
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "a raw event may break the contract on purpose, and the accumulator keeps what it can"
+                    )]
                     let _ = self.accumulator.apply(&event);
                     self.sent_any = true;
                     return Some((Ok(event), self));
@@ -1226,6 +1275,10 @@ pub async fn collect(mut stream: ProviderStream) -> Result<DecodedResponse, Prov
     let mut accumulator = ResponseAccumulator::new();
     while let Some(event) = stream.next().await {
         let event = event?;
+        #[expect(
+            clippy::panic,
+            reason = "a stream that breaks the event contract must fail the test, as the documentation says"
+        )]
         if let Err(error) = accumulator.apply(&event) {
             panic!("the stream broke the event contract at {event:?}: {error}");
         }
@@ -1235,9 +1288,8 @@ pub async fn collect(mut stream: ProviderStream) -> Result<DecodedResponse, Prov
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
-
     use serde_json::json;
+    use tokio::time::Instant;
     use verona_content::block::{
         Citation, CitationTarget, ProviderBinding, ServerToolResultBlock, ToolResultBlock,
     };
@@ -1278,7 +1330,7 @@ mod tests {
 
     fn open(provider: &ScriptedProvider, request: &CanonicalRequest) -> ProviderStream {
         let lowered = provider.lower(request).expect("lowers");
-        provider.stream(lowered, Credentials::None, CancelToken::new())
+        provider.stream(lowered, Credentials::None, CancellationToken::new())
     }
 
     async fn events(
@@ -1300,7 +1352,10 @@ mod tests {
     }
 
     fn network() -> ProviderError {
-        ProviderError::Network(ErrorDetail::new("connection reset"))
+        ProviderError::Network {
+            detail: ErrorDetail::new("connection reset"),
+            should_retry: None,
+        }
     }
 
     #[test]
@@ -1318,7 +1373,7 @@ mod tests {
         let provider = ScriptedProvider::new(Script::new());
         let request = request();
         let lowered = provider.lower(&request).expect("lowers");
-        assert_eq!(lowered.adapter.id, ADAPTER_ID);
+        assert_eq!(lowered.adapter.id.as_str(), ADAPTER_ID);
         assert_eq!(lowered.model, request.model);
         assert_eq!(lowered.unaccounted_sources(&request).len(), 0);
         let body: Value = serde_json::from_slice(&lowered.body).expect("json");
@@ -1360,7 +1415,7 @@ mod tests {
             .map(|event| event.expect("ok"))
             .collect();
         let text = |text: &str| ProviderEvent::BlockDelta {
-            index: 0,
+            index: BlockIndex::FIRST,
             delta: Delta::Text { text: text.into() },
         };
         assert_eq!(
@@ -1371,13 +1426,15 @@ mod tests {
                     model: Some("scripted-model".into()),
                 },
                 ProviderEvent::BlockStart {
-                    index: 0,
+                    index: BlockIndex::FIRST,
                     block: ContentBlock::text(""),
                 },
                 text("Hell"),
                 text("o, w"),
                 text("orld"),
-                ProviderEvent::BlockStop { index: 0 },
+                ProviderEvent::BlockStop {
+                    index: BlockIndex::FIRST
+                },
                 ProviderEvent::Stop {
                     reason: StopReason::EndTurn,
                 },
@@ -1400,7 +1457,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn text_keeps_its_citations() {
+    async fn text_keeps_its_citations_and_native_fields() {
         let citation = Citation {
             target: CitationTarget::Url {
                 url: "https://example.com/".into(),
@@ -1412,6 +1469,10 @@ mod tests {
         let block = TextBlock {
             text: "See the example.".into(),
             citations: vec![citation],
+            native: Some(verona_content::block::NativePayload {
+                provider: "fixture".into(),
+                value: serde_json::json!({"phase":"commentary"}),
+            }),
         };
         let provider = one(Turn::new().block(block.clone()));
         let response = respond(&provider, &request()).await.expect("ok");
@@ -1429,7 +1490,7 @@ mod tests {
             summary: vec!["Shape".into(), String::new(), "Then the answer".into()],
             signature: Some("c2lnbmF0dXJlLWJ5dGVz".into()),
             encrypted: Some("ZW5jcnlwdGVk".into()),
-            provider_id: Some("rs_1".into()),
+            item_id: Some("rs_1".into()),
             binding: Some(ProviderBinding::provider("scripted")),
         };
         let provider = one(Turn::new().block(block.clone()).text("Answer."));
@@ -1469,7 +1530,7 @@ mod tests {
                 matches!(
                     event,
                     Ok(ProviderEvent::BlockDelta {
-                        index: 0,
+                        index: BlockIndex::FIRST,
                         delta: Delta::ToolArguments { .. }
                     })
                 )
@@ -1516,27 +1577,32 @@ mod tests {
         assert_eq!(
             events[1],
             Ok(ProviderEvent::BlockStart {
-                index: 0,
+                index: BlockIndex::FIRST,
                 block: block.into(),
             })
         );
-        assert_eq!(events[2], Ok(ProviderEvent::BlockStop { index: 0 }));
+        assert_eq!(
+            events[2],
+            Ok(ProviderEvent::BlockStop {
+                index: BlockIndex::FIRST
+            })
+        );
     }
 
     #[tokio::test]
     async fn usage_reports_merge() {
         let provider = one(Turn::new().tokens(100, 1).text("ok").usage(Usage {
-            output_tokens: Some(12),
-            cache_read_tokens: Some(900),
+            output_tokens: Some(BilledTokens::new(12)),
+            cache_read_tokens: Some(BilledTokens::new(900)),
             ..Usage::default()
         }));
         let response = respond(&provider, &request()).await.expect("ok");
         assert_eq!(
             response.usage,
             Usage {
-                input_tokens: Some(100),
-                output_tokens: Some(12),
-                cache_read_tokens: Some(900),
+                input_tokens: Some(BilledTokens::new(100)),
+                output_tokens: Some(BilledTokens::new(12)),
+                cache_read_tokens: Some(BilledTokens::new(900)),
                 ..Usage::default()
             }
         );
@@ -1572,6 +1638,7 @@ mod tests {
         let overloaded = ProviderError::Overloaded {
             detail: ErrorDetail::new("busy"),
             retry_after: Some(Duration::from_secs(2)),
+            should_retry: None,
         };
         let provider = one(Turn::error(overloaded.clone()));
         let events = events(&provider, &request()).await;
@@ -1612,7 +1679,7 @@ mod tests {
         };
         assert_eq!(**cause, network());
         assert_eq!(decoded.blocks, [ContentBlock::text("abcdef")]);
-        assert_eq!(decoded.incomplete, [0]);
+        assert_eq!(decoded.incomplete, [BlockIndex::FIRST]);
 
         // Interrupting before any event is a plain failure.
         let provider = one(Turn::new().text("x").interrupt_after(0, network()));
@@ -1623,23 +1690,29 @@ mod tests {
         events(provider, &request()).await
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn delays_pause_the_stream() {
         let delay = Duration::from_millis(30);
         let provider = one(Turn::new().delay(delay).text("late").delay(delay));
         let started = Instant::now();
         let response = respond(&provider, &request()).await.expect("ok");
-        assert!(started.elapsed() >= delay * 2, "{:?}", started.elapsed());
+        // The paused clock jumps to the end of each delay, so the response
+        // takes no real time and exactly both delays on tokio's clock.
+        assert_eq!(started.elapsed(), delay * 2);
         assert_eq!(response.blocks, [ContentBlock::text("late")]);
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test awaits the task that cancels"
+    )]
     async fn cancelling_ends_a_delay() {
         let provider = one(Turn::new()
             .text("first")
             .delay(Duration::from_secs(600))
             .text("never"));
-        let cancel = CancelToken::new();
+        let cancel = CancellationToken::new();
         let lowered = provider.lower(&request()).expect("lowers");
         let mut stream = provider.stream(lowered, Credentials::None, cancel.clone());
         // Start, then the first block's start, delta and stop.
@@ -1669,7 +1742,7 @@ mod tests {
     async fn a_request_cancelled_up_front_yields_cancelled_alone() {
         let provider = one(Turn::new().text("hi"));
         let lowered = provider.lower(&request()).expect("lowers");
-        let cancel = CancelToken::new();
+        let cancel = CancellationToken::new();
         cancel.cancel();
         let events: Vec<_> = provider
             .stream(lowered, Credentials::None, cancel)
@@ -1681,12 +1754,14 @@ mod tests {
     #[tokio::test]
     async fn raw_events_pass_through_and_move_the_index() {
         let raw = ProviderEvent::BlockStart {
-            index: 0,
+            index: BlockIndex::FIRST,
             block: ContentBlock::text("whole"),
         };
         let provider = one(Turn::new()
             .event(raw)
-            .event(ProviderEvent::BlockStop { index: 0 })
+            .event(ProviderEvent::BlockStop {
+                index: BlockIndex::FIRST,
+            })
             .text("next"));
         let response = respond(&provider, &request()).await.expect("ok");
         assert_eq!(
@@ -1704,12 +1779,12 @@ mod tests {
         );
         let first = respond(&provider, &request()).await.expect("ok");
         assert_eq!(first.response_id.as_deref(), Some("scripted-1"));
-        assert_eq!(first.model.as_deref(), Some("scripted-model"));
+        assert_eq!(first.model, Some("scripted-model".into()));
         assert!(first.is_complete());
         assert_eq!(first.blocks.len(), 0);
         let second = respond(&provider, &request()).await.expect("ok");
         assert_eq!(second.response_id.as_deref(), Some("msg_x"));
-        assert_eq!(second.model.as_deref(), Some("other-model"));
+        assert_eq!(second.model, Some("other-model".into()));
     }
 
     #[tokio::test]
@@ -1786,7 +1861,9 @@ mod tests {
     #[should_panic(expected = "request 1 arrived after the script ran out")]
     async fn assert_finished_reports_violations() {
         let provider = ScriptedProvider::new(Script::new());
-        let _ = respond(&provider, &request()).await;
+        respond(&provider, &request())
+            .await
+            .expect_err("the script has no turn");
         provider.assert_finished();
     }
 
@@ -1800,9 +1877,12 @@ mod tests {
         let first = request();
         let second = with_tool_result(request(), "c1");
         let lowered = provider.lower(&first).expect("lowers");
-        let _ =
-            collect(provider.stream(lowered.clone(), Credentials::None, CancelToken::new())).await;
-        let _ = respond(&provider, &second).await;
+        collect(provider.stream(lowered.clone(), Credentials::None, CancellationToken::new()))
+            .await
+            .expect("the first turn plays");
+        respond(&provider, &second)
+            .await
+            .expect("the second turn plays");
 
         assert_eq!(handle.requests()[0], lowered);
         assert_eq!(handle.canonical_requests(), [first, second]);
@@ -1815,12 +1895,17 @@ mod tests {
         let provider = ScriptedProvider::new(
             Script::new()
                 .adapter_info(AdapterInfo::new("fake", "9"))
-                .capabilities(Capabilities::default()),
+                .capabilities(Capabilities::default())
+                .dialect(WireDialect::Responses),
         );
         assert_eq!(provider.info(), AdapterInfo::new("fake", "9"));
         assert_eq!(
             provider.capabilities(&ModelId::new("any")),
             Capabilities::default()
+        );
+        assert_eq!(
+            provider.dialect(&ModelId::new("any")),
+            WireDialect::Responses
         );
         let default = ScriptedProvider::new(Script::new());
         assert!(
@@ -1828,5 +1913,6 @@ mod tests {
                 .capabilities(&ModelId::new("any"))
                 .parallel_tool_calls
         );
+        assert_eq!(default.dialect(&ModelId::new("any")), WireDialect::Messages);
     }
 }

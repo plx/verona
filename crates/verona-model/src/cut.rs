@@ -46,10 +46,21 @@
 //!
 //! [`LegalCut`] cannot be built outside the validator:
 //!
-//! ```compile_fail
+//! ```compile_fail,E0451
 //! use verona_model::cut::LegalCut;
+//! # fn legal_cut() -> LegalCut { unimplemented!() }
 //!
 //! let cut = LegalCut { from: todo!(), basis: todo!(), added: vec![], stack: todo!() };
+//! ```
+//!
+//! The same code with the struct literal replaced by a call that returns a
+//! cut compiles, so the example above fails only at the literal:
+//!
+//! ```no_run
+//! use verona_model::cut::LegalCut;
+//! # fn legal_cut() -> LegalCut { unimplemented!() }
+//!
+//! let cut = legal_cut();
 //! ```
 //!
 //! [`EntryTree::cut_and_extend`]: crate::tree::EntryTree::cut_and_extend

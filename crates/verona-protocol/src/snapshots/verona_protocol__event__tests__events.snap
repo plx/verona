@@ -210,47 +210,6 @@ expression: samples(&ids)
     }
   },
   {
-    "delivery": "durable",
-    "session": "ses_00000000000070008000000000000000",
-    "seq": 8,
-    "id": "evt_00000000000e7000800000000000000e",
-    "recorded_at_ms": 1765000000008,
-    "event": {
-      "type": "approval_requested",
-      "approval": "toolu_01",
-      "operation": "opn_00000000000270008000000000000002",
-      "tool": "Bash",
-      "summary": "cargo test",
-      "reason": {
-        "kind": "not_read_only"
-      },
-      "explanation": "ask: no rule matched and `Bash` is not read-only",
-      "suggested_rule": "allow Bash(command \"cargo test\")"
-    }
-  },
-  {
-    "delivery": "durable",
-    "session": "ses_00000000000070008000000000000000",
-    "seq": 9,
-    "id": "evt_00000000000f7000800000000000000f",
-    "recorded_at_ms": 1765000000009,
-    "event": {
-      "type": "approval_resolved",
-      "approval": "toolu_01",
-      "answer": {
-        "kind": "allow_and_remember",
-        "scope": "project"
-      },
-      "source": {
-        "kind": "person"
-      },
-      "remembered": {
-        "scope": "project",
-        "rule": "allow Bash(command \"cargo test\")"
-      }
-    }
-  },
-  {
     "delivery": "ephemeral",
     "session": "ses_00000000000070008000000000000000",
     "event": {
@@ -265,7 +224,7 @@ expression: samples(&ids)
     "delivery": "durable",
     "session": "ses_00000000000070008000000000000000",
     "seq": 10,
-    "id": "evt_00000000001070008000000000000010",
+    "id": "evt_00000000000e7000800000000000000e",
     "recorded_at_ms": 1765000000010,
     "event": {
       "type": "tool_call_finished",
@@ -300,14 +259,14 @@ expression: samples(&ids)
     "delivery": "durable",
     "session": "ses_00000000000070008000000000000000",
     "seq": 11,
-    "id": "evt_00000000001270008000000000000012",
+    "id": "evt_00000000001070008000000000000010",
     "recorded_at_ms": 1765000000011,
     "event": {
       "type": "scope_closed",
       "scope": "scp_00000000000370008000000000000003",
       "attempt": "att_00000000000470008000000000000004",
       "disposition": "completed",
-      "outcome": "out_00000000001170008000000000000011",
+      "outcome": "out_00000000000f7000800000000000000f",
       "headline": "All 12 tests pass."
     }
   },
@@ -315,7 +274,7 @@ expression: samples(&ids)
     "delivery": "durable",
     "session": "ses_00000000000070008000000000000000",
     "seq": 12,
-    "id": "evt_00000000001370008000000000000013",
+    "id": "evt_00000000001170008000000000000011",
     "recorded_at_ms": 1765000000012,
     "event": {
       "type": "notice",
@@ -347,14 +306,14 @@ expression: samples(&ids)
     "delivery": "durable",
     "session": "ses_00000000000070008000000000000000",
     "seq": 13,
-    "id": "evt_00000000001870008000000000000018",
+    "id": "evt_00000000001670008000000000000016",
     "recorded_at_ms": 1765000000013,
     "event": {
       "type": "peer_message_received",
-      "message": "msg_00000000001570008000000000000015",
-      "sender": "ses_00000000001470008000000000000014",
-      "origin": "evt_00000000001670008000000000000016",
-      "in_reply_to": "msg_00000000001770008000000000000017",
+      "message": "msg_00000000001370008000000000000013",
+      "sender": "ses_00000000001270008000000000000012",
+      "origin": "evt_00000000001470008000000000000014",
+      "in_reply_to": "msg_00000000001570008000000000000015",
       "content": [
         {
           "kind": "text",
@@ -367,7 +326,7 @@ expression: samples(&ids)
     "delivery": "durable",
     "session": "ses_00000000000070008000000000000000",
     "seq": 14,
-    "id": "evt_00000000001970008000000000000019",
+    "id": "evt_00000000001770008000000000000017",
     "recorded_at_ms": 1765000000014,
     "event": {
       "type": "session_resumed"
@@ -377,7 +336,7 @@ expression: samples(&ids)
     "delivery": "durable",
     "session": "ses_00000000000070008000000000000000",
     "seq": 15,
-    "id": "evt_00000000001a7000800000000000001a",
+    "id": "evt_00000000001870008000000000000018",
     "recorded_at_ms": 1765000000015,
     "event": {
       "type": "session_ended",

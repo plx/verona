@@ -8,56 +8,66 @@ use serde::Deserialize;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex, MutexGuard},
-    time::Duration,
 };
 use tokio::sync::{oneshot, watch};
+use verona_config::schema::ASK_USER;
 use verona_content::item::{Item, Role};
 use verona_model::{id::OperationId, refs::ActorRef};
 use verona_protocol::{
-    command::CommandId,
+    command::ClientCommandId,
     event::{ErrorInfo, ErrorKind},
     wire::PendingQuestion,
 };
 use verona_telemetry::init::{Redact, SecretList};
 use verona_tools::result::ToolError;
 use verona_tools_session::ask_user::{Answer, AnswerCheck, AnswerSource, Question, QuestionHost};
+use verona_types::{Millis, error::ErrorChain};
+
+/// One-based fallback choice. Check it while the config reader can
+/// still locate the field, and again when reading a recorded layer.
+#[derive(Deserialize)]
+#[serde(try_from = "u8")]
+struct DefaultOption(u8);
+
+impl TryFrom<u8> for DefaultOption {
+    type Error = &'static str;
+
+    fn try_from(number: u8) -> Result<Self, Self::Error> {
+        match number {
+            1..=4 => Ok(Self(number)),
+            _ => Err("ask_user.default_option must be 1 through 4"),
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Settings {
-    default_option: u8,
-    timeout_ms: u64,
+    default_option: DefaultOption,
+    timeout_ms: Millis<1, 86_400_000>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            default_option: 1,
-            timeout_ms: 30_000,
+            default_option: DefaultOption(1),
+            timeout_ms: const { Millis::new(30_000).expect("30 seconds is in range") },
         }
     }
 }
 
 impl Settings {
     pub(crate) fn read(value: Option<toml::Value>) -> Result<Self, ToolError> {
-        let settings: Self = value
+        value
             .map(toml::Value::try_into)
             .transpose()
-            .map_err(failed)?
-            .unwrap_or_default();
-        if !(1..=4).contains(&settings.default_option)
-            || !(1..=86_400_000).contains(&settings.timeout_ms)
-        {
-            return Err(failed(
-                "ask_user.default_option must be 1 through 4 and timeout_ms must be 1 through 86400000",
-            ));
-        }
-        Ok(settings)
+            .map(Option::unwrap_or_default)
+            .map_err(failed)
     }
 }
 
-fn failed(error: impl std::fmt::Display) -> ToolError {
-    ToolError::failed(error.to_string())
+fn failed(error: impl std::error::Error) -> ToolError {
+    ToolError::failed(ErrorChain::new(&error).to_string())
 }
 fn invalid(error: impl std::fmt::Display) -> ErrorInfo {
     ErrorInfo::new(ErrorKind::InvalidCommand, error.to_string())
@@ -65,7 +75,7 @@ fn invalid(error: impl std::fmt::Display) -> ErrorInfo {
 
 struct Submission {
     answer: Answer,
-    command: CommandId,
+    command: ClientCommandId,
     committed: oneshot::Sender<Result<(), ErrorInfo>>,
 }
 
@@ -157,7 +167,7 @@ impl Broker {
         &self,
         operation: OperationId,
         answer: Answer,
-        command: CommandId,
+        command: ClientCommandId,
     ) -> Result<(), ErrorInfo> {
         let (committed, receipt) = oneshot::channel();
         {
@@ -169,10 +179,18 @@ impl Broker {
             if let Some(check) = &entry.check {
                 check(&answer).map_err(invalid)?;
             }
+            #[expect(
+                clippy::expect_used,
+                reason = "the lock has been held since the lookup above found this question"
+            )]
             let entry = pending
                 .remove(&operation)
                 .expect("validated pending question");
             self.publish(&pending);
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "a send fails only when the question is gone, which the message says, and its error holds the answer"
+            )]
             entry
                 .reply
                 .send(Submission {
@@ -182,6 +200,10 @@ impl Broker {
                 })
                 .map_err(|_| invalid("question has been withdrawn"))?;
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the receipt fails only when its sender is gone, which the message says"
+        )]
         receipt
             .await
             .map_err(|_| invalid("question was interrupted before recording its answer"))?
@@ -199,23 +221,22 @@ pub(crate) struct Host {
 impl QuestionHost for Host {
     async fn ask(
         &self,
-        operation: &str,
+        operation: OperationId,
         question: &Question,
     ) -> Result<(Answer, AnswerSource), ToolError> {
-        let id: OperationId = operation.parse().map_err(failed)?;
         let value = self
             .writer
             .with_writer(|session| {
                 session
                     .settings()
-                    .map(|s| s.ambient.get("ask_user").cloned())
+                    .map(|s| s.ambient.get(ASK_USER.name).cloned())
             })
             .await
             .map_err(failed)?
             .map_err(failed)?;
         let settings = Settings::read(value)?;
         let fallback = Answer::Option {
-            number: settings.default_option,
+            number: settings.default_option.0,
         };
         let session_has_client = self.broker.updates.receiver_count() > 0;
         let mut submission = None;
@@ -229,8 +250,8 @@ impl QuestionHost for Host {
                     .collect(),
                 allow_free_text: question.allow_free_text,
             };
-            let (_registration, reply) = self.broker.register(id, visible, None);
-            match tokio::time::timeout(Duration::from_millis(settings.timeout_ms), reply).await {
+            let (_registration, reply) = self.broker.register(operation, visible, None);
+            match tokio::time::timeout(settings.timeout_ms.duration(), reply).await {
                 Ok(Ok(value)) => {
                     submission = Some(value);
                     AnswerSource::Client
@@ -260,12 +281,13 @@ impl QuestionHost for Host {
         }
         let saved = self.writer.send_input(Arc::new(input), command).await;
         if let Some(receipt) = receipt {
-            let _ = receipt.send(
-                saved
-                    .as_ref()
-                    .map(|_| ())
-                    .map_err(|error| ErrorInfo::new(ErrorKind::Storage, error.to_string())),
-            );
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the send fails only when nobody waits for the answer any more, and the error is returned below"
+            )]
+            let _ = receipt.send(saved.as_ref().map(|_| ()).map_err(|error| {
+                ErrorInfo::new(ErrorKind::Storage, ErrorChain::new(error).to_string())
+            }));
         }
         saved.map_err(failed)?;
         Ok((answer, source))
@@ -276,6 +298,36 @@ impl QuestionHost for Host {
 mod tests {
     use super::*;
     use verona_model::id::{IdGen, SequentialIdGen};
+
+    #[test]
+    fn settings_check_each_range_where_they_are_read() {
+        let read = |text: &str| Settings::read(Some(toml::from_str(text).unwrap()));
+        assert_eq!(read("").unwrap().timeout_ms.get(), 30_000);
+        for count in [1, 86_400_000] {
+            let settings = read(&format!("timeout_ms = {count}")).unwrap();
+            assert_eq!(settings.timeout_ms.get(), count);
+        }
+        for text in ["timeout_ms = 0", "timeout_ms = 86400001"] {
+            let Err(error) = read(text) else {
+                panic!("{text} was accepted")
+            };
+            let error = error.to_string();
+            assert!(
+                error.contains("expected a whole number of milliseconds from 1 to 86400000"),
+                "{error}"
+            );
+        }
+        for text in ["default_option = 0", "default_option = 5"] {
+            let Err(error) = read(text) else {
+                panic!("{text} was accepted")
+            };
+            let error = error.to_string();
+            assert!(
+                error.contains("ask_user.default_option must be 1 through 4"),
+                "{error}"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn invalid_answers_remain_pending_and_withdrawal_is_scoped_to_one_session() {

@@ -117,7 +117,7 @@ macro_rules! payloads {
         ///
         /// Each variant is the record for one kind, written as the event's
         /// `data`. A kind with no variant here is read as a raw event.
-        #[derive(Debug, Clone, PartialEq)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
         pub enum Payload {
             $( $(#[doc = $doc])+ $variant($record), )+
         }
@@ -317,7 +317,7 @@ pub enum ApplyError {
     DuplicateNote(NoteId),
     /// The recorded rule or its confirmation is invalid.
     #[error(transparent)]
-    Learned(#[from] crate::learned::Error),
+    Learned(#[from] crate::learned::LearnedRuleError),
     /// A snapshot failed to name the preceding observation for its source.
     #[error("snapshot for {0} does not follow its recorded predecessor")]
     SnapshotMismatch(String),
@@ -371,7 +371,7 @@ pub enum ApplyError {
 
 /// An event that [`SessionState::replay`] refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("cannot apply event {} (seq {seq}): {source}", event.event_id)]
+#[error("cannot apply event {} (seq {seq})", event.event_id)]
 pub struct ReplayError {
     /// The refused event.
     pub event: EventRef,
@@ -417,14 +417,7 @@ pub fn apply_event(state: &mut SessionState, event: &Event) -> Result<(), ApplyE
             payload,
         });
     }
-    apply_payload(
-        state,
-        &event.data,
-        event.event_ref(),
-        event.seq,
-        &event.caused_by,
-        &event.actor,
-    )?;
+    apply_payload(state, event)?;
     advance(state, event);
     Ok(())
 }
@@ -528,15 +521,10 @@ fn record_snapshot(
 }
 
 /// Applies a payload. Every check comes before the first change.
-fn apply_payload(
-    state: &mut SessionState,
-    payload: &Payload,
-    at: EventRef,
-    seq: Seq,
-    causes: &[EventRef],
-    actor: &crate::refs::ActorRef,
-) -> Result<(), ApplyError> {
-    match payload {
+fn apply_payload(state: &mut SessionState, event: &Event) -> Result<(), ApplyError> {
+    let at = event.event_ref();
+    let (seq, causes, actor) = (event.seq, &event.caused_by, &event.actor);
+    match &event.data {
         Payload::SessionCreated(SessionCreated {}) => create_session(state, at)?,
         Payload::SessionProjectAssigned(assigned) => assign_project(state, assigned, at),
         Payload::SessionRenamed(renamed) => state.session.title = Some(renamed.title.clone()),
@@ -631,7 +619,7 @@ fn apply_payload(
         // that a journal holding them is typed.
         Payload::SignalRaised(signal) => crate::unwind::record_signal(state, signal)?,
         Payload::SignalResolved(r) => crate::unwind::record_resolution(state, r)?,
-        Payload::NoteRecorded(note) => record_note(state, note)?,
+        Payload::NoteRecorded(note) => record_note(state, note, event)?,
         Payload::RuleCandidateRecorded(rule) => crate::learned::record(state, rule, at)?,
         Payload::RulePromoted(promotion) => crate::learned::promote(state, promotion, at, actor)?,
         Payload::ExportRecorded(_) => {}
@@ -652,11 +640,25 @@ fn receive_message(
     Ok(())
 }
 
-fn record_note(state: &mut SessionState, note: &Note) -> Result<(), ApplyError> {
+fn record_note(state: &mut SessionState, note: &Note, event: &Event) -> Result<(), ApplyError> {
     if state.notes.contains_key(&note.id) {
         return Err(ApplyError::DuplicateNote(note.id));
     }
     state.notes.insert(note.id, note.clone());
+    if note.defined_by == event.event_ref()
+        && let crate::refs::ActorRef::Model {
+            invocation_id: Some(invocation),
+        } = event.actor
+        && let Some(attribution) = &event.attribution
+        && attribution.invocation_id == Some(invocation)
+        && let Some(id) = attribution.operation_id
+        && let Some(op) = state.operations.get(id)
+        && op.session_id == event.session_id
+        && op.origin_invocation_id == Some(invocation)
+        && op.state == OperationState::Completed
+    {
+        state.operations.note_operations.insert(note.id, id);
+    }
     Ok(())
 }
 
@@ -943,25 +945,22 @@ pub(crate) const fn apply_disposition(
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
+    use std::path::Path;
 
     use proptest::prelude::*;
     use serde_json::{Map, json};
-    use uuid::Uuid;
 
     use super::*;
     use crate::control::{
         ApprovalMode, CancellationTarget, ConfigLayer, DecisionKind, GrantEndReason, GrantScope,
     };
     use crate::epoch::EpochReason;
-    use crate::id::{AttemptId, Id, ObjectRef, PolicyId};
+    use crate::fold::harness::id;
+    use crate::id::{AttemptId, ObjectRef, PolicyId};
     use crate::invocation::{DispatchStatus, InvocationProgress};
     use crate::message::MessageDisposition;
     use crate::refs::{ActorRef, Timestamp};
     use crate::session::{ProjectBasis, SealReason};
-
-    fn id<T: Id>(n: u128) -> T {
-        T::from_uuid(Uuid::from_u128(n))
-    }
 
     fn ses() -> SessionId {
         id(1)
@@ -1102,8 +1101,9 @@ mod tests {
                 })
                 .collect(),
             control_revision_ref: defined_by(),
-            adapter_id: "anthropic".to_owned(),
+            adapter_id: "anthropic".into(),
             adapter_version: "1".to_owned(),
+            wire_dialect: None,
             model_config_ref: obj("model"),
             request_ref: obj("request"),
             source_map_ref: None,
@@ -1156,9 +1156,9 @@ mod tests {
 
     fn assigned(project: &str, working_directory: Option<&str>) -> Payload {
         Payload::SessionProjectAssigned(SessionProjectAssigned {
-            project_id: project.to_owned(),
+            project_id: project.into(),
             basis: ProjectBasis::OriginUrl,
-            working_directory: working_directory.map(str::to_owned),
+            working_directory: serde_json::from_value(json!(working_directory)).unwrap(),
             source: None,
         })
     }
@@ -1615,6 +1615,43 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_duplicate_cannot_reattribute_an_existing_note() {
+        let mut journal = Journal::default();
+        let invocation_id = Some(id(1));
+        journal.push(Payload::OperationRequested(OperationRecord::requested(
+            op_id(1),
+            ses(),
+            None,
+            invocation_id,
+            obj("request"),
+        )));
+        journal.push(Payload::OperationCompleted(settled(1, "done")));
+        let mut note = Note {
+            id: id(2),
+            text_ref: obj("text"),
+            source_refs: vec![],
+            metadata: None,
+            defined_by: defined_by(),
+        };
+        journal.push(Payload::NoteRecorded(note.clone()));
+        let mut state = journal.replay();
+        let mut duplicate = envelope(journal.next_seq(), EventKind::NoteRecorded, ());
+        duplicate.actor = ActorRef::Model { invocation_id };
+        duplicate.attribution = Some(crate::event::Attribution {
+            invocation_id,
+            operation_id: Some(op_id(1)),
+            ..Default::default()
+        });
+        note.defined_by = duplicate.event_ref();
+        let event = duplicate.map_data(|()| Payload::NoteRecorded(note.clone()));
+        assert_eq!(
+            apply_event(&mut state, &event),
+            Err(ApplyError::DuplicateNote(note.id))
+        );
+        assert_eq!(state, journal.replay());
+    }
+
+    #[test]
     fn operations_are_anchored_and_settle_once() {
         let mut journal = Journal::default();
         journal.push(requested(1, Some(1)));
@@ -1807,10 +1844,13 @@ mod tests {
         journal.push(Payload::SessionContinuedFrom(continued_from()));
         journal.push(Payload::SessionResumed(SessionResumed {}));
         let state = journal.replay();
-        assert_eq!(state.session.project_id(), Some("github.com/plx/verona"));
         assert_eq!(
-            state.session.working_directory(),
-            Some("/work/verona/crates")
+            state.session.project_id(),
+            Some(&"github.com/plx/verona".into())
+        );
+        assert_eq!(
+            state.session.working_directory().unwrap().as_path(),
+            Path::new("/work/verona/crates")
         );
         assert_eq!(
             state.session.project.as_ref().unwrap().assigned_by,
@@ -1820,6 +1860,15 @@ mod tests {
         assert_eq!(state.session.continued_from, Some(continued_from()));
         assert_eq!(state.session.status, Some(SessionStatus::Active));
         assert!(!state.session.is_sealed());
+
+        // A recorded text that is not an absolute path changes nothing else.
+        let mut other = Journal(journal.0.clone());
+        other.push(assigned("github.com/plx/verona", Some("crates")));
+        let other = other.replay().session;
+        assert_eq!(other.working_directory(), None);
+        let recorded = other.recorded_working_directory().unwrap();
+        assert_eq!(recorded.as_str(), "crates");
+        assert_eq!(other.title, state.session.title);
 
         let mut state = state;
         let next = journal.next_seq();
@@ -1951,7 +2000,7 @@ mod tests {
                 Payload::OperationCancelled(e)
                 | Payload::OperationFailed(e)
                 | Payload::OperationCompleted(e) => e.operation_id,
-                _ => unreachable!(),
+                _ => panic!("the cases have no other event"),
             };
             assert_eq!(
                 state.apply(&typed(next, refused)),
@@ -2114,7 +2163,7 @@ mod tests {
 
     /// One generated journal step: a typed payload, or a raw event when
     /// `None`. Ids come from small pools so that steps refer to each other.
-    #[allow(clippy::too_many_lines, reason = "one arm per kind of step")]
+    #[expect(clippy::too_many_lines, reason = "one arm per kind of step")]
     fn step() -> impl Strategy<Value = Option<Payload>> {
         let n = || 1_u128..5;
         let layers = [

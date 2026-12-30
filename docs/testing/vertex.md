@@ -11,13 +11,18 @@ Enable the `vertex` feature on `verona-provider-cloud`. The
    permissions and account terms before sending inference requests.
 2. Configure [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials)
    on the trusted host. Keep credential files outside project workspaces.
-3. Create `Vertex::new("example-project", "us-central1")` with the project
-   ID or numeric project number and location. For an existing
+3. Check the project ID or numeric project number with `GcpProject::new`
+   and the location with `Location::new`, then create
+   `Vertex::new(&project, &location)`. The two have distinct types, so
+   swapped arguments do not compile. For an existing
    [Google SDK credential provider](https://docs.rs/google-cloud-auth/1.19.0/google_cloud_auth/credentials/struct.Credentials.html)
    and custom HTTP settings use `Vertex::with_credentials`. Only the public
    Google Cloud service is supported. A regional location stays regional.
    Choose `global` explicitly for the global service. The `us` and `eu`
-   multi-regions select their respective Google endpoints.
+   multi-regions select their respective Google endpoints. Which Claude
+   models accept images and documents comes from the bundled model catalog.
+   Pass a host's own catalog, such as a refreshed one, to
+   `Vertex::with_catalog`. Gemini models do not use it.
 4. Prepare a canonical request with a bare publisher model ID. Store the
    lowered request together with the selected project, location and model
    configuration. At dispatch pass `Credentials::None`. The SDK supplies
@@ -26,18 +31,30 @@ Enable the `vertex` feature on `verona-provider-cloud`. The
 
 | Model family | Streaming operation | Request and history |
 | --- | --- | --- |
-| `claude-…`, including dated `@YYYYMMDD` IDs | [Messages on Vertex](https://platform.claude.com/docs/en/build-with-claude/claude-on-vertex-ai) via `streamRawPredict` | The URL names the model. The body carries `anthropic_version` and `stream: true`. Use the usual `anthropic` extras for supported beta flags. |
+| `claude-…`, including dated `@YYYYMMDD` IDs | [Messages on Vertex](https://platform.claude.com/docs/en/build-with-claude/claude-on-vertex-ai) via `streamRawPredict` | The URL names the model. The body carries `anthropic_version` and `stream: true`. Use the usual `anthropic` extras for supported beta flags and other Messages fields. |
 | `gemini-…` | [GenerateContent](https://cloud.google.com/vertex-ai/generative-ai/docs/reference/rest/v1/projects.locations.publishers.models/streamGenerateContent) via `streamGenerateContent?alt=sse` | Google native parts carry calls, results and thought signatures. Replaying a copied answer or switching models omits bound signatures. |
 
 On [Google-managed Claude](https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed),
 send inline media. Preparation rejects remote image and document URLs and
 Files API references, including inside tool results. Loaded tools use the
 portable `call_tool` manual. Ordinary mid-conversation system messages
-remain available on supported models. Do not request the
+remain available on supported models. Preparation rejects the
 [`inline-tools` beta](https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages)
-on this route.
+in `betas`.
 
-The adapter selects a protocol from the ID. This does not establish model
+Preparation also applies two limits of this platform to Claude requests. The
+encoded body can have at most 30,000,000 bytes, because the
+[documented limit](https://platform.claude.com/docs/en/api/overview#request-size-limits)
+is 30 MB. In a request with more than 20 image and document blocks together,
+no image side can exceed
+[3,000 pixels](https://platform.claude.com/docs/en/build-with-claude/vision#request-limits).
+On the Claude API, only the images count toward those 20.
+
+The adapter selects a protocol from the ID and reports it as its wire
+dialect for that model: Messages for Claude and Gemini for Gemini. The
+engine therefore puts role parameters such as `temperature` under the
+`anthropic` extras for a Claude model. Gemini models accept no extras, and
+extras under `vertex` are rejected. This does not establish model
 availability in any region. Keep canonical history, including original
 bindings, across turns. The transport limits credential lookup to 30
 seconds and sends at most one inference request without following redirects.

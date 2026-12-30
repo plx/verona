@@ -5,11 +5,35 @@ use super::{
 };
 use std::process::Command;
 
+/// `reply` with counts that say its request filled the cache and read nothing.
+pub(super) fn written_but_never_read(reply: &str) -> String {
+    let usage = r#""usage":{"input_tokens":"#;
+    assert_eq!(reply.matches(usage).count(), 1);
+    let counts =
+        r#""usage":{"cache_read_input_tokens":0,"cache_creation_input_tokens":1,"input_tokens":"#;
+    reply.replace(usage, counts)
+}
+
+/// The model, status and count of consecutive misses of each row.
+pub(super) fn statuses(view: &Value) -> Vec<(Value, Value, Value)> {
+    let rows = view["invocations"].as_array().expect("report rows");
+    rows.iter()
+        .map(|row| {
+            let cache = &row["cache"];
+            (
+                row["model"].clone(),
+                cache["status"].clone(),
+                cache["consecutive_misses"].clone(),
+            )
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn extended_breakpoints_and_zero_hits_reach_the_offline_inspector() {
     let fixture = Fixture::new();
     let server = MockServer::start().await;
-    std::fs::write(fixture.0.join("notes"), "fixture").unwrap();
+    std::fs::write(fixture.root.join("notes"), "fixture").unwrap();
     Mock::given(method("POST"))
         .respond_with(|request: &wiremock::Request| {
             let body: Value = request.body_json().expect("Messages request");
@@ -59,8 +83,8 @@ async fn extended_breakpoints_and_zero_hits_reach_the_offline_inspector() {
         );
     }
     let inspected = Command::new(env!("CARGO_BIN_EXE_verona"))
-        .current_dir(&fixture.0)
-        .env("VERONA_HOME", fixture.0.join("home"))
+        .current_dir(&fixture.root)
+        .env("VERONA_HOME", fixture.root.join("home"))
         .env_remove("ANTHROPIC_API_KEY")
         .env_remove("OPENAI_API_KEY")
         .args(["inspect", "cache", "--json"])

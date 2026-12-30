@@ -2,9 +2,9 @@
 
 use super::{
     AtomicUsize, Fixture, Mock, MockServer, Ordering, ResponseTemplate, Value, calls, fixture,
-    json, method, response, tool_result,
+    json, method, response, thinking_first, tool_result,
 };
-use std::{fs, path::PathBuf, sync::Arc};
+use std::{fs, path::PathBuf, process::Stdio, sync::Arc};
 use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
 use verona_model::{
     control::{Grant, GrantScope},
@@ -20,7 +20,8 @@ const CEILING: &str =
 const TASK: &str = "---\ndescription: Task\ntool_grants: [scope_finish]\nresult_contract: {type: boolean}\n---\nComplete.";
 
 fn manifest(f: &Fixture) -> PathBuf {
-    f.0.canonicalize()
+    f.root
+        .canonicalize()
         .expect("canonicalize checkout")
         .join(".verona/skills/guide/SKILL.md")
 }
@@ -31,7 +32,7 @@ fn grants(f: &Fixture, requested: &str, host: bool) -> PathBuf {
         "---\nname: guide\ndescription: Guide.\nallowed-tools: '{requested}'\n---\nActive guide."
     );
     fs::write(&path, source).expect("write skill frontmatter");
-    let dir = f.0.join(if host { "home/config" } else { ".verona" });
+    let dir = f.root.join(if host { "home/config" } else { ".verona" });
     fs::create_dir_all(&dir).expect("create settings directory");
     let config = dir.join("config.toml");
     fs::write(
@@ -87,8 +88,9 @@ fn load() -> (&'static str, &'static str, Value) {
 }
 
 fn grants_in(f: &Fixture) -> Vec<(Grant, bool)> {
-    let data = StorageLayout::under_home(f.0.join("home"))
-        .project_data(&ProjectIdentity::resolve(&f.0).expect("project identity"));
+    let data = StorageLayout::under_home(f.root.join("home"))
+        .project_data(&ProjectIdentity::resolve(&f.root).expect("project identity"))
+        .expect("project data");
     let store = ProjectStore::open(data.dir(), Arc::new(ModelIndexer)).expect("open project");
     let rows = store
         .read_events(&store.session_ids().expect("list sessions")[0], Seq::ZERO)
@@ -106,43 +108,93 @@ fn grants_in(f: &Fixture) -> Vec<(Grant, bool)> {
         .collect()
 }
 
+/// `verona run`, `config validate` and `doctor` read the same tables (#1429).
 #[tokio::test]
-async fn validate_rejects_ambiguous_or_unsupported_host_approvals() {
+async fn each_command_rejects_ambiguous_or_unsupported_host_approvals() {
     let f = fixture();
     let config = grants(&f, REQUESTS, true);
-    let server = provider(Vec::new()).await;
-    for (entry, valid) in [
+    // A session ignores this table, so no command may blame it.
+    let checkout = f.root.join(".verona/config.toml");
+    fs::write(checkout, "permissions.skill_grants=[{manifest='x'}]").unwrap();
+    // Only the accepted table lets a run reach the model.
+    let server = provider(vec![response()]).await;
+    let place = format!("{}:2:15 (user layer)", config.display());
+    let paths = "expected unique absolute manifest paths without '..'";
+    for (entry, error) in [
         (
             "manifest='/x/SKILL.md'\nallow='Bash(printf approved)'",
-            true,
+            None,
         ),
-        ("manifest='SKILL.md'\nallow='Read'", false),
-        ("manifest='/x/../SKILL.md'\nallow='Read'", false),
-        ("manifest='/x/SKILL.md'\nallow='Read Unknown(*)'", false),
+        (
+            "manifest='SKILL.md'\nallow='Read'",
+            Some("\"SKILL.md\" is not an absolute path"),
+        ),
+        ("manifest='/x/../SKILL.md'\nallow='Read'", Some(paths)),
+        (
+            "manifest='/x/SKILL.md'\nallow='Read Unknown(*)'",
+            Some("invalid allow list: "),
+        ),
         (
             "manifest='/x/SKILL.md'\nallow='Read'\n[[permissions.skill_grants]]\nmanifest='/x/SKILL.md'\nallow='Write'",
-            false,
+            Some(paths),
         ),
     ] {
-        fs::write(&config, format!("[[permissions.skill_grants]]\n{entry}\n")).unwrap();
+        let text = format!("# Host settings\n[[permissions.skill_grants]]\n{entry}\n");
+        fs::write(&config, text).unwrap();
+        let error = error.map(|error| format!("{place}: key `permissions.skill_grants`: {error}"));
         let out = f
             .subcommand(&server.uri(), "config")
             .args(["validate", "--json"])
             .output()
             .await
             .unwrap();
-        assert_eq!(out.status.success(), valid, "{entry}: {out:?}");
+        assert_eq!(out.status.success(), error.is_none(), "{entry}: {out:?}");
         let body: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(body["valid"], valid);
-        if !valid {
-            assert!(
-                body["error"]
-                    .as_str()
-                    .unwrap()
-                    .contains("permissions.skill_grants"),
-                "{body}"
-            );
+        assert_eq!(body["valid"], error.is_none());
+        if let Some(error) = &error {
+            assert!(body["error"].as_str().unwrap().contains(error), "{body}");
         }
+
+        let run = f
+            .command(&server.uri())
+            .arg("Go")
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(run.status.success(), error.is_none(), "{entry}: {run:?}");
+        if let Some(error) = &error {
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert!(stderr.contains(error), "{stderr}");
+        }
+
+        let doctor = f
+            .subcommand(&server.uri(), "doctor")
+            .arg("--json")
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(
+            doctor.status.code(),
+            Some(i32::from(error.is_some())),
+            "{entry}: {doctor:?}"
+        );
+        let body: Value = serde_json::from_slice(&doctor.stdout).unwrap();
+        let failed: Vec<_> = body["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|check| check["status"] == "failed")
+            .map(|check| (&check["name"], &check["message"]))
+            .collect();
+        let expected = error.map(|_| {
+            let message = format!("Invalid value for permissions.skill_grants at {place}.");
+            (json!("permissions.skill_grants"), json!(message))
+        });
+        assert_eq!(
+            failed,
+            expected.iter().map(|(n, m)| (n, m)).collect::<Vec<_>>()
+        );
     }
 }
 
@@ -150,7 +202,7 @@ async fn validate_rejects_ambiguous_or_unsupported_host_approvals() {
 async fn only_the_approved_intersection_is_callable_inside_the_skill_attempt() {
     let f = fixture();
     grants(&f, REQUESTS, true);
-    let command = f.0.join(".verona/commands");
+    let command = f.root.join(".verona/commands");
     fs::create_dir_all(&command).unwrap();
     fs::write(command.join("task.md"), TASK).unwrap();
     let server = provider(vec![
@@ -298,4 +350,63 @@ async fn checkout_rules_invalid_requests_and_untrusted_activations_never_mint_gr
         assert_eq!(tool_result(&body, "run")["is_error"], true, "{requested}");
         assert_eq!(grants_in(&f), []);
     }
+}
+
+/// Withdrawing hosted search copies the conversation into a new epoch
+/// (#1204). A grant belongs to one activation, and a copy is not it.
+#[tokio::test]
+async fn a_new_epoch_keeps_the_manual_and_ends_its_grant() {
+    let f = fixture();
+    let config = grants(&f, REQUESTS, true);
+    let rules = fs::read_to_string(&config).unwrap();
+    let search = "[web_search]\nhosted=true\n";
+    fs::write(&config, format!("{rules}{search}")).unwrap();
+    let server = provider(vec![
+        thinking_first(&calls(&[load()]), "fixture"),
+        thinking_first(&calls(&[shell("before")]), "fixture"),
+        response(),
+        calls(&[("reload", "load_skill", json!({"name":"guide"}))]),
+        calls(&[shell("after")]),
+        response(),
+    ])
+    .await;
+    trust(&f, &server.uri()).await;
+    let started = f
+        .command(&server.uri())
+        .env("SHELL", "/bin/sh")
+        .args(["Use guide.", "-o", "json"])
+        .output()
+        .await
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let ask = "[[permissions.rules]]\neffect='ask'\ntool={name='web_search'}\n";
+    fs::write(&config, format!("{rules}{search}{ask}")).unwrap();
+    let resumed = f
+        .subcommand(&server.uri(), "sessions")
+        .env("SHELL", "/bin/sh")
+        .args(["resume", "--latest", "--prompt", "Continue.", "--json"])
+        .output()
+        .await
+        .unwrap();
+    assert!(resumed.status.success(), "{resumed:?}");
+    let requests: Vec<Value> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|request| request.body_json().unwrap())
+        .collect();
+    let replayed = |body: &Value| body["messages"].to_string().matches("\"thinking\"").count();
+    assert!(replayed(&requests[2]) > 0);
+    assert_ne!(tool_result(&requests[2], "before")["is_error"], true);
+    assert_eq!(replayed(&requests[3]), 0);
+    assert!(
+        requests[3]["messages"]
+            .to_string()
+            .contains("Active guide.")
+    );
+    // The manual is still active, so loading it again grants nothing either.
+    assert_ne!(tool_result(&requests[4], "reload")["is_error"], true);
+    assert_eq!(tool_result(&requests[5], "after")["is_error"], true);
+    assert_eq!(grants_in(&f).len(), 1);
 }

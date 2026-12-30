@@ -1,36 +1,39 @@
 //! Recorded session settings and configuration provenance at one frontier (#698).
 
-use super::{read_only_env, write_json};
+use super::{ProjectDataPaths, reading, session_reader, write_json};
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, io::Write, path::Path};
-use verona_core::{api::SessionReader, controls::ModelOverride};
+use std::{collections::BTreeMap, io::Write};
+use verona_core::{
+    api::{SessionReader, SettingsReadError},
+    controls::{ModelOverride, SettingsError},
+};
 use verona_model::{
     control::{ApprovalModes, ConfigLayer},
     id::{ObjectRef, Seq, SessionId},
     refs::{EventRef, SourceRef},
 };
-use verona_protocol::command::PermissionMode;
+use verona_types::{PermissionMode, RoleId, escape::Escaped};
 
 #[derive(Serialize)]
-struct Settings {
+pub(crate) struct Settings {
     session_id: SessionId,
-    as_of_seq: Seq,
-    role: String,
-    model_overrides: BTreeMap<String, ModelOverride>,
+    pub(crate) as_of_seq: Seq,
+    pub(crate) role: RoleId,
+    pub(crate) model_overrides: BTreeMap<RoleId, ModelOverride>,
     catalog_ref: Option<ObjectRef>,
-    permission_mode: PermissionMode,
-    approval_modes: ApprovalModes,
-    layers: Vec<RecordedLayer>,
+    pub(crate) permission_mode: PermissionMode,
+    pub(crate) approval_modes: ApprovalModes,
+    pub(crate) layers: Vec<RecordedLayer>,
 }
 
 #[derive(Serialize)]
-struct RecordedLayer {
-    layer: ConfigLayer,
-    applied_by: EventRef,
-    values_ref: ObjectRef,
-    source: Option<Value>,
+pub(crate) struct RecordedLayer {
+    pub(crate) layer: ConfigLayer,
+    pub(crate) applied_by: EventRef,
+    pub(crate) values_ref: ObjectRef,
+    pub(crate) source: Option<Value>,
 }
 
 // Locators can contain paths, commands or URLs. Unrecognized sources can
@@ -52,26 +55,62 @@ fn source_ref(source: &SourceRef) -> Result<Value> {
 pub(super) fn show(
     out: &mut impl Write,
     json: bool,
-    project: &Path,
+    project: &ProjectDataPaths,
     session_id: SessionId,
-    objects: &Path,
     through: Option<Seq>,
 ) -> Result<()> {
-    let env = read_only_env(project, session_id, objects)?;
-    let reader = SessionReader::open(&env, session_id)?;
+    let reader = session_reader(project, session_id)?;
     let head = reader.head()?;
     let at = through.unwrap_or(head);
     ensure!(
         at != Seq::ZERO && at <= head,
         "session {session_id} has no event at sequence {at}"
     );
+    let view = read_at(&reader, at, Some(project))?;
+    if json {
+        write_json(out, &view)
+    } else {
+        view.write(out)
+    }
+}
+
+/// A safe projection of one historical position for the command and the inspector.
+pub(crate) fn read(reader: &SessionReader, at: Seq) -> Result<Settings> {
+    read_at(reader, at, None)
+}
+
+fn read_at(
+    reader: &SessionReader,
+    at: Seq,
+    project: Option<&ProjectDataPaths>,
+) -> Result<Settings> {
+    let session_id = reader.id();
     // Pin both reads before following any object references. Decoder errors
     // can quote private values from a malformed configuration snapshot.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the decoder's error can quote private data of a malformed event"
+    )]
     let state = reader
         .state_at(at)
-        .map_err(|_| anyhow!("cannot read session {session_id} through event {at}"))?;
-    let settings = reader.settings_at(at).map_err(|_| {
-        anyhow!("cannot read recorded settings for session {session_id} through event {at}")
+        .map_err(|_| anyhow!("cannot read session {session_id} through event {at}"));
+    let state = match project {
+        Some(project) => state.with_context(|| reading(project, session_id))?,
+        None => state?,
+    };
+    let settings = reader.settings_at(at).map_err(|error| {
+        let unread =
+            format!("cannot read recorded settings for session {session_id} through event {at}");
+        match error {
+            // Says that the object is missing, damaged or unreadable, and
+            // quotes nothing of its content.
+            SettingsReadError::Settings(SettingsError::Store(error)) => {
+                anyhow::Error::new(error).context(unread)
+            }
+            // The decoder's error can quote private values of a malformed
+            // configuration snapshot.
+            _ => anyhow!(unread),
+        }
     })?;
     let layers = state
         .config
@@ -86,24 +125,19 @@ pub(super) fn show(
             })
         })
         .collect::<Result<_>>()?;
-    let view = Settings {
+    Ok(Settings {
         session_id,
         as_of_seq: at,
-        role: settings.role,
-        model_overrides: settings.overrides,
-        catalog_ref: settings.catalog_ref,
-        permission_mode: settings.permission_mode,
+        role: settings.role().to_owned(),
+        model_overrides: settings.overrides().clone(),
+        catalog_ref: settings.catalog_ref(),
+        permission_mode: settings.permission_mode(),
         approval_modes: state.controls.approval,
         layers,
-    };
-    if json {
-        write_json(out, &view)
-    } else {
-        view.write(out)
-    }
+    })
 }
 
-fn name(value: impl Serialize) -> Result<String> {
+pub(crate) fn name(value: impl Serialize) -> Result<String> {
     Ok(serde_json::to_value(value)?
         .as_str()
         .context("expected a settings name")?
@@ -117,7 +151,7 @@ impl Settings {
             "Session {}  through event {}",
             self.session_id, self.as_of_seq
         )?;
-        writeln!(out, "Role  {}", self.role.escape_debug())?;
+        writeln!(out, "Role  {}", Escaped::line(&self.role))?;
         writeln!(out, "Tool permission mode  {}", name(self.permission_mode)?)?;
         let modes = self.approval_modes;
         writeln!(
@@ -136,9 +170,9 @@ impl Settings {
             write!(
                 out,
                 "  {}  {}/{}",
-                role.escape_debug(),
-                pin.provider.escape_debug(),
-                pin.model.escape_debug()
+                Escaped::line(role),
+                Escaped::line(&pin.provider),
+                Escaped::line(&pin.model)
             )?;
             if let Some(effort) = pin.effort {
                 write!(out, "  effort {}", name(effort)?)?;

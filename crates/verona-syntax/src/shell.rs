@@ -5,7 +5,7 @@
 //! supported grammar makes the whole input opaque. This parser never evaluates
 //! shell code, expands a variable, or consults the filesystem.
 
-use tree_sitter::{Node, Parser};
+use tree_sitter::{Decode, Node, Parser, Tree};
 
 /// A shell line and the extent to which its commands can be identified.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,7 +98,7 @@ fn parse_commands<'a>(
     pattern: bool,
     line_breaks: &mut Vec<usize>,
 ) -> Option<Vec<SimpleCommand<'a>>> {
-    let tree = parser.parse(source, None)?;
+    let tree = parse_tree(parser, source)?;
     let root = tree.root_node();
     if root.has_error()
         || !spacing(&source[..root.start_byte()])
@@ -148,6 +148,91 @@ fn parse_commands<'a>(
         }
     }
     (!commands.is_empty()).then_some(commands)
+}
+
+/// Parses `source` without letting tree-sitter-bash 0.25.1 pass a code point
+/// above U+00FF to C `isdigit` (#720).
+///
+/// When its external scanner looks for a brace range such as `{1..9}`, it
+/// calls `isdigit` on each character after `{` up to the first non-digit, and
+/// again after a following `..`. That function accepts only `unsigned char`
+/// values and `EOF`. Glibc uses the argument as an index into a table that
+/// ends at 255, so a character far above U+00FF reads unmapped memory and the
+/// process dies with SIGSEGV. Upstream tracks this as
+/// tree-sitter/tree-sitter-bash#337 and #361, and #348 proposes a fix.
+///
+/// A custom decoder makes the parser read each such character as U+00FF while
+/// byte offsets still index `source`. The generated lexer handles every code
+/// point above U+007E alike, and in the C locale the scanner's `isw*` checks
+/// are false for all of them, so the tree is the one a fixed scanner builds.
+/// Only a heredoc delimiter, which the scanner truncates to bytes, could
+/// differ, and every heredoc is opaque here. Words still come from `source`.
+/// Remove this once a tree-sitter-bash release fixes both calls.
+fn parse_tree(parser: &mut Parser, source: &str) -> Option<Tree> {
+    let mut hazards = brace_range_hazards(source).peekable();
+    if hazards.peek().is_none() {
+        return parser.parse(source, None);
+    }
+    let mut marked = source.as_bytes().to_vec();
+    for at in hazards {
+        marked[at] = MarkedUtf8::MARK;
+    }
+    parser.parse_custom_encoding::<MarkedUtf8, _, _>(
+        &mut |offset, _| marked.get(offset..).unwrap_or_default(),
+        None,
+        None,
+    )
+}
+
+/// Byte offsets of the characters above U+00FF that the brace range scanner
+/// would pass to `isdigit`.
+fn brace_range_hazards(source: &str) -> impl Iterator<Item = usize> + '_ {
+    fn skip_digits(text: &str) -> &str {
+        text.trim_start_matches(|c: char| c.is_ascii_digit())
+    }
+    fn starts_wide(text: &str) -> bool {
+        text.chars()
+            .next()
+            .is_some_and(|c| u8::try_from(c).is_err())
+    }
+    source.match_indices('{').filter_map(|(brace, _)| {
+        let start = skip_digits(&source[brace + 1..]);
+        let hazard = if starts_wide(start) {
+            start
+        } else {
+            skip_digits(start.strip_prefix("..")?)
+        };
+        starts_wide(hazard).then_some(source.len() - hazard.len())
+    })
+}
+
+/// UTF-8, except that a character whose first byte is [`Self::MARK`] reads as
+/// U+00FF.
+struct MarkedUtf8;
+
+impl MarkedUtf8 {
+    /// A byte that never occurs in UTF-8.
+    const MARK: u8 = 0xFF;
+}
+
+impl Decode for MarkedUtf8 {
+    fn decode(bytes: &[u8]) -> (i32, u32) {
+        let continuation = bytes.iter().skip(1).take(3);
+        let width = 1 + continuation
+            .take_while(|&&byte| byte & 0xC0 == 0x80)
+            .count();
+        let character = bytes.get(..width).unwrap_or_default();
+        let code_point = match character {
+            [Self::MARK, ..] => Some('\u{ff}'),
+            _ => std::str::from_utf8(character)
+                .ok()
+                .and_then(|text| text.chars().next()),
+        };
+        (
+            code_point.map_or(-1, |c| u32::from(c).cast_signed()),
+            u32::try_from(character.len()).unwrap_or(1),
+        )
+    }
 }
 
 // Only inspect gaps between complete arguments or redirects. Newlines in a
@@ -403,6 +488,78 @@ mod tests {
             "cat <<EOF\nvalue\nEOF",
         ] {
             assert_eq!(parse(input), CommandLine::Opaque(input), "{input}");
+        }
+    }
+
+    #[test]
+    fn brace_range_hazards_are_the_characters_isdigit_would_see() {
+        let cases: &[(&str, &[usize])] = &[
+            ("{\u{31860}", &[1]),
+            ("{12\u{4e2d}", &[3]),
+            ("{1..\u{4e2d}", &[4]),
+            ("{..34\u{4e2d}", &[5]),
+            ("{{\u{100}", &[2]),
+            ("{\u{4e2d} {9..\u{10ffff}", &[1, 9]),
+            // The scanner stops before these reach `isdigit`.
+            ("{1.\u{4e2d}", &[]),
+            ("{1..2}\u{4e2d}", &[]),
+            ("{x\u{4e2d}", &[]),
+            ("\u{4e2d}{", &[]),
+            // `isdigit` accepts every value up to 255.
+            ("{\u{e9}", &[]),
+            ("{..\u{ff}", &[]),
+        ];
+        for &(source, expected) in cases {
+            let found: Vec<_> = brace_range_hazards(source).collect();
+            assert_eq!(found, expected, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn marked_utf8_decodes_utf8_and_reads_marks_as_u_ff() {
+        let text = "a\u{e9}\u{4e2d}\u{1f600}";
+        let mut bytes = text.as_bytes();
+        for expected in text.chars() {
+            let (code_point, width) = MarkedUtf8::decode(bytes);
+            assert_eq!(code_point, i32::try_from(u32::from(expected)).unwrap());
+            let width = usize::try_from(width).unwrap();
+            assert_eq!(width, expected.len_utf8());
+            bytes = &bytes[width..];
+        }
+        let mut marked = "\u{916c2}a".as_bytes().to_vec();
+        marked[0] = MarkedUtf8::MARK;
+        assert_eq!(MarkedUtf8::decode(&marked), (0xFF, 4));
+    }
+
+    // Without the substitute, these read past the C `isdigit` table in
+    // tree-sitter-bash, and most end the process with SIGSEGV (#720).
+    #[test]
+    fn braces_before_wide_characters_parse_as_a_fixed_scanner_would() {
+        let quoted: &[(&str, &[&str])] = &[
+            ("printf '{\u{31860}'", &["{\u{31860}"]),
+            (
+                "printf \"{\u{916c2}\" '{12..\u{86f22}' '{..\u{10ffff}}'",
+                &["{\u{916c2}", "{12..\u{86f22}", "{..\u{10ffff}}"],
+            ),
+        ];
+        for &(source, arguments) in quoted {
+            assert!(brace_range_hazards(source).next().is_some(), "{source:?}");
+            let CommandLine::Linear(commands) = parse(source) else {
+                panic!("opaque: {source:?}")
+            };
+            assert_eq!(commands.len(), 1, "{source:?}");
+            assert_eq!(commands[0].arguments, arguments, "{source:?}");
+            let pattern = command_pattern(source).expect("pattern");
+            assert_eq!(pattern.arguments, arguments, "{source:?}");
+        }
+        for source in [
+            "{\u{31860}",
+            "echo {\u{916c2}",
+            "echo {1..\u{10ffff}",
+            "git status; echo {..34\u{f999e}",
+        ] {
+            assert_eq!(parse(source), CommandLine::Opaque(source), "{source:?}");
+            assert_eq!(command_pattern(source), None, "{source:?}");
         }
     }
 

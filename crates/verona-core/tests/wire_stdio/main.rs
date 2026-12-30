@@ -1,4 +1,16 @@
 //! A scripted engine is a separate OS process, speaking Verona on its pipes (#286).
+
+// This target runs without the libtest harness, so cfg(test) is off and
+// clippy's allow-expect-in-tests does not reach it.
+#![expect(
+    clippy::expect_used,
+    reason = "a failed setup step or protocol read fails this test process"
+)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the test reruns this binary as the engine's server process"
+)]
+
 use std::{path::Path, process::Stdio, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
@@ -322,6 +334,7 @@ async fn reconnect_during_approval() {
                 controls: vec![],
             },
         ))
+        .await
         .expect("create session");
     let session = original.id();
     let mut pending = original.approvals();
@@ -350,9 +363,14 @@ async fn reconnect_during_approval() {
             },
             true,
         )
+        .await
         .expect("reattach to waiting writer");
     let handle = subscribed.active.expect("active writer");
     assert_eq!(handle.reader().head().expect("journal head"), head);
+    #[expect(
+        clippy::panic,
+        reason = "another answer fails this test process, which clippy does not see as a test"
+    )]
     let Some(Ok(FeedItem::Approvals(snapshot))) = subscribed.feed.next().await else {
         panic!("reconnected client should receive the already pending question");
     };

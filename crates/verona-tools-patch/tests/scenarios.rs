@@ -1,11 +1,19 @@
 //! Upstream apply-patch filesystem cases and Verona authorization/tracking regressions (#175).
 
+#![cfg(test)]
+
 use serde::Deserialize;
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::Path,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 use tempfile::tempdir;
 use verona_exec::{env::Environment, local::LocalEnvironment};
 use verona_tools_fs::state::{FileSnapshot, FileStateTracker, ReadRange};
 use verona_tools_patch::{Change, Patch};
+use verona_types::LineNumber;
 
 #[derive(Deserialize)]
 struct Scenario {
@@ -100,16 +108,19 @@ async fn matches_upstream_trees_and_line_endings() {
             let already_written = env.resolve(Path::new("created.txt")).unwrap();
             assert_eq!(
                 outcome.unwrap_err().completed,
-                [Change::Written(already_written.clone())]
+                [Change::Written(already_written.to_path_buf())]
             );
             assert!(tracker.get(&already_written).is_some());
         }
     }
 }
 
+fn patch_text(body: &str) -> String {
+    format!("*** Begin Patch\n{body}\n*** End Patch")
+}
+
 fn patch(body: &str) -> Patch {
-    Patch::parse(&format!("*** Begin Patch\n{body}\n*** End Patch"))
-        .expect("well-formed test patch")
+    Patch::parse(&patch_text(body)).expect("well-formed test patch")
 }
 
 #[tokio::test]
@@ -141,7 +152,10 @@ async fn update_after_partial_read_keeps_the_range_and_full_replacement_check() 
     let dir = tempdir().unwrap();
     let env = LocalEnvironment::new(dir.path()).unwrap();
     let tracker = FileStateTracker::new();
-    let range = ReadRange::Lines { first: 1, count: 1 };
+    let range = ReadRange::Lines {
+        first: LineNumber::FIRST,
+        count: 1,
+    };
     seed(&env, &tracker, "one", b"one\ntwo\n", range).await;
     patch("*** Update File: one\n@@\n-one\n+changed")
         .apply(&env, &tracker, |_, _| true)
@@ -173,7 +187,7 @@ async fn policy_checks_move_destinations_and_workspace_confinement_before_writin
             [Path::new("first"), Path::new("src"), Path::new(dest)]
         );
         let err = change
-            .apply(&env, &tracker, |_, p| !p.ends_with("private"))
+            .apply(&env, &tracker, |_, p| !p.as_path().ends_with("private"))
             .await
             .unwrap_err();
         assert_eq!(err.completed, []);
@@ -230,7 +244,7 @@ async fn local_symlinks_obey_the_target_policy_and_deletion_unlinks_only_the_ent
     let update = patch("*** Update File: alias\n@@\n-old\n+new");
     assert!(
         update
-            .apply(&env, &tracker, |_, t| t != target)
+            .apply(&env, &tracker, |_, t| t.as_path() != target.as_path())
             .await
             .is_err()
     );
@@ -274,15 +288,15 @@ async fn named_environment_and_ordered_changes_are_preserved() {
     assert_eq!(
         change.apply(&env, &tracker, |_, _| true).await.unwrap(),
         [
-            Change::Written(a.clone()),
-            Change::Written(b.clone()),
-            Change::Removed(a.clone())
+            Change::Written(a.to_path_buf()),
+            Change::Written(b.to_path_buf()),
+            Change::Removed(a.to_path_buf())
         ]
     );
     assert!(tracker.get(&a).is_none());
     assert!(
         tracker
-            .check_write(&b, Some(&FileSnapshot::new(b"second\n", None)))
+            .check_write(&b, "b", Some(&FileSnapshot::new(b"second\n", None)))
             .is_ok()
     );
 }
@@ -295,15 +309,12 @@ async fn move_rechecks_source_after_destination_inspection() {
     for file in ["src", "dst"] {
         seed(&env, &tracker, file, b"original\n", ReadRange::Full).await;
     }
-    let inspections = std::cell::Cell::new(0);
+    let inspections = AtomicUsize::new(0);
     let change = patch("*** Update File: src\n*** Move to: dst\n@@\n-original\n+moved");
     let err = change
         .apply(&env, &tracker, |given, _| {
-            if given == Path::new("dst") {
-                inspections.set(inspections.get() + 1);
-                if inspections.get() == 2 {
-                    fs::write(dir.path().join("src"), "concurrent").unwrap();
-                }
+            if given == Path::new("dst") && inspections.fetch_add(1, Ordering::Relaxed) == 1 {
+                fs::write(dir.path().join("src"), "concurrent").unwrap();
             }
             true
         })
@@ -327,7 +338,9 @@ async fn an_unlinked_file_can_be_replaced_with_an_authorized_directory_tree() {
             seed(&env, &tracker, "a", b"old\n", ReadRange::Full).await;
             let leaf = env.resolve(Path::new("a/nested/child")).unwrap();
             let outcome = patch(&format!("{first}\n*** Add File: a/nested/child\n+child"))
-                .apply(&env, &tracker, |_, physical| allowed || physical != leaf)
+                .apply(&env, &tracker, |_, physical| {
+                    allowed || physical.as_path() != leaf.as_path()
+                })
                 .await;
             if allowed {
                 outcome.unwrap();
@@ -355,7 +368,7 @@ async fn replacing_a_symlink_resolves_the_new_directory_from_its_physical_parent
     let change = patch("*** Delete File: alias\n*** Add File: alias/new\n+new");
     let projected = alias.join("new");
     let denied = change
-        .apply(&env, &tracker, |_, actual| actual != projected)
+        .apply(&env, &tracker, |_, actual| actual.as_path() != projected)
         .await
         .unwrap_err();
     assert_eq!(denied.completed, []);
@@ -363,4 +376,216 @@ async fn replacing_a_symlink_resolves_the_new_directory_from_its_physical_parent
     change.apply(&env, &tracker, |_, _| true).await.unwrap();
     assert_eq!(fs::read(projected).unwrap(), b"new\n");
     assert_eq!(fs::read(dir.path().join("old-target")).unwrap(), b"known");
+}
+
+/// A Git checkout whose `.gitignore` excludes `*.log` and whose agent ignore
+/// file excludes `secrets/`, with a file read in each.
+async fn ignore_fixture() -> (tempfile::TempDir, LocalEnvironment, FileStateTracker) {
+    let dir = tempdir().expect("fixture directory");
+    fs::create_dir(dir.path().join(".git")).expect("fixture checkout");
+    let env = LocalEnvironment::new(dir.path()).expect("fixture environment");
+    let tracker = FileStateTracker::new();
+    seed(&env, &tracker, ".gitignore", b"*.log\n", ReadRange::Full).await;
+    seed(
+        &env,
+        &tracker,
+        ".veronaignore",
+        b"secrets/\n",
+        ReadRange::Full,
+    )
+    .await;
+    seed(
+        &env,
+        &tracker,
+        "secrets/key.txt",
+        b"hunter2\n",
+        ReadRange::Full,
+    )
+    .await;
+    seed(&env, &tracker, "debug.log", b"started\n", ReadRange::Full).await;
+    (dir, env, tracker)
+}
+
+#[tokio::test]
+async fn agent_ignored_paths_are_refused_before_any_change() {
+    let (dir, env, tracker) = ignore_fixture().await;
+    let mut cases = vec![
+        "*** Add File: secrets/new.txt\n+leaked",
+        "*** Update File: secrets/key.txt\n@@\n-hunter2\n+leaked",
+        "*** Update File: src/../secrets/key.txt\n@@\n-hunter2\n+leaked",
+        "*** Delete File: secrets/key.txt",
+        "*** Update File: debug.log\n*** Move to: secrets/moved.log\n@@\n-started\n+moved",
+    ];
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let alias = env.resolve(Path::new("alias")).unwrap();
+        symlink("secrets/key.txt", &alias).unwrap();
+        tracker.record_read(
+            &alias,
+            FileSnapshot::new(b"hunter2\n", None),
+            ReadRange::Full,
+        );
+        symlink("secrets", dir.path().join("door")).unwrap();
+        cases.extend([
+            "*** Update File: alias\n@@\n-hunter2\n+leaked",
+            "*** Add File: door/new.txt\n+leaked",
+        ]);
+    }
+    let ignore = dir.path().join(".veronaignore");
+    let unreadable = dir.path().join("secrets/.veronaignore");
+    for broken in [true, false] {
+        if broken {
+            // An ignore file that cannot be read might hide the same paths.
+            fs::remove_file(&ignore).unwrap();
+            fs::create_dir(&unreadable).unwrap();
+        } else {
+            fs::remove_dir(&unreadable).unwrap();
+            fs::write(&ignore, "secrets/\n").unwrap();
+        }
+        for body in &cases {
+            // An earlier hunk on an allowed path does not run either.
+            let failure = patch(&format!("*** Add File: first\n+first\n{body}"))
+                .apply(&env, &tracker, |_, _| true)
+                .await
+                .unwrap_err();
+            assert_eq!(failure.completed, [], "{body}");
+            assert!(
+                failure.message.starts_with("Permission denied: `")
+                    && failure
+                        .message
+                        .contains("so the agent may not create, change or delete it"),
+                "{body}: {}",
+                failure.message
+            );
+            assert!(!dir.path().join("first").exists(), "{body}");
+        }
+    }
+    assert_eq!(
+        fs::read(dir.path().join("secrets/key.txt")).unwrap(),
+        b"hunter2\n"
+    );
+    assert_eq!(
+        fs::read(dir.path().join("debug.log")).unwrap(),
+        b"started\n"
+    );
+    assert!(!dir.path().join("secrets/new.txt").exists());
+
+    // A `.gitignore` rule does not stop a patch.
+    patch("*** Update File: debug.log\n@@\n-started\n+patched")
+        .apply(&env, &tracker, |_, _| true)
+        .await
+        .unwrap();
+    assert_eq!(
+        fs::read(dir.path().join("debug.log")).unwrap(),
+        b"patched\n"
+    );
+
+    // Another filter can hide other files or none.
+    let off = verona_tools_fs::visibility::PathVisibility::everything();
+    patch("*** Update File: secrets/key.txt\n@@\n-hunter2\n+rotated")
+        .apply_with_visibility(&env, &tracker, &off, |_, _| true)
+        .await
+        .unwrap();
+    assert_eq!(
+        fs::read(dir.path().join("secrets/key.txt")).unwrap(),
+        b"rotated\n"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_chain_through_an_agent_ignored_directory_is_refused() {
+    use std::os::unix::fs::symlink;
+
+    let (dir, env, tracker) = ignore_fixture().await;
+    // Records a read of `name`, a link, as the read tool would.
+    let read = async |name: &str| {
+        let path = env.resolve(Path::new(name)).unwrap();
+        let bytes = env.read(&path).await.unwrap();
+        let modified = env.metadata(&path).await.unwrap().modified;
+        tracker.record_read(&path, FileSnapshot::new(&bytes, modified), ReadRange::Full);
+    };
+    // An allowed link to a link inside the excluded directory, which leads
+    // back out to an allowed file.
+    symlink("../debug.log", dir.path().join("secrets/out")).unwrap();
+    symlink("secrets/out", dir.path().join("chain")).unwrap();
+    read("chain").await;
+    let failure = patch("*** Update File: chain\n@@\n-started\n+leaked")
+        .apply(&env, &tracker, |_, _| true)
+        .await
+        .unwrap_err();
+    assert_eq!(failure.completed, []);
+    assert!(
+        failure.message.starts_with(
+            "Permission denied: `chain` follows symbolic links through a path a .veronaignore \
+             file excludes, so the agent may not create, change or delete it."
+        ),
+        "{}",
+        failure.message
+    );
+    assert_eq!(
+        fs::read(dir.path().join("debug.log")).unwrap(),
+        b"started\n"
+    );
+
+    // A chain of links through allowed paths only is patched.
+    symlink("debug.log", dir.path().join("log-link")).unwrap();
+    symlink("log-link", dir.path().join("log-chain")).unwrap();
+    read("log-chain").await;
+    patch("*** Update File: log-chain\n@@\n-started\n+patched")
+        .apply(&env, &tracker, |_, _| true)
+        .await
+        .unwrap();
+    assert_eq!(
+        fs::read(dir.path().join("debug.log")).unwrap(),
+        b"patched\n"
+    );
+}
+
+#[tokio::test]
+async fn the_tool_refuses_agent_ignored_paths_the_host_authorized() {
+    use std::sync::Arc;
+    use verona_tools::{
+        context::{EnvironmentHandle, ToolContext, test_operation_id},
+        tool::Tool,
+    };
+    use verona_tools_patch::tool::{PatchAccess, PatchTool};
+
+    let (dir, env, tracker) = ignore_fixture().await;
+    let env: Arc<dyn Environment> = Arc::new(env);
+    let given = Path::new("secrets/key.txt");
+    let physical = env
+        .physical_path(&env.resolve(given).unwrap())
+        .await
+        .unwrap()
+        .into_path_buf();
+    let access = PatchAccess::new(Arc::clone(&env), [(given.to_owned(), physical)].into());
+    let ctx =
+        ToolContext::new(test_operation_id(1)).with_environment(EnvironmentHandle::new(access));
+    let tool = PatchTool::new(Arc::new(tracker));
+    assert!(tool.description().ends_with(
+        "Paths that a .veronaignore file excludes cannot be added, changed, moved or deleted, \
+         whatever the permission rules or approvals say. Do not reach them another way, such as \
+         with a shell command; ask the user to change .veronaignore if you need one."
+    ));
+    let result = tool
+        .call(
+            &ctx,
+            serde_json::json!({"patch": patch_text("*** Update File: secrets/key.txt\n@@\n-hunter2\n+leaked")}),
+        )
+        .await
+        .unwrap();
+    assert!(result.is_error);
+    assert!(
+        result.joined_text().starts_with(
+            "Permission denied: `secrets/key.txt` is excluded by a .veronaignore file"
+        ),
+        "{}",
+        result.joined_text()
+    );
+    assert_eq!(
+        fs::read(dir.path().join("secrets/key.txt")).unwrap(),
+        b"hunter2\n"
+    );
 }

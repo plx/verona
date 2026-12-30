@@ -16,7 +16,7 @@ use verona_config::{
     load::Config,
     schema::Schema,
 };
-use verona_model::{id::Seq, transition::ContextTransition};
+use verona_model::id::Seq;
 use verona_prompt::notices::Notice;
 use verona_provider::adapter::{AdapterInfo, Credentials};
 use verona_store::{journal::SqliteJournal, objects::MemoryObjectStore};
@@ -54,7 +54,7 @@ model = "compact"
             .turn(Turn::new().text("Done.")),
     ));
     let setup = LoopSetup {
-        adapter: provider.clone(),
+        adapter: Arc::<ScriptedProvider>::clone(&provider),
         credentials: Credentials::None,
         preamble: RequestPreamble::default(),
         tools: Arc::new(ToolRegistry::new()),
@@ -79,6 +79,10 @@ enum Input {
     Reminder,
 }
 
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "setup failures panic; None means the input did not enter the context"
+)]
 fn queue(s: &mut Session, input: Input, n: usize) -> Option<(EntryId, ObjectRef, String)> {
     match input {
         Input::User => {

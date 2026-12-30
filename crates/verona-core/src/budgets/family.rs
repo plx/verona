@@ -1,18 +1,19 @@
 //! Account for work done in detached sessions and arbitrate shared provider allowances (#451).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{OpenOptions, TryLockError};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use verona_catalog::model::Catalog;
+use verona_config::{lock::FileLock, schema::BUDGETS};
 use verona_model::{
     id::{AttemptId, ObjectRef, ScopeId, Seq, SessionId},
     refs::Timestamp,
     session::SessionChildOf,
 };
-use verona_store::objects::Digest;
+use verona_types::{BilledTokens, Usd};
 
 use super::{Limits, Meter, Metric, Quota, Spend};
 use crate::{
@@ -23,16 +24,16 @@ use crate::{
 /// the charges from each member's own frozen catalog.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Totals {
-    tokens: Option<u64>,
-    usd: Option<f64>,
+    tokens: Option<BilledTokens>,
+    usd: Option<Usd>,
     iterations: u64,
 }
 
 impl Default for Totals {
     fn default() -> Self {
         Self {
-            tokens: Some(0),
-            usd: Some(0.0),
+            tokens: Some(BilledTokens::ZERO),
+            usd: Some(Usd::ZERO),
             iterations: 0,
         }
     }
@@ -52,20 +53,16 @@ impl Totals {
             .tokens
             .zip(other.tokens)
             .map(|(a, b)| a.saturating_add(b));
-        self.usd = self
-            .usd
-            .zip(other.usd)
-            .map(|(a, b)| a + b)
-            .filter(|v| v.is_finite());
+        self.usd = self.usd.zip(other.usd).and_then(|(a, b)| a.checked_add(b));
         self.iterations = self.iterations.saturating_add(other.iterations);
     }
 
-    pub(super) fn value(self, metric: Metric, age: u64) -> Option<u64> {
+    pub(super) fn value(self, metric: Metric, age: Duration) -> Option<u64> {
         match metric {
-            Metric::Tokens => self.tokens,
-            Metric::CostMicrousd => self.usd.map(super::microusd),
+            Metric::Tokens => self.tokens.map(BilledTokens::get),
+            Metric::CostMicrousd => self.usd.map(|usd| usd.floor_micro_usd().get()),
             Metric::Iterations => Some(self.iterations),
-            Metric::ElapsedMs => Some(age),
+            Metric::ElapsedMs => Some(u64::try_from(age.as_millis()).unwrap_or(u64::MAX)),
         }
     }
 }
@@ -75,7 +72,8 @@ pub(super) struct Target {
     pub scope: Option<ScopeId>,
     pub quota: Quota,
     pub spend: Totals,
-    pub age: u64,
+    /// Wall-clock time since the scope started, by the session's clock.
+    pub age: Duration,
 }
 
 #[derive(Debug, Clone)]
@@ -142,7 +140,7 @@ impl Peer {
                 self.catalog = None;
                 self.catalog_ref = settings.catalog_ref;
             }
-            self.meter.limits = Limits::parse(settings.ambient.get("budgets"))?;
+            self.meter.limits = Limits::parse(settings.ambient.get(BUDGETS.name))?;
             self.meter.config_version = Some(version);
         }
         Ok(())
@@ -161,7 +159,7 @@ impl Peer {
                 let object = self
                     .session
                     .store()
-                    .get(&Digest::from_bytes(*reference.digest()))
+                    .get(reference.as_digest())
                     .map_err(SettingsError::from)?;
                 Catalog::thaw(&object.bytes).map_err(RoleError::from)?
             } else {
@@ -208,11 +206,7 @@ impl Family {
         self.root = None;
     }
     fn peer(&mut self, local: &Session, id: SessionId) -> Result<Option<&mut Peer>, LoopError> {
-        let head = local
-            .env()
-            .journal
-            .head(&id.to_string())
-            .map_err(ApiError::from)?;
+        let head = local.env().journal.head(&id).map_err(ApiError::from)?;
         if head == Seq::ZERO {
             return Ok(None); // A reservation can precede publication of the child.
         }
@@ -250,12 +244,12 @@ impl Family {
                 self.root = Some(id);
             }
             if found.lineage.insert(id, quotas).is_some() {
-                return Err(LoopError::BudgetFamily("cycle in parent links".into()));
+                return Err(LoopError::BudgetFamily("cycle in parent links"));
             }
             let Some(p) = link else { break };
             let parent = self
                 .peer(session, p.parent_session_id)?
-                .ok_or_else(|| LoopError::BudgetFamily("missing parent journal".into()))?;
+                .ok_or_else(|| LoopError::BudgetFamily("missing parent journal"))?;
             if parent
                 .session
                 .state()
@@ -265,7 +259,7 @@ impl Family {
                 .map(|(_, cause)| *cause)
                 != Some(p.cause)
             {
-                return Err(LoopError::BudgetFamily("unlinked child session".into()));
+                return Err(LoopError::BudgetFamily("unlinked child session"));
             }
             member = (
                 p.parent_session_id,
@@ -295,7 +289,7 @@ impl Family {
                     scope: *scope,
                     quota: *quota,
                     spend: Totals::default(),
-                    age: 0,
+                    age: Duration::ZERO,
                 });
             }
         }
@@ -311,9 +305,7 @@ impl Family {
         let mut added = BTreeSet::new();
         while let Some((id, cause)) = stack.pop() {
             if !added.insert(id) {
-                return Err(LoopError::BudgetFamily(
-                    "repeated child in session tree".into(),
-                ));
+                return Err(LoopError::BudgetFamily("repeated child in session tree"));
             }
             if id != local {
                 let Some(peer) = self.peer(session, id)? else {
@@ -324,18 +316,20 @@ impl Family {
             let n = &nodes[&id];
             if n.parent.map(|p| p.cause) != cause {
                 return Err(LoopError::BudgetFamily(
-                    "child creation cause does not match its parent".into(),
+                    "child creation cause does not match its parent",
                 ));
             }
             stack.extend(n.children.iter().map(|(id, at)| (*id, Some(*at))));
             order.push(id);
         }
         if !added.contains(&local) {
-            return Err(LoopError::BudgetFamily("unlinked child session".into()));
+            return Err(LoopError::BudgetFamily("unlinked child session"));
         }
-        let now = session.env().clock.now().as_millis();
+        let now = session.env().clock.now();
         for id in order.into_iter().rev() {
-            let mut n = nodes.remove(&id).expect("node visited once");
+            let mut n = nodes.remove(&id).ok_or_else(|| {
+                LoopError::BudgetFamily("visited session missing from the session tree")
+            })?;
             // With the dispatch lease held, any unresolved dispatch predates
             // this owner. Until recovery records its outcome, billing is unknown.
             if self.permit.is_some() {
@@ -347,13 +341,13 @@ impl Family {
             }
             if let Some(scopes) = lineage.get(&id) {
                 for &(scope, quota) in scopes.iter().filter(|(_, q)| *q != Quota::default()) {
-                    let start = n.started.get(&scope).map_or(now, |at| at.as_millis());
+                    let start = n.started.get(&scope).copied().unwrap_or(now);
                     targets.push(Target {
                         owner: (id != local).then_some(id),
                         scope,
                         quota,
                         spend: n.totals.get(&scope).copied().unwrap_or_default(),
-                        age: u64::try_from(now.saturating_sub(start)).unwrap_or_default(),
+                        age: now.saturating_duration_since(start),
                     });
                 }
             }
@@ -361,9 +355,9 @@ impl Family {
                 && id != root
             {
                 let total = n.totals.get(&None).copied().unwrap_or_default();
-                let parent = nodes
-                    .get_mut(&p.parent_session_id)
-                    .expect("parent visited after descendants");
+                let parent = nodes.get_mut(&p.parent_session_id).ok_or_else(|| {
+                    LoopError::BudgetFamily("parent session missing from the session tree")
+                })?;
                 for scope in parent.scopes(p.parent_attempt_id) {
                     parent.totals.entry(scope).or_default().add(total);
                 }
@@ -388,7 +382,7 @@ pub(super) struct Gate {
 #[derive(Debug)]
 pub(crate) enum Permit {
     Disk {
-        _file: File,
+        _lock: FileLock,
     },
     Memory {
         _guard: tokio::sync::OwnedMutexGuard<()>,
@@ -411,7 +405,11 @@ impl Gate {
                 .map_err(LoopError::BudgetLock)?;
             loop {
                 match file.try_lock() {
-                    Ok(()) => return Ok(Permit::Disk { _file: file }),
+                    Ok(()) => {
+                        return Ok(Permit::Disk {
+                            _lock: FileLock::new(file),
+                        });
+                    }
                     Err(TryLockError::Error(e)) => return Err(LoopError::BudgetLock(e)),
                     Err(TryLockError::WouldBlock) => {
                         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -436,5 +434,35 @@ impl Gate {
         Ok(Permit::Memory {
             _guard: lock.lock_owned().await,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::File;
+
+    use verona_model::id::{IdGen, SequentialIdGen};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn an_inherited_descriptor_cannot_delay_the_next_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = SequentialIdGen::new().next_id();
+        let gate = Gate {
+            root,
+            directory: Some(dir.path().to_owned()),
+        };
+        let permit = gate.acquire().await.unwrap();
+        let Permit::Disk { _lock: lock } = &permit else {
+            panic!("expected a file lock");
+        };
+        // Model a launch between fork and exec without depending on its timing.
+        let inherited = lock.file().try_clone().unwrap();
+        let next = File::open(dir.path().join(format!("{root}.budget-lock"))).unwrap();
+        assert!(matches!(next.try_lock(), Err(TryLockError::WouldBlock)));
+        drop(permit);
+        next.try_lock().unwrap();
+        drop(inherited);
     }
 }

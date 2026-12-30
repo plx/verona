@@ -2,111 +2,374 @@
 
 pub(crate) mod chat;
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeSet, sync::Arc};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::Result;
 use verona_catalog::model::Catalog;
-use verona_config::load::Config;
-use verona_core::roles::RoleProviders;
+use verona_config::{
+    env_snapshot::{BaseUrlError, EnvSnapshot},
+    load::Config,
+};
+use verona_core::{
+    controls::SessionSettings,
+    roles::{RoleError, RoleProviders, Unserved, resolver_input},
+};
 use verona_credentials::resolve::{CredentialResolver, CredentialsConfig};
 use verona_provider::adapter::ProviderAdapter;
 use verona_provider_anthropic::client::AnthropicClient;
-use verona_provider_compat::gemini::{self, GeminiClient};
+use verona_provider_compat::gemini::GeminiClient;
 use verona_provider_openai::client::OpenAiClient;
 use verona_roles::{
-    prefs::{ProviderId, SessionOverride},
-    resolve::{Availability, ModelCatalog, ProviderAvailability, Resolution, Resolver},
-    role::RoleId,
+    prefs::SessionOverride,
+    resolve::{
+        Availability, ProviderAvailability, Resolution, ResolveError, Resolver, ResolverInput,
+        SkipReason,
+    },
+};
+use verona_types::{
+    ModelId, ProviderId, RoleId,
+    endpoint::{ApiRoot, TlsOrLoopback},
+    escape::Escaped,
 };
 
-pub(crate) const SUPPORTED: [&str; 3] = [
-    verona_provider_anthropic::lower::PROVIDER,
-    verona_provider_openai::lower::PROVIDER,
-    gemini::PROVIDER,
-];
+use super::catalog::{Current, Missing};
 
-pub(crate) fn adapter(provider: &str) -> Result<Arc<dyn ProviderAdapter>> {
-    match provider {
-        "anthropic" => {
-            let mut client = AnthropicClient::new()?;
-            if let Some(base) = std::env::var_os("ANTHROPIC_BASE_URL") {
-                client = client
-                    .with_base_url(base.to_str().context("ANTHROPIC_BASE_URL must be UTF-8")?)?;
-            }
-            Ok(Arc::new(client))
+/// A provider whose transport is built into this binary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BuiltinProvider {
+    Anthropic,
+    OpenAi,
+    Google,
+}
+
+/// One row of the built-in provider table.
+struct Spec {
+    /// Registration key in configuration, credentials and the catalog.
+    id: &'static str,
+    /// The environment variable that overrides the API root.
+    base_url_var: &'static str,
+    /// The system prompt family for this provider's models.
+    prompt_family: &'static str,
+}
+
+impl BuiltinProvider {
+    /// Every built-in provider, in the default provider order.
+    pub(crate) const ALL: [Self; 3] = [Self::Anthropic, Self::OpenAi, Self::Google];
+
+    // The one table of facts about each built-in provider.
+    const fn spec(self) -> Spec {
+        match self {
+            Self::Anthropic => Spec {
+                id: ProviderId::ANTHROPIC,
+                base_url_var: "ANTHROPIC_BASE_URL",
+                prompt_family: "claude",
+            },
+            Self::OpenAi => Spec {
+                id: ProviderId::OPENAI,
+                base_url_var: "OPENAI_BASE_URL",
+                prompt_family: "gpt",
+            },
+            Self::Google => Spec {
+                id: ProviderId::GOOGLE,
+                base_url_var: "GEMINI_BASE_URL",
+                prompt_family: "generic",
+            },
         }
-        "openai" => {
-            let mut client = OpenAiClient::new()?;
-            if let Some(base) = std::env::var_os("OPENAI_BASE_URL") {
-                client = client
-                    .with_base_url(base.to_str().context("OPENAI_BASE_URL must be UTF-8")?)?;
-            }
-            Ok(Arc::new(client))
+    }
+
+    /// The provider id used in configuration, credentials and the catalog.
+    pub(crate) const fn id(self) -> &'static str {
+        self.spec().id
+    }
+
+    /// The environment variable that overrides this provider's API root.
+    pub(crate) const fn base_url_var(self) -> &'static str {
+        self.spec().base_url_var
+    }
+
+    /// The system prompt family for this provider's models.
+    pub(crate) const fn prompt_family(self) -> &'static str {
+        self.spec().prompt_family
+    }
+
+    /// The built-in provider with this id, if any.
+    pub(crate) fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|provider| provider.id() == id)
+    }
+
+    /// Build this provider's transport, honoring its base-URL variable as
+    /// the [environment snapshot](super::env_snapshot) holds it.
+    ///
+    /// Each adapter reads model capabilities from `catalog`, the session's
+    /// effective catalog, after `verona models refresh` or as a resumed
+    /// session recorded it. `None` keeps the adapter's bundled snapshot,
+    /// which only suits checking that the transport can be built.
+    pub(crate) fn adapter(
+        self,
+        catalog: Option<&Arc<Catalog>>,
+    ) -> Result<Arc<dyn ProviderAdapter>> {
+        self.adapter_in(super::env_snapshot(), catalog)
+    }
+
+    /// Build this provider's transport with the base URL from `env`, as
+    /// [`adapter`](Self::adapter) does. An empty base-URL variable counts as
+    /// unset.
+    fn adapter_in(
+        self,
+        env: &EnvSnapshot,
+        catalog: Option<&Arc<Catalog>>,
+    ) -> Result<Arc<dyn ProviderAdapter>> {
+        self.cataloged(env, catalog).map(|(client, _)| client)
+    }
+
+    /// Build the transport and the function that installs a resumed
+    /// session's catalog, retaining its endpoint and HTTP connection pool.
+    fn cataloged(
+        self,
+        env: &EnvSnapshot,
+        catalog: Option<&Arc<Catalog>>,
+    ) -> Result<(Arc<dyn ProviderAdapter>, Rebuild)> {
+        fn rebuildable<C: ProviderAdapter + Clone + 'static>(
+            client: C,
+            catalog: Option<&Arc<Catalog>>,
+            with_catalog: fn(C, Arc<Catalog>) -> C,
+        ) -> (Arc<dyn ProviderAdapter>, Rebuild) {
+            let client = match catalog {
+                Some(catalog) => with_catalog(client, Arc::clone(catalog)),
+                None => client,
+            };
+            let template = client.clone();
+            let rebuild: Rebuild =
+                Box::new(move |catalog| Arc::new(with_catalog(template.clone(), catalog)));
+            (Arc::new(client), rebuild)
         }
-        gemini::PROVIDER => {
-            let mut client = GeminiClient::new()?;
-            if let Some(base) = std::env::var_os("GEMINI_BASE_URL") {
-                client = client
-                    .with_base_url(base.to_str().context("GEMINI_BASE_URL must be UTF-8")?)?;
+        Ok(match self {
+            Self::Anthropic => {
+                let mut client = AnthropicClient::new()?;
+                if let Some(base) = env.base_url::<ApiRoot>(self.base_url_var())? {
+                    client = client.with_base_url(base)?;
+                }
+                rebuildable(client, catalog, AnthropicClient::with_catalog)
             }
-            Ok(Arc::new(client))
-        }
-        _ => bail!("no headless transport registered for this provider"),
+            Self::OpenAi => {
+                let mut client = OpenAiClient::new()?;
+                if let Some(base) = env.base_url::<ApiRoot>(self.base_url_var())? {
+                    client = client.with_base_url(base)?;
+                }
+                rebuildable(client, catalog, OpenAiClient::with_catalog)
+            }
+            Self::Google => {
+                let mut client = GeminiClient::new()?;
+                if let Some(base) = env.base_url::<TlsOrLoopback>(self.base_url_var())? {
+                    client = client.with_base_url(base)?;
+                }
+                rebuildable(client, catalog, GeminiClient::with_catalog)
+            }
+        })
     }
 }
 
+/// Why [`BuiltinProvider::adapter`] could not build `provider`'s transport,
+/// for a role-resolution trace or a report. Only the endpoint validator
+/// guarantees that its whole chain is safe there, so any other cause stays
+/// out.
+pub(crate) fn transport_failure(provider: &ProviderId, error: anyhow::Error) -> String {
+    let context = format!("invalid {provider} transport settings");
+    if error.is::<BaseUrlError>() {
+        format!("{:#}", error.context(context))
+    } else {
+        context
+    }
+}
+
+/// The ids of the built-in providers, in the default provider order.
+pub(crate) const SUPPORTED: [&str; BuiltinProvider::ALL.len()] = {
+    let mut ids = [""; BuiltinProvider::ALL.len()];
+    let mut i = 0;
+    while i < ids.len() {
+        ids[i] = BuiltinProvider::ALL[i].id();
+        i += 1;
+    }
+    ids
+};
+
+/// Rebuilds a transport for another model catalog. See
+/// [`RoleProviders::bind_catalog`].
+type Rebuild = Box<dyn Fn(Arc<Catalog>) -> Arc<dyn ProviderAdapter> + Send + Sync>;
+
+/// Why no provider can serve a role, with the model that `--model` names
+/// (#1208) or with the models that the configuration names (#1218).
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SelectModelError {
+    /// The role's priority order is empty.
+    #[error("no provider in priority order for role {}", Escaped::line(role))]
+    NoPriority { role: RoleId },
+    /// `--model` holds a provider and the id of one of its models, the form
+    /// that `verona models list` prints.
+    #[error("`--model` takes the id alone: pass `{id}` instead of `{model}`")]
+    WithProvider { id: ModelId, model: ModelId },
+    /// The catalog does not have the model under any provider.
+    #[error("the model catalog does not know `{model}`; {}", if *.removed {
+        "the user's models.json removes it"
+    } else {
+        "`verona models refresh` may add it"
+    })]
+    UnknownModel {
+        model: ModelId,
+        /// Whether the user's override file removes it.
+        removed: bool,
+        /// Set when every provider is unavailable, whatever the model.
+        #[source]
+        unavailable: Option<Box<Refused>>,
+    },
+    /// The catalog has the model, but this build and its host settings have
+    /// no transport for any provider that offers it. A refreshed catalog
+    /// lists many such providers.
+    #[error(
+        "the model catalog lists `{model}` only under providers that Verona has no transport for; \
+         `verona models refresh` may add it under another"
+    )]
+    NoTransport {
+        model: ModelId,
+        /// Set when every provider in the role's order is unavailable,
+        /// whatever the model.
+        #[source]
+        unavailable: Option<Box<Refused>>,
+    },
+    /// The catalog has the model under providers with a transport, but the
+    /// role's priority order leaves all of them out.
+    #[error(
+        "no provider in the priority order of role `{role}` offers `{model}`; \
+         the model catalog lists it under {}",
+        .providers.iter().map(ProviderId::as_str).collect::<Vec<_>>().join(", ")
+    )]
+    OutsidePriority {
+        role: RoleId,
+        model: ModelId,
+        /// The providers with a transport that have the model.
+        providers: Vec<ProviderId>,
+        /// Set when every provider in the order is unavailable, whatever the
+        /// model.
+        #[source]
+        unavailable: Option<Box<Refused>>,
+    },
+    /// Every provider in the order that has the model was refused.
+    #[error(transparent)]
+    Refused(#[from] Refused),
+    /// Without `--model`, every provider tried for the role or for a role it
+    /// falls back to was skipped.
+    #[error("{reasons}{}", .advice.map_or_default(|advice| format!("; {advice}")))]
+    Unserved {
+        /// Why each provider was skipped.
+        reasons: Unserved,
+        /// From [`Missing::advice`].
+        advice: Option<&'static str>,
+    },
+    /// The role definitions cannot be resolved for any provider, or a
+    /// resumed session pins the role to a provider that cannot serve it.
+    #[error(transparent)]
+    Resolve(#[from] ResolveError),
+}
+
+/// The providers refused for a role and model, in priority order.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "no provider can serve `{model}` for role `{role}`: {}",
+    Escaped::line(.reasons.iter().map(|(provider, reason)| format!("{provider}: {reason}")).collect::<Vec<_>>().join("; "))
+)]
+pub(crate) struct Refused {
+    role: RoleId,
+    model: ModelId,
+    reasons: Vec<(ProviderId, SkipReason)>,
+}
+
 /// A single resolution snapshot. A credential helper is evaluated at most once per provider.
+#[derive(Clone)]
 pub(crate) struct HeadlessProviders {
     pub(crate) registry: RoleProviders,
     pub(crate) secret_env: verona_credentials::environment::SecretEnvironment,
-    unavailable: BTreeMap<ProviderId, String>,
+    catalog: Arc<Catalog>,
+    /// Why `catalog` can lack a model.
+    pub(crate) missing: Missing,
 }
 
 impl HeadlessProviders {
-    pub(crate) fn load(host: &Config, catalog: Catalog, chat: &chat::Clients) -> Result<Self> {
-        let credentials = host
-            .section::<CredentialsConfig>("credentials")
-            .map_err(|_| anyhow!("invalid host credential configuration"))?
-            .unwrap_or_default();
+    /// `current` has the catalog that new sessions use.
+    pub(crate) fn load(host: &Config, current: Current, chat: &chat::Clients) -> Result<Self> {
+        let Current {
+            catalog, missing, ..
+        } = current;
+        let credentials = host.get_section::<CredentialsConfig>()?.unwrap_or_default();
         let secret_env =
             verona_credentials::environment::SecretEnvironment::from_config(&credentials);
         let resolver = CredentialResolver::new(credentials);
+        // Lowering and role resolution must agree on what each model supports.
+        let shared = Arc::new(catalog.clone());
         let mut registry = RoleProviders::new(catalog);
-        let mut unavailable = BTreeMap::new();
+        let mut rebuilds = Vec::new();
         for provider in SUPPORTED.into_iter().chain(chat.names()) {
+            let id = ProviderId::new(provider);
             let transport: Arc<dyn ProviderAdapter> = if let Some(client) = chat.client(provider) {
                 client
-            } else if let Ok(adapter) = adapter(provider) {
-                adapter
+            } else if let Some(builtin) = BuiltinProvider::from_id(provider) {
+                let (transport, rebuild) =
+                    match builtin.cataloged(super::env_snapshot(), Some(&shared)) {
+                        Ok(pair) => pair,
+                        Err(error) => {
+                            let reason = transport_failure(&id, error);
+                            registry.set_unavailable(id, reason);
+                            continue;
+                        }
+                    };
+                rebuilds.push((provider, rebuild));
+                transport
             } else {
-                unavailable.insert(
-                    provider.into(),
-                    format!("invalid {provider} transport settings"),
-                );
+                registry.set_unavailable(id, format!("invalid {provider} transport settings"));
                 continue;
             };
             if chat.anonymous(provider) {
-                registry.register(
-                    provider,
-                    transport,
-                    verona_provider::adapter::Credentials::None,
-                );
+                registry.register(id, transport, verona_provider::adapter::Credentials::None);
                 continue;
             }
-            let key = match resolver.resolve(provider) {
+            let key = match resolver.resolve(&id) {
                 Ok(key) => key,
                 Err(error) => {
-                    unavailable.insert(provider.into(), error.to_string());
+                    registry.set_no_key(id, &error);
                     continue;
                 }
             };
-            registry.register_resolved(provider, transport, key);
+            registry.register_resolved(id, transport, key);
+        }
+        // All the sessions of an engine share these transports. A session it
+        // resumes swaps in the catalog it recorded, and the built-in clients
+        // follow.
+        for (provider, rebuild) in rebuilds {
+            registry.bind_catalog(provider, rebuild);
         }
         Ok(Self {
             registry,
             secret_env,
-            unavailable,
+            catalog: shared,
+            missing,
         })
+    }
+
+    /// The same providers with the catalog that a resumed session recorded,
+    /// which a refresh never changes.
+    pub(crate) fn with_recorded(&self, catalog: Arc<Catalog>) -> Self {
+        let mut providers = self.clone();
+        providers.registry.set_catalog(Arc::clone(&catalog));
+        providers.catalog = catalog;
+        providers.missing = Missing::default();
+        providers
+    }
+
+    /// The same providers for an error that a client of `verona serve` reads,
+    /// which must not have the path of a key file or of a credential helper.
+    pub(crate) fn with_client_reasons(&self) -> Self {
+        let mut providers = self.clone();
+        providers.registry = self.registry.with_client_reasons();
+        providers
     }
 
     /// Select the startup transport against the same role and model the engine will pin.
@@ -114,54 +377,168 @@ impl HeadlessProviders {
         &self,
         config: &Config,
         role: &RoleId,
-        model: Option<&str>,
+        model: Option<&ModelId>,
     ) -> Result<Resolution> {
-        let mut input = verona_roles::config::load_roles(config)?.input;
-        let resolve = |input: &_| Resolver::new(input, self, &self.registry).resolve(role);
-        let result = if let Some(model) = model {
-            let model = model.into();
-            let (order, _) = input.priority.for_role(role);
-            // When an ID is cataloged, only its providers can serve it. A custom
-            // deployment can still serve an uncataloged ID under normal role checks.
-            let known = order
-                .iter()
-                .any(|p| self.registry.model_info(p, &model).is_some());
-            let candidates: Vec<_> = order
-                .iter()
-                .filter(|p| !known || self.registry.model_info(p, &model).is_some())
-                .cloned()
-                .collect();
-            let mut last_error = None;
-            for provider in candidates {
-                input
-                    .overrides
-                    .insert(role.clone(), SessionOverride::new(provider, model.clone()));
-                match resolve(&input) {
-                    Ok(choice) => return Ok(choice),
-                    Err(err) => last_error = Some(err),
-                }
-            }
-            Err(last_error
-                .with_context(|| format!("no provider in priority order for role {role}"))?)
-        } else {
-            resolve(&input)
+        let input = verona_roles::config::load_roles(config)?.input;
+        Ok(match model {
+            Some(model) => self.select_model(input, role, model)?,
+            None => self.resolve(&input, role)?,
+        })
+    }
+
+    /// Select the transport of a resumed session from the settings and pins
+    /// that it recorded. Call it on [`with_recorded`](Self::with_recorded) for
+    /// a session that recorded a catalog.
+    pub(crate) fn resume(&self, settings: &SessionSettings) -> Result<Resolution> {
+        let role = settings.role();
+        match self.registry.candidates(settings, role) {
+            Ok(candidates) => Ok(candidates.primary),
+            // The resolver's own error leaves out most of the reasons, so
+            // resolve again to give each of them.
+            Err(RoleError::Resolve(_)) => Ok(self.resolve(&resolver_input(settings)?, role)?),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Resolve `role`, or say why each provider that was tried was skipped.
+    fn resolve(
+        &self,
+        input: &ResolverInput,
+        role: &RoleId,
+    ) -> Result<Resolution, SelectModelError> {
+        let trace = match Resolver::new(input, self, &self.registry).resolve(role) {
+            Ok(choice) => return Ok(choice),
+            Err(ResolveError::Unresolved { trace, .. }) => trace,
+            Err(
+                error @ (ResolveError::UnknownRole { .. }
+                | ResolveError::FallbackCycle { .. }
+                | ResolveError::OverrideRejected { .. }),
+            ) => return Err(error.into()),
         };
-        result.map_err(|err| {
-            let reasons = self.unavailable_reasons();
-            if reasons.is_empty() {
-                anyhow!(err)
-            } else {
-                anyhow!("{err}: {reasons}")
+        let reasons = self.registry.unserved(input, role, &trace);
+        Err(if reasons.is_empty() {
+            SelectModelError::NoPriority { role: role.clone() }
+        } else {
+            SelectModelError::Unserved {
+                advice: self.missing.advice(reasons.reasons()),
+                reasons,
             }
         })
     }
 
-    pub(crate) fn unavailable_reasons(&self) -> String {
-        self.unavailable
-            .values()
+    /// Pin `role` to the first provider in its priority order that can serve
+    /// `model`.
+    fn select_model(
+        &self,
+        mut input: ResolverInput,
+        role: &RoleId,
+        model: &ModelId,
+    ) -> Result<Resolution, SelectModelError> {
+        let holders: BTreeSet<_> = self
+            .catalog
+            .providers()
+            .filter(|&provider| self.catalog.get(provider, model).is_some())
+            .collect();
+        let (order, _) = input.priority.for_role(role);
+        // When an ID is cataloged, only its providers can serve it. A custom
+        // deployment can still serve an uncataloged ID under normal role checks.
+        let known = order.iter().any(|provider| holders.contains(provider));
+        let mut tried = BTreeSet::new();
+        let mut reasons = Vec::new();
+        for provider in order
+            .iter()
+            .filter(|&p| (!known || holders.contains(p)) && tried.insert(p))
+        {
+            input.overrides.insert(
+                role.clone(),
+                SessionOverride::new(provider.clone(), model.clone()),
+            );
+            match Resolver::new(&input, self, &self.registry).resolve(role) {
+                Ok(choice) => return Ok(choice),
+                Err(ResolveError::OverrideRejected {
+                    provider, reason, ..
+                }) => {
+                    // Without the policy this provider would get an
+                    // uncataloged model, so no other one gets it instead.
+                    let settled = !known && reason.is_data_policy();
+                    reasons.push((provider, reason));
+                    if settled {
+                        break;
+                    }
+                }
+                // The role itself is at fault, so no other provider would help.
+                Err(
+                    error @ (ResolveError::UnknownRole { .. }
+                    | ResolveError::FallbackCycle { .. }
+                    | ResolveError::Unresolved { .. }),
+                ) => return Err(error.into()),
+            }
+        }
+        if reasons.is_empty() {
+            return Err(SelectModelError::NoPriority { role: role.clone() });
+        }
+        let none_available = reasons
+            .iter()
+            .all(|(_, reason)| matches!(reason, SkipReason::Unavailable { .. }));
+        let refused = Refused {
+            role: role.clone(),
+            model: model.clone(),
+            reasons,
+        };
+        // A policy refuses an uncataloged model that the role itself would take.
+        if known || refused.reasons.iter().any(|(_, r)| r.is_data_policy()) {
+            return Err(refused.into());
+        }
+        // An available provider refuses an uncataloged model only because the
+        // role has requirements. The others would then refuse it with a key
+        // too, so why they are unavailable helps only when all of them are.
+        let unavailable = none_available.then(|| Box::new(refused));
+        let model = model.clone();
+        // Adding a provider without a transport to the order would not help.
+        let providers: Vec<_> = holders
+            .iter()
+            .copied()
+            .filter(|&provider| self.has_transport(provider))
             .cloned()
-            .collect::<Vec<_>>()
-            .join("; ")
+            .collect();
+        Err(if !providers.is_empty() {
+            SelectModelError::OutsidePriority {
+                role: role.clone(),
+                model,
+                providers,
+                unavailable,
+            }
+        } else if let Some(id) = self.without_provider(&model) {
+            // Checked before `NoTransport`: a refreshed catalog also lists
+            // gateways whose own model ids have this form.
+            SelectModelError::WithProvider { id, model }
+        } else if holders.is_empty() {
+            SelectModelError::UnknownModel {
+                removed: self.missing.removed(&model),
+                model,
+                unavailable,
+            }
+        } else {
+            SelectModelError::NoTransport { model, unavailable }
+        })
+    }
+
+    /// The model's id alone, if `model` is `provider/id` and the catalog has
+    /// that id under that provider.
+    fn without_provider(&self, model: &ModelId) -> Option<ModelId> {
+        self.catalog.providers().find_map(|provider| {
+            let id = model
+                .as_str()
+                .strip_prefix(provider.as_str())?
+                .strip_prefix('/')?;
+            self.catalog.get(provider, id).map(|_| ModelId::new(id))
+        })
+    }
+
+    /// Whether [`load`](Self::load) considered `provider`, even if its
+    /// credentials or settings then made it unavailable.
+    fn has_transport(&self, provider: &ProviderId) -> bool {
+        self.registry.get(provider).is_some() || self.registry.unavailable(provider).is_some()
     }
 }
 
@@ -172,11 +549,110 @@ impl ProviderAvailability for HeadlessProviders {
         } else {
             Availability::Unavailable {
                 reason: self
-                    .unavailable
-                    .get(provider)
-                    .cloned()
-                    .unwrap_or_else(|| "no headless transport registered for this provider".into()),
+                    .registry
+                    .unavailable(provider)
+                    .unwrap_or("no headless transport registered for this provider")
+                    .into(),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_table_names_each_provider_by_its_adapter_id_and_base_url_variable() {
+        assert_eq!(
+            SUPPORTED,
+            [
+                verona_types::ANTHROPIC_ADAPTER.as_str(),
+                verona_types::OPENAI_ADAPTER.as_str(),
+                verona_types::GOOGLE_ADAPTER.as_str(),
+            ]
+        );
+        let rows: Vec<_> = BuiltinProvider::ALL
+            .into_iter()
+            .map(|p| (p.id(), p.base_url_var(), p.prompt_family()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("anthropic", "ANTHROPIC_BASE_URL", "claude"),
+                ("openai", "OPENAI_BASE_URL", "gpt"),
+                ("google", "GEMINI_BASE_URL", "generic"),
+            ]
+        );
+        for provider in BuiltinProvider::ALL {
+            assert_eq!(BuiltinProvider::from_id(provider.id()), Some(provider));
+        }
+        assert_eq!(BuiltinProvider::from_id("chat"), None);
+    }
+
+    #[test]
+    fn only_gemini_requires_https_for_a_remote_provider_root() {
+        let vars = BuiltinProvider::ALL.map(BuiltinProvider::base_url_var);
+        let env =
+            EnvSnapshot::from_pairs(vars.map(|var| (var, "http://gateway.example/v1")), &vars);
+        for provider in [BuiltinProvider::Anthropic, BuiltinProvider::OpenAi] {
+            assert!(provider.adapter_in(&env, None).is_ok());
+        }
+        let Err(error) = BuiltinProvider::Google.adapter_in(&env, None) else {
+            panic!("Google accepted remote HTTP");
+        };
+        assert!(format!("{error:#}").contains("GEMINI_BASE_URL"));
+        assert!(matches!(
+            error.downcast_ref::<BaseUrlError>(),
+            Some(BaseUrlError::Invalid {
+                source: verona_types::InvalidEndpoint::HttpsRequiredOffLoopback,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn google_uses_a_supplied_catalog_instead_of_the_bundled_snapshot() {
+        let provider = BuiltinProvider::Google;
+        let var = provider.base_url_var();
+        let env = EnvSnapshot::from_pairs([(var, "")], &[var]);
+        let gemma = ModelId::from("gemma-4-31b-it");
+        let bundled = provider.adapter_in(&env, None).unwrap();
+        assert!(!bundled.capabilities(&gemma).documents);
+        // The model is absent from this snapshot, so the unknown-model
+        // fallback permits inline documents.
+        let supplied = provider.adapter_in(&env, Some(&Arc::default())).unwrap();
+        assert!(supplied.capabilities(&gemma).documents);
+    }
+
+    #[test]
+    fn each_transport_reads_its_base_url_from_the_snapshot_and_an_empty_one_counts_as_unset() {
+        let vars = BuiltinProvider::ALL.map(BuiltinProvider::base_url_var);
+        let empty = EnvSnapshot::from_pairs(vars.map(|var| (var, "")), &vars);
+        let invalid = EnvSnapshot::from_pairs(vars.map(|var| (var, "file:///fixture")), &vars);
+        for provider in BuiltinProvider::ALL {
+            assert!(provider.adapter_in(&empty, None).is_ok(), "{provider:?}");
+            assert!(provider.adapter_in(&invalid, None).is_err(), "{provider:?}");
+            // Only the provider's own variable applies to it.
+            let others = EnvSnapshot::from_pairs(
+                vars.into_iter()
+                    .filter(|&var| var != provider.base_url_var())
+                    .map(|var| (var, "file:///fixture")),
+                &vars,
+            );
+            assert!(provider.adapter_in(&others, None).is_ok(), "{provider:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_base_url_that_is_not_unicode_names_its_variable() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        let var = BuiltinProvider::OpenAi.base_url_var();
+        let env = EnvSnapshot::from_pairs([(OsStr::new(var), OsStr::from_bytes(b"\xff"))], &[var]);
+        let Err(err) = BuiltinProvider::OpenAi.adapter_in(&env, None) else {
+            panic!("a base URL that is not Unicode was accepted");
+        };
+        assert_eq!(err.to_string(), "OPENAI_BASE_URL must be UTF-8");
     }
 }

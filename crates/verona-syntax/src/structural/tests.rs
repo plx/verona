@@ -28,7 +28,7 @@ fn variadic_captures_outermost_matches_and_explicit_failures() {
     let s = "old(old(1), 2)\nold(3)\n";
     assert!(matches!(
         q.plan(s, "new($$$ARGS)", false, 1024),
-        Err(Error::Ambiguous)
+        Err(StructuralError::Ambiguous)
     ));
     let edits = q.plan(s, "new($$$ARGS)", true, 1024).unwrap();
     assert_eq!(edits.len(), 2);
@@ -36,20 +36,23 @@ fn variadic_captures_outermost_matches_and_explicit_failures() {
     assert_eq!(edits[1].text, "new(3)");
     assert!(matches!(
         q.plan(s, "new($Y)", true, 1024),
-        Err(Error::Unbound)
+        Err(StructuralError::Unbound)
     ));
-    assert!(matches!(q.plan(s, "new(", true, 1024), Err(Error::Syntax)));
+    assert!(matches!(
+        q.plan(s, "new(", true, 1024),
+        Err(StructuralError::Syntax)
+    ));
     assert!(matches!(
         q.plan(s, "new($$$ARGS)", true, 5),
-        Err(Error::Limit)
+        Err(StructuralError::Limit)
     ));
     assert!(matches!(
         q.plan("old(1)\nif", "new($$$ARGS)", true, 1024),
-        Err(Error::Syntax)
+        Err(StructuralError::Syntax)
     ));
     assert!(matches!(
         q.plan("another(1)", "x", true, 1024),
-        Err(Error::NoMatch)
+        Err(StructuralError::NoMatch)
     ));
     assert!(Query::new(Language::Python, "").is_err());
 }
@@ -60,17 +63,17 @@ fn mismatched_capture_shapes_never_erase_arguments() {
     let list = Query::new(Language::Python, "old($$$V)").unwrap();
     assert!(matches!(
         single.plan("old(1)", "new($$$V)", false, 256),
-        Err(Error::Unbound)
+        Err(StructuralError::Unbound)
     ));
     assert!(matches!(
         list.plan("old(1,2)", "new($V)", false, 256),
-        Err(Error::Unbound)
+        Err(StructuralError::Unbound)
     ));
     let empty = list.plan("old()", "new($$$V)", false, 256).unwrap();
     assert_eq!(empty[0].text, "new()");
     assert!(matches!(
         single.plan("old(1234)", "new($V, $V, $V)", false, 10),
-        Err(Error::Limit)
+        Err(StructuralError::Limit)
     ));
 }
 
@@ -82,7 +85,27 @@ fn literal_unicode_identifiers_are_not_wildcards_and_deep_patterns_fail() {
     assert_eq!(ranges.len(), 1);
     assert_eq!(&source[ranges[0].clone()], "µA(2)");
     let nested = format!("{}1{}", "a(".repeat(170), ")".repeat(170));
-    assert!(Query::new(Language::Python, &nested).is_err());
+    let error = Query::new(Language::Python, &nested).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "could not parse the structural pattern: pattern nesting exceeds 128"
+    );
+}
+
+#[test]
+fn a_refused_pattern_says_whether_it_is_a_lone_sequence_or_several_nodes() {
+    for language in [Language::Rust, Language::Python] {
+        assert!(matches!(
+            Query::new(language, "$$$ARGS"),
+            Err(StructuralError::LoneSequence)
+        ));
+        for several in ["", "a; b"] {
+            assert!(matches!(
+                Query::new(language, several),
+                Err(StructuralError::Pattern)
+            ));
+        }
+    }
 }
 
 proptest! {

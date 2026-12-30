@@ -1,0 +1,21 @@
+//! Invalid declarations are errors even without any logging calls (#1060).
+use __FACADE__::Loggable;
+
+#[derive(Loggable)] #[loggable(structural, transparent)] struct Modes(u8); //~ - choose one mode
+#[derive(Loggable)] #[loggable(transparent)] struct Pair(u8, u8); //~ - transparent requires a one-field struct
+#[derive(Loggable)] #[loggable(transparent)] enum NotStruct { One(u8) } //~ - transparent requires a one-field struct
+#[derive(Loggable)] #[loggable(private)] #[loggable(public)] struct Conflict; //~ - choose one visibility
+#[derive(Loggable)] #[loggable(mask, mask)] struct Repeated; //~ - choose one strategy
+#[derive(Loggable)] #[loggable(skip)] struct Container; //~ - skip is only for fields
+#[derive(Loggable)] #[loggable(debug)] struct Unknown; //~ - unsupported loggable option
+#[derive(Loggable)] #[loggable(correlate, reason = "Whole object")] struct All { n: u8 } //~ - cannot correlate a structure
+#[derive(Loggable)] struct NoOverride(#[loggable(private)] u8); //~ - put transparent overrides on the type
+#[derive(Loggable)] struct WrongMode { #[loggable(transparent)] a: u8 } //~ - only on the type
+#[derive(Loggable)] struct Skipped { #[loggable(skip, sensitive)] a: u8 } //~ - skip must appear alone
+#[derive(Loggable)] struct Duplicate { #[loggable(reason = "one", reason = "two")] n: u8 } //~ - supply one reason
+#[derive(Loggable)] struct Blank { #[loggable(public, reason = " \t")] s: String } //~ - nonblank
+#[derive(Loggable)] #[loggable(public, reason = concat!("x"))] struct Dynamic(String); //~ - string literal
+#[derive(Loggable)] enum Choice { #[loggable(skip)] Hidden } //~ - variant attributes are unsupported
+#[derive(Loggable)] union Untagged { a: u8, b: i8 } //~ - cannot derive Loggable for unions
+
+fn main() {}

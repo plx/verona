@@ -20,7 +20,6 @@ pub mod message;
 pub mod operation;
 pub mod outcome;
 pub mod policy;
-pub mod policy_api;
 pub mod pressure;
 pub mod proposal;
 pub mod rebuild;
@@ -31,6 +30,8 @@ pub mod rewind;
 pub mod scope;
 pub mod session;
 pub mod state;
+#[cfg(test)]
+pub(crate) mod testing;
 pub mod transition;
 pub mod tree;
 pub mod unwind;

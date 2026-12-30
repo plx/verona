@@ -1,23 +1,33 @@
 //! Replay two native Gemini streams through the production adapter (#158).
 //! Synthetic tool exchange. No remote account, captured user data or live key.
 
+#![cfg(test)]
+
 use futures::{StreamExt, TryStreamExt};
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+use verona_catalog::model::{Catalog, Modality};
 use verona_content::{
-    block::{ContentBlock, ToolResultBlock},
+    block::{
+        Citation, CitationTarget, ContentBlock, DocumentBlock, ImageBlock, MediaSource,
+        NativePayload, ServerToolCallBlock, ServerToolResultBlock, TextBlock, ToolCallBlock,
+        ToolResultBlock,
+    },
     item::{Item, Role},
 };
 use verona_provider::{
-    adapter::{CancelToken, Change, Credentials, LoweredRequest, ProviderAdapter, Secret},
-    error::ProviderError,
+    adapter::{AdapterInfo, Change, Credentials, LoweredRequest, ProviderAdapter},
+    error::{ErrorDetail, LowerError, ProviderError},
     event::{DecodedResponse, ResponseAccumulator, StopReason},
     http::{HttpConfig, ProxyConfig},
     request::{
-        CanonicalRequest, Provenance, ReasoningControls, ReasoningEffort, RequestItem, SystemBlock,
-        ToolChoice, ToolDefinition,
+        CanonicalRequest, Provenance, ReasoningControls, RequestItem, SystemBlock, ToolChoice,
+        ToolDefinition,
     },
 };
-use verona_provider_compat::gemini::GeminiClient;
+use verona_provider_compat::gemini::{self, GeminiClient};
+use verona_types::secret::Secret;
+use verona_types::{BilledTokens, MediaType, ReasoningEffort};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{header, method, path, query_param},
@@ -62,7 +72,7 @@ fn question() -> CanonicalRequest {
         effort: Some(ReasoningEffort::High),
         ..Default::default()
     });
-    req.output.max_output_tokens = Some(768);
+    req.output.max_output_tokens = Some(BilledTokens::new(768));
     req.tool_choice = ToolChoice::Tool {
         name: "read".into(),
     };
@@ -88,7 +98,7 @@ async fn answer(
     request: LoweredRequest,
 ) -> Result<DecodedResponse, ProviderError> {
     let mut response = ResponseAccumulator::new();
-    let mut stream = adapter.stream(request, key(), CancelToken::new());
+    let mut stream = adapter.stream(request, key(), CancellationToken::new());
     while let Some(event) = stream.try_next().await? {
         response.apply(&event).expect("canonical event sequence");
     }
@@ -142,10 +152,10 @@ async fn native_tool_exchange_replays_only_bound_originals_and_exact_frozen_byte
     assert_first_request(&prepared, &body);
     let first = answer(&adapter, prepared.clone()).await.unwrap();
     assert_eq!(first.stop, Some(StopReason::ToolUse));
-    assert_eq!(first.usage.input_tokens, Some(81));
-    assert_eq!(first.usage.total_input_tokens(), 105);
-    assert_eq!(first.usage.output_tokens, Some(25));
-    assert_eq!(first.usage.reasoning_tokens, Some(6));
+    assert_eq!(first.usage.input_tokens, Some(BilledTokens::new(81)));
+    assert_eq!(first.usage.total_input_tokens(), BilledTokens::new(105));
+    assert_eq!(first.usage.output_tokens, Some(BilledTokens::new(25)));
+    assert_eq!(first.usage.reasoning_tokens, Some(BilledTokens::new(6)));
     assert_eq!(
         first
             .blocks
@@ -271,7 +281,7 @@ async fn invalid_requests_and_cancellation_never_reach_the_server() {
     let adapter = client(&server);
     let req = question();
     let prepared = adapter.lower(&req).unwrap();
-    let cancel = CancelToken::new();
+    let cancel = CancellationToken::new();
     cancel.cancel();
     assert!(matches!(
         adapter.stream(prepared.clone(), key(), cancel).next().await,
@@ -279,11 +289,30 @@ async fn invalid_requests_and_cancellation_never_reach_the_server() {
     ));
     assert!(matches!(
         adapter
-            .stream(prepared.clone(), Credentials::None, CancelToken::new())
+            .stream(
+                prepared.clone(),
+                Credentials::None,
+                CancellationToken::new()
+            )
             .next()
             .await,
         Some(Err(ProviderError::Auth(_)))
     ));
+    for (unusable, reason) in [
+        ("private\nkey", "failed to parse header value"),
+        ("", "blank credential"),
+    ] {
+        let unusable = Credentials::ApiKey(Secret::new(unusable));
+        let refused = adapter
+            .stream(prepared.clone(), unusable, CancellationToken::new())
+            .next()
+            .await;
+        let message = format!("the Gemini API key is not a valid header value: {reason}");
+        assert_eq!(
+            refused,
+            Some(Err(ProviderError::Auth(ErrorDetail::new(message))))
+        );
+    }
     let mut modified = prepared;
     modified
         .headers
@@ -307,8 +336,291 @@ async fn invalid_requests_and_cancellation_never_reach_the_server() {
 }
 
 #[test]
+fn api_root_accepts_loopback_http_and_refuses_remote_http() {
+    let adapter = GeminiClient::new().unwrap();
+    for root in [
+        "http://127.0.0.2/v1beta",
+        "http://LOCALHOST",
+        "http://[::1]",
+    ] {
+        adapter.clone().with_base_url(root).expect(root);
+    }
+    for root in [
+        "http://localhost.example",
+        "http://192.0.2.1",
+        "https://example.org#private",
+    ] {
+        let error = adapter.clone().with_base_url(root).unwrap_err();
+        assert!(!format!("{error:?}").contains("private"));
+    }
+}
+
+#[test]
+fn bundled_gemma_declares_images_and_refuses_pdf_attachments() {
+    let client = GeminiClient::new().unwrap();
+    for id in ["gemma-4-26b-a4b-it", "gemma-4-31b-it"] {
+        let mut request = CanonicalRequest::new(id);
+        let capabilities = client.capabilities(&request.model);
+        assert!(capabilities.images && !capabilities.documents, "{id}");
+        request
+            .items
+            .push(RequestItem::new("pdf", Item::user(vec![pdf(None)])));
+        let error = client.lower(&request).unwrap_err();
+        assert!(error.to_string().contains("PDF input"), "{error}");
+    }
+}
+
+fn inline(media_type: MediaType) -> MediaSource {
+    MediaSource::Base64 {
+        media_type,
+        data: "YQ==".into(),
+    }
+}
+
+fn pdf(title: Option<&str>) -> ContentBlock {
+    DocumentBlock {
+        source: inline(MediaType::new("Application/PDF; name=manual.pdf").unwrap()),
+        title: title.map(str::to_owned),
+        context: None,
+        enable_citations: false,
+    }
+    .into()
+}
+
+fn with_part(block: ContentBlock, nested: bool) -> CanonicalRequest {
+    let mut request = question();
+    if nested {
+        let call = ToolCallBlock::new("call", "read", json!({}));
+        let result = ToolResultBlock::new("call", vec![block]);
+        request
+            .items
+            .push(RequestItem::new("call", Item::assistant(vec![call.into()])));
+        request
+            .items
+            .push(RequestItem::new("result", Item::user(vec![result.into()])));
+    } else {
+        request.items[0].item.content.push(block);
+    }
+    request
+}
+
+fn catalog_with(input: Modality) -> std::sync::Arc<Catalog> {
+    let bundled = verona_catalog::snapshot::bundled().unwrap();
+    let mut model = bundled.get("google", MODEL).unwrap().clone();
+    model.modalities.input = vec![Modality::Text, input];
+    Catalog::new(None, [model]).unwrap().into()
+}
+
+#[test]
+fn gemini_debug_summarizes_the_session_catalog() {
+    let client = GeminiClient::new()
+        .unwrap()
+        .with_catalog(catalog_with(Modality::Image));
+    let summary = format!("{client:?}");
+    assert!(!summary.contains(MODEL));
+    assert!(summary.contains("catalog_models: 1"));
+}
+
+#[test]
+fn native_media_policy_covers_user_parts_and_function_results() {
+    let client = GeminiClient::new().unwrap();
+    let image: ContentBlock = ImageBlock {
+        source: inline(MediaType::IMAGE_PNG),
+    }
+    .into();
+    let text: ContentBlock = DocumentBlock {
+        source: MediaSource::Text {
+            media_type: MediaType::TEXT_PLAIN,
+            text: "plain document".into(),
+        },
+        title: None,
+        context: None,
+        enable_citations: false,
+    }
+    .into();
+    for images in [true, false] {
+        let adapter = client.clone().with_catalog(catalog_with(if images {
+            Modality::Image
+        } else {
+            Modality::Pdf
+        }));
+        let caps = adapter.capabilities(&MODEL.into());
+        assert_eq!((caps.images, caps.documents), (images, !images));
+        for nested in [true, false] {
+            let (accepted, refused, reason) = if images {
+                (image.clone(), pdf(Some("manual.pdf")), "PDF input")
+            } else {
+                (pdf(None), image.clone(), "image input")
+            };
+            let (_, body) = lower(&adapter, &with_part(accepted, nested));
+            assert!(body.to_string().contains("inlineData"));
+            let error = adapter.lower(&with_part(refused, nested)).unwrap_err();
+            assert!(error.to_string().contains(reason), "{error}");
+            let (_, body) = lower(&adapter, &with_part(text.clone(), nested));
+            assert!(body.to_string().contains("plain document"));
+            assert!(!body.to_string().contains("inlineData"));
+        }
+        let error = adapter
+            .lower(&with_part(pdf(Some("private.pdf")), false))
+            .unwrap_err();
+        let reason = if images {
+            "PDF input"
+        } else {
+            "document title"
+        };
+        assert!(error.to_string().contains(reason), "{error}");
+        assert!(!error.to_string().contains("private.pdf"));
+    }
+    let unknown = client.with_catalog(Catalog::default().into());
+    let caps = unknown.capabilities(&MODEL.into());
+    assert!(caps.images && caps.documents);
+    lower(&unknown, &with_part(image, false));
+    lower(&unknown, &with_part(pdf(None), true));
+    let error = unknown
+        .lower(&with_part(pdf(Some("manual.pdf")), true))
+        .unwrap_err();
+    assert!(error.to_string().contains("annotation"), "{error}");
+}
+
+#[test]
+fn another_providers_search_is_omitted_and_the_text_that_cites_it_stays() {
+    let search = |provider: &str| {
+        [
+            ContentBlock::from(ServerToolCallBlock {
+                provider: provider.into(),
+                id: "srvtoolu_1".into(),
+                name: "web_search".into(),
+                input: json!({"query":"greeting"}),
+                caller: None,
+            }),
+            ContentBlock::from(ServerToolResultBlock {
+                provider: provider.into(),
+                call_id: "srvtoolu_1".into(),
+                result_type: "web_search_tool_result".into(),
+                content: json!([{"title":"Greetings"}]),
+                caller: None,
+            }),
+        ]
+    };
+    let adapter = GeminiClient::new().unwrap();
+    let mut answer = search("anthropic").to_vec();
+    answer.push(
+        TextBlock {
+            text: "A greeting is polite.".into(),
+            citations: vec![Citation {
+                target: CitationTarget::Url {
+                    url: "https://example.org/greetings".into(),
+                },
+                cited_text: None,
+                title: None,
+                native: None,
+            }],
+            // Another provider's label is not sent, and is no omission (#1268).
+            native: Some(NativePayload {
+                provider: "openai".into(),
+                value: json!({"phase":"final_answer"}),
+            }),
+        }
+        .into(),
+    );
+    answer.push(ToolCallBlock::new("c1", "read", json!({"path":"greeting.txt"})).into());
+    let result = ToolResultBlock::new("c1", vec![ContentBlock::text("Hello.")]);
+    let mut request = question();
+    request.items.extend([
+        RequestItem::new("a1", Item::assistant(search("anthropic").to_vec())),
+        RequestItem::new("q2", Item::text(Role::User, "Go on.")),
+        RequestItem::new("a2", Item::assistant(answer)),
+        RequestItem::new("r2", Item::user(vec![result.into()])),
+    ]);
+    let (prepared, body) = lower(&adapter, &request);
+    // `a1` held nothing else, so the two questions around it meet.
+    let history = json!([
+        {"role":"user","parts":[{"text":"Read greeting.txt."},{"text":"Go on."}]},
+        {"role":"model","parts":[
+            {"text":"A greeting is polite."},
+            {"functionCall":{"id":"c1","name":"read","args":{"path":"greeting.txt"}}},
+        ]},
+        {"role":"user","parts":[
+            {"functionResponse":{"id":"c1","name":"read","response":{"output":"Hello."}}},
+        ]},
+    ]);
+    assert_eq!(body["contents"], history);
+    let omissions: Vec<_> = prepared
+        .transformations
+        .iter()
+        .map(|t| match &t.change {
+            Change::Omitted { reason } => (t.source.as_str(), t.block, reason.as_str()),
+            other => panic!("unexpected change {other:?}"),
+        })
+        .collect();
+    let call = "anthropic server tool call; only that provider can read it";
+    let found = "anthropic server tool result; only that provider can read it";
+    let citations = "citations with no Gemini form; the text was sent without them";
+    assert_eq!(
+        omissions,
+        [
+            ("a1", Some(0), call),
+            ("a1", Some(1), found),
+            ("a2", Some(0), call),
+            ("a2", Some(1), found),
+            ("a2", Some(2), citations),
+        ]
+    );
+    // Vertex lowers through the same function.
+    let vertex = gemini::lower_request(AdapterInfo::new("vertex", "1"), &request).unwrap();
+    assert_eq!(vertex.transformations, prepared.transformations);
+
+    // This adapter makes no such block, so one of its own is a bug.
+    for block in search("google") {
+        let mut request = question();
+        let item = RequestItem::new("a", Item::assistant(vec![block]));
+        request.items.push(item);
+        assert!(matches!(
+            adapter.lower(&request),
+            Err(LowerError::Unsupported { what })
+                if what == "unsupported Gemini content block or annotation"
+        ));
+    }
+}
+
+#[tokio::test]
+async fn a_catalog_change_keeps_frozen_gemini_bytes_dispatchable() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(ANSWER, "text/event-stream"))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let adapter = client(&server).with_catalog(catalog_with(Modality::Pdf));
+    let request = with_part(pdf(None), false);
+    let (frozen, _) = lower(&adapter, &request);
+    assert_eq!(frozen.adapter.version, "gemini-generate-content-v2");
+    // The transport profile still writes the original untitled PDF bytes.
+    let mut original = frozen.adapter.clone();
+    original.version = "gemini-generate-content-v1".into();
+    let old = gemini::lower_request(original, &request).unwrap();
+    assert_eq!(old.body, frozen.body);
+    let changed = adapter.with_catalog(catalog_with(Modality::Image));
+    assert!(changed.lower(&request).is_err());
+    answer(&changed, frozen.clone()).await.unwrap();
+    answer(&changed, old.clone()).await.unwrap();
+    let mut unknown = old.clone();
+    unknown.adapter.version = "gemini-generate-content-v99".into();
+    let mut foreign = old;
+    foreign.adapter.id = "other".into();
+    for invalid in [unknown, foreign] {
+        assert!(matches!(
+            answer(&changed, invalid).await,
+            Err(ProviderError::InvalidRequest(_))
+        ));
+    }
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests.iter().all(|sent| sent.body == frozen.body));
+}
+
+#[test]
 fn lowering_maps_native_controls_media_and_cache_evidence() {
-    use verona_content::block::{DocumentBlock, ImageBlock, MediaSource};
     use verona_provider::request::CacheBreakpoint;
     let adapter = GeminiClient::new().unwrap();
     let mut request = question();
@@ -316,19 +628,15 @@ fn lowering_maps_native_controls_media_and_cache_evidence() {
     request.output.stop_sequences = vec!["<done>".into()];
     request.output_schema = Some(json!({"type":"object","properties":{"value":{"type":"string"}}}));
     request.tool_choice = ToolChoice::None;
-    let inline = |mime: &str| MediaSource::Base64 {
-        media_type: mime.to_owned(),
-        data: "YQ==".into(),
-    };
     request.items[0].item.content.push(
         ImageBlock {
-            source: inline("image/png"),
+            source: inline(MediaType::IMAGE_PNG),
         }
         .into(),
     );
     request.items[0].item.content.push(
         DocumentBlock {
-            source: inline("application/pdf"),
+            source: inline(MediaType::APPLICATION_PDF),
             title: None,
             context: None,
             enable_citations: false,
@@ -359,7 +667,7 @@ fn lowering_maps_native_controls_media_and_cache_evidence() {
     request.model = "gemini-2.5-flash-lite".into();
     assert!(adapter.lower(&request).is_err());
     request.reasoning = Some(ReasoningControls {
-        budget_tokens: Some(512),
+        budget_tokens: Some(BilledTokens::new(512)),
         ..Default::default()
     });
     let (_, body) = lower(&adapter, &request);
@@ -370,6 +678,81 @@ fn lowering_maps_native_controls_media_and_cache_evidence() {
     request.parallel_tool_calls = Some(false);
     request.tool_choice = ToolChoice::Required;
     assert!(adapter.lower(&request).is_err());
+}
+
+#[test]
+fn a_token_cap_too_wide_for_the_api_is_refused_not_truncated() {
+    type SetCap = fn(&mut CanonicalRequest, BilledTokens);
+    let fields: [(&str, &str, SetCap); 2] = [
+        (
+            "maxOutputTokens",
+            "/generationConfig/maxOutputTokens",
+            |request, cap| request.output.max_output_tokens = Some(cap),
+        ),
+        (
+            "thinkingBudget",
+            "/generationConfig/thinkingConfig/thinkingBudget",
+            |request, cap| {
+                request.reasoning = Some(ReasoningControls {
+                    budget_tokens: Some(cap),
+                    ..Default::default()
+                });
+            },
+        ),
+    ];
+    let adapter = GeminiClient::new().unwrap();
+    // Vertex lowers through this entry point.
+    let vertex = |request: &CanonicalRequest| {
+        gemini::lower_request(AdapterInfo::new("vertex", "test"), request)
+    };
+    for (field, pointer, set) in fields {
+        let mut request = question();
+        request.model = "gemini-2.5-flash".into();
+        request.reasoning = None;
+
+        let largest = i32::MAX.unsigned_abs();
+        set(&mut request, BilledTokens::new(largest.into()));
+        for prepared in [adapter.lower(&request), vertex(&request)] {
+            let body: Value = serde_json::from_slice(&prepared.expect(field).body).unwrap();
+            assert_eq!(body.pointer(pointer), Some(&json!(largest)), "{field}");
+        }
+
+        for cap in [u64::from(largest) + 1, u64::MAX] {
+            set(&mut request, BilledTokens::new(cap));
+            for refused in [adapter.lower(&request), vertex(&request)] {
+                let error = refused.expect_err(field);
+                assert!(matches!(error, LowerError::Unsupported { .. }), "{error:?}");
+                assert_eq!(
+                    error.to_string(),
+                    format!(
+                        "not supported: {field} of {cap} tokens, \
+                         above the API's limit of 2147483647"
+                    )
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_zero_output_cap_is_refused_and_a_zero_thinking_budget_is_sent() {
+    let adapter = GeminiClient::new().unwrap();
+    let mut request = question();
+    request.model = "gemini-2.5-flash".into();
+    request.reasoning = Some(ReasoningControls {
+        budget_tokens: Some(BilledTokens::ZERO),
+        ..Default::default()
+    });
+    let (_, body) = lower(&adapter, &request);
+    assert_eq!(
+        body["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+        0
+    );
+    request.output.max_output_tokens = Some(BilledTokens::ZERO);
+    assert_eq!(
+        adapter.lower(&request).unwrap_err().to_string(),
+        "not supported: zero Gemini output token limit"
+    );
 }
 
 #[tokio::test]

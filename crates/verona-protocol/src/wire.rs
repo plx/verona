@@ -24,7 +24,9 @@
 //! `pending_approvals` enables `session/approvals` notifications with a full
 //! snapshot of unanswered questions, including those already pending when the
 //! client subscribed. Approval answers are acknowledged by the active writer
-//! and are deduplicated for that writer's lifetime (#401).
+//! and are deduplicated for that writer's lifetime (#401). Optional
+//! `attachment_paths` reports that `session/send_message` accepts
+//! `attachment_path` input parts, and changes nothing else.
 //!
 //! A minimal exchange starts with these two client frames:
 //!
@@ -42,6 +44,13 @@
 //!
 //! Valid JSON-RPC notifications receive no reply. A batch's command replies
 //! form a single array, and event notifications remain separate frames.
+//! Requests in a batch apply in order, so a request can name the session that
+//! an earlier `session/start_session` or `session/resume_session` in the same
+//! batch opened. Other frames and event notifications continue while a session
+//! opens. A later frame can name the session once the open's reply arrives.
+//! Messages, local commands and controls for one session apply in the order
+//! sent, in one batch or in separate frames. Answers do not wait for them, and
+//! an interrupt waits for them only while no turn runs.
 //! Malformed JSON receives a parse error. An invalid UTF-8 frame or input
 //! longer than [`MAX_FRAME_LEN`] receives an error and closes the connection.
 //!
@@ -55,9 +64,9 @@ use serde::{Deserialize, Serialize};
 use verona_model::id::{OperationId, Seq, SessionId};
 
 use crate::{
-    command::ClientCommand,
+    command::{COMMANDS, ClientCommand, CommandMethod, Interaction},
     event::{
-        ApprovalId, ClientEvent, ErrorInfo, Rejection,
+        ApprovalId, ApprovalIdSchema, ClientEvent, ErrorInfo, Rejection,
         model_schema::{OperationIdSchema, SeqSchema, SessionIdSchema},
     },
 };
@@ -70,16 +79,42 @@ pub use connection::{serve, serve_stdio};
 #[cfg(unix)]
 pub use local::LocalListener;
 
-pub(crate) const COMMANDS: &[&str] = &[
-    "session/start_session",
-    "session/resume_session",
-    "session/send_message",
-    "session/invoke_command",
-    "session/set_control",
-    "session/interrupt",
-];
-pub(crate) const ANSWER: &str = "session/answer_approval";
-pub(crate) const ANSWER_QUESTION: &str = "session/answer_question";
+pub(crate) const INITIALIZE: &str = "initialize";
+pub(crate) const SUBSCRIBE: &str = "session/subscribe";
+pub(crate) const UNSUBSCRIBE: &str = "session/unsubscribe";
+pub(crate) const EVENT: &str = "session/event";
+pub(crate) const SUBSCRIPTION_CLOSED: &str = "session/subscription_closed";
+pub(crate) const SUBSCRIPTION_ERROR: &str = "session/subscription_error";
+
+const LIVE_PREVIEWS: &str = "live_previews";
+const ATTACHMENT_PATHS: &str = "attachment_paths";
+
+impl Interaction {
+    const fn capability(self) -> &'static str {
+        match self {
+            Self::Approvals => "pending_approvals",
+            Self::Questions => "structured_questions",
+        }
+    }
+
+    pub(crate) const fn notification(self) -> &'static str {
+        match self {
+            Self::Approvals => "session/approvals",
+            Self::Questions => "session/questions",
+        }
+    }
+}
+
+// Dispatch accepts exactly the commands in this connection's advertisement.
+pub(crate) fn available_commands(
+    capabilities: &[String],
+) -> impl Iterator<Item = &'static CommandMethod> {
+    COMMANDS.iter().filter(move |method| {
+        method
+            .requires
+            .is_none_or(|feature| capabilities.iter().any(|cap| cap == feature.capability()))
+    })
+}
 
 /// The Verona protocol version, independent of JSON-RPC's `"2.0"`.
 pub const VERSION: u32 = 1;
@@ -141,6 +176,8 @@ pub struct Subscribe {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PendingApproval {
     /// ID to pass to `session/answer_approval`.
+    #[cfg_attr(test, ts(as = "ApprovalIdSchema"))]
+    #[schemars(with = "ApprovalIdSchema")]
     pub approval: ApprovalId,
     /// Full tool name.
     pub tool: String,
@@ -223,6 +260,7 @@ impl<S: std::fmt::Debug> std::fmt::Debug for Subscription<S> {
 }
 
 /// The engine operations used by a local wire connection.
+#[async_trait]
 pub trait WireEngine: Send + Sync {
     /// The host's handle to a session opened on this connection.
     type Session: WireSession;
@@ -237,17 +275,25 @@ pub trait WireEngine: Send + Sync {
 
     /// Starts a session, reattaches a repeated start, or resumes a session.
     ///
+    /// The connection keeps serving other frames and subscription feeds while
+    /// this runs. Later requests in the same batch wait for it.
+    ///
     /// # Errors
     ///
     /// Returns the original correlated engine rejection.
-    fn open(&self, command: ClientCommand) -> Result<Self::Session, Rejection>;
+    async fn open(&self, command: ClientCommand) -> Result<Self::Session, Rejection>;
 
     /// Subscribes to a running writer or replays the project journal without opening one.
+    ///
+    /// The connection keeps serving subscription feeds and unfinished replies
+    /// while this runs. The requests that follow it wait, in the same batch
+    /// and in later frames, so a command sent after a subscribe finds the
+    /// session attached and the feed in place.
     ///
     /// # Errors
     ///
     /// Returns a read error for a missing session or inaccessible history.
-    fn subscribe(
+    async fn subscribe(
         &self,
         request: Subscribe,
         approvals: bool,
@@ -266,6 +312,11 @@ pub trait WireSession: Clone + Send + Sync + 'static {
     }
 
     /// Submits a command and waits for its acceptance by the writer.
+    ///
+    /// The connection polls each returned future once before it reads the next
+    /// request, in the order that the client sent them. An implementation takes
+    /// the command's place in the session's order on that first poll. It lets an
+    /// answer or an interrupt pass commands that wait for the running turn.
     ///
     /// # Errors
     ///

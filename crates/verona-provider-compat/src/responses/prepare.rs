@@ -18,9 +18,9 @@ pub(super) enum Material {
 
 // This is ephemeral. No opaque window or response ID enters a journal item.
 pub(super) struct Prefix {
-    preamble: Preamble,
+    pub preamble: Preamble,
     pub items: Vec<RequestItem>,
-    material: Material,
+    pub material: Material,
 }
 
 impl Prefix {

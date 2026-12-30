@@ -1,6 +1,8 @@
 //! Integration tests for independent read handles, command correlation, and
 //! gap-free live or replayed transcripts (#396).
 
+#![cfg(test)]
+
 #[path = "session_reader/history.rs"]
 mod history;
 #[path = "session_reader/invocation.rs"]
@@ -23,7 +25,7 @@ use verona_core::{
 };
 use verona_model::id::{Seq, SequentialIdGen};
 use verona_protocol::{
-    command::{CommandId, Control, PermissionMode},
+    command::{ClientCommandId, Control, PermissionMode},
     event::{ClientEvent, Durable, ToolCallStatus},
 };
 use verona_provider::adapter::Credentials;
@@ -52,22 +54,32 @@ fn session(script: Script) -> (SessionEnv, AgentLoop) {
     (env, agent)
 }
 
-#[tokio::test]
-async fn live_and_every_reconnect_cursor_agree_with_cold_replay() {
+/// Runs the async steps of a test that also replays a session, because a
+/// replay may not run on an async worker.
+fn block_on<T>(future: impl Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime")
+        .block_on(future)
+}
+
+#[test]
+fn live_and_every_reconnect_cursor_agree_with_cold_replay() {
     let script = Script::new()
         .turn(Turn::new().tool_call("call-1", "missing", json!({})))
         .turn(Turn::new().text("Finished."));
     let (env, mut agent) = session(script);
     let reader = agent.session().reader();
-    let live = reader.subscribe(Seq::ZERO).unwrap();
-    let command = CommandId::from("editor/α:7");
+    let live = block_on(reader.subscribe(Seq::ZERO)).unwrap();
+    let command = ClientCommandId::from("editor/α:7");
     agent.session_mut().with_command(&command, |s| {
         s.receive_user_message(&Item::text(Role::User, "Please help."))
             .unwrap();
     });
     let cursor = reader.head().unwrap();
-    let second = reader.subscribe(cursor).unwrap();
-    agent.run().await.unwrap();
+    let second = block_on(reader.subscribe(cursor)).unwrap();
+    block_on(agent.run()).unwrap();
     let state = reader.state().unwrap();
     assert_eq!(&state, agent.session().state());
     let input = &state.invocations.records().next().unwrap().input;
@@ -79,8 +91,8 @@ async fn live_and_every_reconnect_cursor_agree_with_cold_replay() {
     );
     assert!(state.context.revision(input.context_revision_id).is_some());
     drop(agent);
-    let seen: Vec<_> = live.try_collect().await.unwrap();
-    let resumed: Vec<_> = second.try_collect().await.unwrap();
+    let seen: Vec<_> = block_on(live.try_collect()).unwrap();
+    let resumed: Vec<_> = block_on(second.try_collect()).unwrap();
     let final_pos = seen
         .iter()
         .rposition(|e| e.kind() == "invocation_finished")
@@ -119,7 +131,7 @@ async fn live_and_every_reconnect_cursor_agree_with_cold_replay() {
         ]
     );
     let ClientEvent::Durable(received) = &durable[1] else {
-        unreachable!()
+        panic!("the event is durable")
     };
     assert_eq!(received.command, Some(command));
     assert!(matches!(&durable[5], ClientEvent::Durable(row)
@@ -143,7 +155,8 @@ async fn live_and_every_reconnect_cursor_agree_with_cold_replay() {
     assert_eq!(cold.state().unwrap(), state);
     for frontier in 0..=reader.head().unwrap().get() + 1 {
         let after = Seq::new(frontier);
-        let replay: Vec<_> = cold.subscribe(after).unwrap().try_collect().await.unwrap();
+        let replay: Vec<_> =
+            block_on(async { cold.subscribe(after).await?.try_collect().await }).unwrap();
         assert_eq!(
             replay,
             durable
@@ -188,7 +201,7 @@ async fn lag_recovers_durable_output_and_subsequent_commits() {
     agent.submit(&Item::text(Role::User, "Go")).unwrap();
     let reader = agent.session().reader();
     let after = reader.head().unwrap();
-    let mut slow = reader.subscribe(after).unwrap();
+    let mut slow = reader.subscribe(after).await.unwrap();
     agent.run().await.unwrap();
     let first = slow.next().await.unwrap().unwrap();
     assert_eq!(first.kind(), "invocation_started");
@@ -213,6 +226,7 @@ async fn lag_recovers_durable_output_and_subsequent_commits() {
     assert_eq!(
         seen,
         cold.subscribe(after)
+            .await
             .unwrap()
             .try_collect::<Vec<_>>()
             .await
@@ -224,8 +238,8 @@ async fn lag_recovers_durable_output_and_subsequent_commits() {
 fn nested_and_panicking_commands_restore_the_enclosing_attribution() {
     let (env, mut agent) = session(Script::new());
     let s = agent.session_mut();
-    let outer = CommandId::from("outer");
-    let inner = CommandId::from("inner");
+    let outer = ClientCommandId::from("outer");
+    let inner = ClientCommandId::from("inner");
     s.with_command(&outer, |s| {
         let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             s.with_command(&inner, |s| {

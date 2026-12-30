@@ -34,6 +34,10 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use verona_types::{
+    BindingNamespace, MediaType, ModelId, ProviderFileId, ReasoningItemId, ServerToolCallId,
+    ToolCallId, ToolName,
+};
 
 /// One unit of canonical content.
 ///
@@ -174,17 +178,18 @@ impl From<OpaqueBlock> for ContentBlock {
 /// produced, and readable only by the provider (and model) that produced it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ProviderBinding {
-    /// The provider that produced the block, such as `"anthropic"`.
-    pub provider: String,
+    /// The provider that produced the block, such as `"anthropic"`: a
+    /// binding namespace, not a provider's registration key.
+    pub provider: BindingNamespace,
     /// The model that produced the block, when only that model can read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
+    pub model: Option<ModelId>,
 }
 
 impl ProviderBinding {
     /// A binding to `provider`, readable by any of its models.
     #[must_use]
-    pub fn provider(provider: impl Into<String>) -> Self {
+    pub fn provider(provider: impl Into<BindingNamespace>) -> Self {
         Self {
             provider: provider.into(),
             model: None,
@@ -193,7 +198,7 @@ impl ProviderBinding {
 
     /// A binding to one model of `provider`.
     #[must_use]
-    pub fn model(provider: impl Into<String>, model: impl Into<String>) -> Self {
+    pub fn model(provider: impl Into<BindingNamespace>, model: impl Into<ModelId>) -> Self {
         Self {
             provider: provider.into(),
             model: Some(model.into()),
@@ -205,16 +210,17 @@ impl ProviderBinding {
     /// This checks only the reader. Whether the block is still in its original
     /// entry and epoch is the caller's half of the rule.
     #[must_use]
-    pub fn readable_by(&self, provider: &str, model: &str) -> bool {
-        self.provider == provider && self.model.as_deref().is_none_or(|bound| bound == model)
+    pub fn readable_by(&self, provider: &BindingNamespace, model: &ModelId) -> bool {
+        &self.provider == provider && self.model.as_ref().is_none_or(|bound| bound == model)
     }
 }
 
 /// Provider-native JSON kept verbatim, with the provider that can read it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NativePayload {
-    /// The provider whose format `value` is in, such as `"openai"`.
-    pub provider: String,
+    /// The provider whose format `value` is in, such as `"openai"`: a
+    /// binding namespace, not a provider's registration key.
+    pub provider: BindingNamespace,
     /// The provider's JSON, exactly as received.
     pub value: Value,
 }
@@ -227,6 +233,13 @@ pub struct TextBlock {
     /// Sources the provider cited for this text.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub citations: Vec<Citation>,
+    /// Fields of the provider's message around this text that the same
+    /// provider asks to get back, such as the `phase` of an OpenAI message
+    /// (#1268). They label the text and do not bind it, so a copy keeps them.
+    /// The text is complete without them, so an adapter for another provider
+    /// sends the text alone and records no omission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<NativePayload>,
 }
 
 impl TextBlock {
@@ -235,7 +248,7 @@ impl TextBlock {
     pub fn new(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
-            citations: Vec::new(),
+            ..Self::default()
         }
     }
 }
@@ -281,7 +294,7 @@ pub enum CitationTarget {
     /// A file in a provider's file store.
     File {
         /// The provider's file id.
-        file_id: String,
+        file_id: ProviderFileId,
     },
     /// A target Verona does not model. [`Citation::native`] holds the details.
     Other,
@@ -332,9 +345,13 @@ pub struct ReasoningBlock {
     /// Encrypted reasoning the provider can decrypt when it is sent back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encrypted: Option<String>,
-    /// The provider's id for this reasoning, when it has one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider_id: Option<String>,
+    /// The id of this reasoning item. Recorded blocks call it `provider_id`.
+    #[serde(
+        rename = "provider_id",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub item_id: Option<ReasoningItemId>,
     /// The provider's final replay item, including part order and native fields.
     /// Older recordings contain only the canonical fields above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -348,9 +365,9 @@ pub struct ReasoningBlock {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolCallBlock {
     /// The call id. Its [`ToolResultBlock`] refers to it.
-    pub id: String,
+    pub id: ToolCallId,
     /// The tool's name.
-    pub name: String,
+    pub name: ToolName,
     /// The arguments.
     ///
     /// When the model's argument text was not valid JSON, the decoder keeps
@@ -371,7 +388,7 @@ pub struct ToolCallBlock {
 impl ToolCallBlock {
     /// A direct call to a tool outside any toolset.
     #[must_use]
-    pub fn new(id: impl Into<String>, name: impl Into<String>, arguments: Value) -> Self {
+    pub fn new(id: impl Into<ToolCallId>, name: impl Into<ToolName>, arguments: Value) -> Self {
         Self {
             id: id.into(),
             name: name.into(),
@@ -393,14 +410,14 @@ pub struct ToolCaller {
     /// `"code_execution_20260120"`.
     pub tool_type: String,
     /// The id of the calling tool's [`ServerToolCallBlock`].
-    pub call_id: String,
+    pub call_id: ServerToolCallId,
 }
 
 /// The harness's answer to a tool call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolResultBlock {
     /// The id of the [`ToolCallBlock`] this answers.
-    pub call_id: String,
+    pub call_id: ToolCallId,
     /// The result content, usually text and sometimes images or documents.
     pub content: Vec<ContentBlock>,
     /// Whether the tool failed. The content then describes the failure.
@@ -411,7 +428,7 @@ pub struct ToolResultBlock {
 impl ToolResultBlock {
     /// A successful result.
     #[must_use]
-    pub fn new(call_id: impl Into<String>, content: Vec<ContentBlock>) -> Self {
+    pub fn new(call_id: impl Into<ToolCallId>, content: Vec<ContentBlock>) -> Self {
         Self {
             call_id: call_id.into(),
             content,
@@ -421,7 +438,7 @@ impl ToolResultBlock {
 
     /// A failed result whose content explains the failure.
     #[must_use]
-    pub fn error(call_id: impl Into<String>, content: Vec<ContentBlock>) -> Self {
+    pub fn error(call_id: impl Into<ToolCallId>, content: Vec<ContentBlock>) -> Self {
         Self {
             call_id: call_id.into(),
             content,
@@ -461,14 +478,23 @@ pub enum MediaSource {
     /// Inline bytes, base64-encoded.
     Base64 {
         /// The IANA media type, such as `image/png` or `application/pdf`.
-        media_type: String,
+        ///
+        /// Read leniently: blocks recorded before this field had a type may
+        /// hold text that does not validate, and must still load and keep
+        /// their bytes. Such a value matches no media type. See
+        /// [`MediaType::deserialize_recorded`].
+        #[serde(deserialize_with = "MediaType::deserialize_recorded")]
+        media_type: MediaType,
         /// The base64-encoded bytes.
         data: String,
     },
     /// Inline text. Valid for documents only.
     Text {
         /// The IANA media type, such as `text/plain`.
-        media_type: String,
+        ///
+        /// Read leniently, as [`MediaSource::Base64`]'s is.
+        #[serde(deserialize_with = "MediaType::deserialize_recorded")]
+        media_type: MediaType,
         /// The text.
         text: String,
     },
@@ -479,22 +505,24 @@ pub enum MediaSource {
     },
     /// A file already uploaded to a provider's file store.
     File {
-        /// The provider holding the file.
-        provider: String,
+        /// The provider holding the file: a binding namespace, not a
+        /// provider's registration key.
+        provider: BindingNamespace,
         /// The provider's file id.
-        file_id: String,
+        file_id: ProviderFileId,
     },
 }
 
 /// A call to a tool the provider runs on its own servers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerToolCallBlock {
-    /// The provider that ran the tool.
-    pub provider: String,
+    /// The provider that ran the tool: a binding namespace, not a
+    /// provider's registration key.
+    pub provider: BindingNamespace,
     /// The provider's call id. The matching result refers to it.
-    pub id: String,
+    pub id: ServerToolCallId,
     /// The tool's name, such as `"web_search"`.
-    pub name: String,
+    pub name: ToolName,
     /// The tool's input, verbatim.
     pub input: Value,
     /// The server tool whose code made this call. `None` when the model
@@ -506,10 +534,11 @@ pub struct ServerToolCallBlock {
 /// The result of a provider-run tool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerToolResultBlock {
-    /// The provider that ran the tool.
-    pub provider: String,
+    /// The provider that ran the tool: a binding namespace, not a
+    /// provider's registration key.
+    pub provider: BindingNamespace,
     /// The id of the [`ServerToolCallBlock`] this answers.
-    pub call_id: String,
+    pub call_id: ServerToolCallId,
     /// The provider's type name for this result, such as
     /// `"web_search_tool_result"`.
     pub result_type: String,
@@ -536,8 +565,9 @@ pub struct ServerToolResultBlock {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpaqueBlock {
-    /// The provider whose format `raw` is in.
-    pub provider: String,
+    /// The provider whose format `raw` is in: a binding namespace, not a
+    /// provider's registration key.
+    pub provider: BindingNamespace,
     /// The provider's JSON for the block, exactly as received.
     pub raw: Value,
     /// Where this block may be replayed, if it is provider-bound.
@@ -548,7 +578,7 @@ pub struct OpaqueBlock {
 impl OpaqueBlock {
     /// An unbound opaque block.
     #[must_use]
-    pub fn new(provider: impl Into<String>, raw: Value) -> Self {
+    pub fn new(provider: impl Into<BindingNamespace>, raw: Value) -> Self {
         Self {
             provider: provider.into(),
             raw,
@@ -621,6 +651,17 @@ mod tests {
         ]
     }
 
+    /// Text that keeps a field of the provider's message around it.
+    fn phased_text() -> TextBlock {
+        TextBlock {
+            native: Some(NativePayload {
+                provider: "openai".into(),
+                value: json!({"phase": "commentary"}),
+            }),
+            ..TextBlock::new("Looking.")
+        }
+    }
+
     fn caller() -> ToolCaller {
         ToolCaller {
             tool_type: "code_execution_20260120".into(),
@@ -662,8 +703,10 @@ mod tests {
             TextBlock {
                 text: "cited".into(),
                 citations: citations(),
+                ..TextBlock::default()
             }
             .into(),
+            phased_text().into(),
             ReasoningBlock {
                 text: "First, read the file.".into(),
                 signature: Some("sig-abc".into()),
@@ -674,7 +717,7 @@ mod tests {
             ReasoningBlock {
                 summary: vec!["Part one.".into(), "Part two.".into()],
                 encrypted: Some("gAAAA".into()),
-                provider_id: Some("rs_1".into()),
+                item_id: Some("rs_1".into()),
                 binding: Some(ProviderBinding::provider("openai")),
                 ..ReasoningBlock::default()
             }
@@ -698,14 +741,14 @@ mod tests {
             .into(),
             ImageBlock {
                 source: MediaSource::Base64 {
-                    media_type: "image/png".into(),
+                    media_type: MediaType::IMAGE_PNG,
                     data: "iVBORw0KGgo=".into(),
                 },
             }
             .into(),
             DocumentBlock {
                 source: MediaSource::Text {
-                    media_type: "text/plain".into(),
+                    media_type: MediaType::TEXT_PLAIN,
                     text: "Some notes.".into(),
                 },
                 title: Some("Notes".into()),
@@ -788,7 +831,7 @@ mod tests {
             panic!("expected an opaque block");
         };
         assert_eq!(opaque.raw, raw);
-        assert_eq!(opaque.provider, "acme");
+        assert_eq!(opaque.provider.as_str(), "acme");
     }
 
     #[test]
@@ -802,6 +845,7 @@ mod tests {
             &TextBlock {
                 text: "x".into(),
                 citations: vec![cited],
+                ..TextBlock::default()
             }
             .into(),
         );
@@ -809,6 +853,19 @@ mod tests {
 
     #[test]
     fn wire_shape_is_stable() {
+        // Text with nothing from its provider is written as it always was.
+        assert_eq!(
+            serde_json::to_string(&ContentBlock::text("Looking.")).expect("serialize"),
+            r#"{"type":"text","text":"Looking."}"#
+        );
+        assert_eq!(
+            serde_json::to_value(ContentBlock::from(phased_text())).expect("serialize"),
+            json!({
+                "type": "text",
+                "text": "Looking.",
+                "native": {"provider": "openai", "value": {"phase": "commentary"}},
+            })
+        );
         let block = ContentBlock::from(ToolCallBlock::new("c1", "read", json!({"path": "a"})));
         assert_eq!(
             serde_json::to_value(&block).expect("serialize"),
@@ -847,6 +904,100 @@ mod tests {
         );
     }
 
+    /// The call ids are typed, but blocks written before they were still
+    /// read, and new blocks are written byte for byte as before.
+    #[test]
+    fn typed_call_ids_keep_the_json_of_plain_strings() {
+        let caller = ToolCaller {
+            tool_type: "code_execution_20260120".into(),
+            call_id: ServerToolCallId::new("srvtoolu_0"),
+        };
+        let cases = [
+            (
+                ContentBlock::from(ToolCallBlock {
+                    caller: Some(caller.clone()),
+                    ..ToolCallBlock::new("toolu_1", "read", json!({"path": "a.rs"}))
+                }),
+                r#"{"type":"tool_call","id":"toolu_1","name":"read","arguments":{"path":"a.rs"},"caller":{"tool_type":"code_execution_20260120","call_id":"srvtoolu_0"}}"#,
+            ),
+            (
+                ToolResultBlock::new("toolu_1", vec![ContentBlock::text("fn main() {}")]).into(),
+                r#"{"type":"tool_result","call_id":"toolu_1","content":[{"type":"text","text":"fn main() {}"}],"is_error":false}"#,
+            ),
+            (
+                ServerToolCallBlock {
+                    provider: "anthropic".into(),
+                    id: ServerToolCallId::new("srvtoolu_1"),
+                    name: "web_search".into(),
+                    input: json!({"query": "rust"}),
+                    caller: Some(caller),
+                }
+                .into(),
+                r#"{"type":"server_tool_call","provider":"anthropic","id":"srvtoolu_1","name":"web_search","input":{"query":"rust"},"caller":{"tool_type":"code_execution_20260120","call_id":"srvtoolu_0"}}"#,
+            ),
+        ];
+        for (block, recorded) in cases {
+            assert_eq!(serde_json::to_string(&block).expect("serialize"), recorded);
+            assert_eq!(
+                serde_json::from_str::<ContentBlock>(recorded).expect("deserialize"),
+                block
+            );
+        }
+    }
+
+    #[test]
+    fn recorded_reasoning_and_file_ids_keep_their_bytes() {
+        for json in [
+            r#"{"type":"reasoning"}"#,
+            r#"{"type":"reasoning","provider_id":"rs_1"}"#,
+            r#"{"type":"reasoning","provider_id":""}"#,
+            r#"{"type":"reasoning","provider_id":" Ω:\n\"/7 "}"#,
+            r#"{"type":"image","source":{"kind":"file","provider":"openai","file_id":" Ω:\n\"/7 "}}"#,
+            r#"{"type":"text","text":"x","citations":[{"target":{"kind":"file","file_id":" Ω:\n\"/7 "}}]}"#,
+        ] {
+            let block: ContentBlock = serde_json::from_str(json).expect("a recorded block loads");
+            assert_eq!(serde_json::to_string(&block).expect("serialize"), json);
+        }
+    }
+
+    #[test]
+    fn recorded_bindings_keep_their_bytes() {
+        for json in [
+            r#"{"type":"reasoning","binding":{"provider":"anthropic"}}"#,
+            r#"{"type":"reasoning","binding":{"provider":"anthropic","model":"model-a"}}"#,
+            r#"{"type":"reasoning","binding":{"provider":"openai","model":""}}"#,
+            r#"{"type":"opaque","provider":"openai","raw":{},"binding":{"provider":"openai","model":" Ω:\n\"/7 "}}"#,
+        ] {
+            let block: ContentBlock = serde_json::from_str(json).expect("a recorded block loads");
+            assert_eq!(serde_json::to_string(&block).expect("serialize"), json);
+        }
+    }
+
+    #[test]
+    fn recorded_media_types_keep_their_bytes() {
+        let recorded = [
+            r#"{"type":"image","source":{"kind":"base64","media_type":"image/PNG","data":"iVBORw0KGgo="}}"#,
+            r#"{"type":"image","source":{"kind":"base64","media_type":"png","data":"iVBORw0KGgo="}}"#,
+            r#"{"type":"document","source":{"kind":"text","media_type":"Text/Plain; charset=utf-8","text":"x"}}"#,
+            r#"{"type":"document","source":{"kind":"text","media_type":"","text":"x"}}"#,
+        ];
+        for json in recorded {
+            let block: ContentBlock = serde_json::from_str(json).expect("a recorded block loads");
+            assert_eq!(serde_json::to_string(&block).expect("serialize"), json);
+            round_trip(&block);
+        }
+        let block: ContentBlock = serde_json::from_str(recorded[1]).expect("deserialize");
+        let ContentBlock::Image(ImageBlock {
+            source: MediaSource::Base64 { media_type, .. },
+        }) = block
+        else {
+            panic!("expected a base64 image");
+        };
+        assert_eq!(media_type.as_str(), "png");
+        assert_eq!(media_type.essence(), None);
+        assert!(!media_type.is(&MediaType::IMAGE_PNG));
+    }
+
     #[test]
     fn missing_optional_fields_take_defaults() {
         let block: ContentBlock =
@@ -883,12 +1034,14 @@ mod tests {
 
     #[test]
     fn binding_readers() {
+        let bound = ModelId::new("model-a");
         let any_model = ProviderBinding::provider("anthropic");
-        assert!(any_model.readable_by("anthropic", "claude-opus-5-5"));
-        assert!(!any_model.readable_by("openai", "claude-opus-5-5"));
+        assert!(any_model.readable_by(&verona_types::ANTHROPIC_NAMESPACE, &bound));
+        assert!(!any_model.readable_by(&verona_types::OPENAI_NAMESPACE, &bound));
 
-        let one_model = ProviderBinding::model("anthropic", "claude-opus-5-5");
-        assert!(one_model.readable_by("anthropic", "claude-opus-5-5"));
-        assert!(!one_model.readable_by("anthropic", "claude-sonnet-5-5"));
+        let one_model = ProviderBinding::model("anthropic", bound.clone());
+        assert!(one_model.readable_by(&verona_types::ANTHROPIC_NAMESPACE, &bound));
+        let other = ModelId::new("model-b");
+        assert!(!one_model.readable_by(&verona_types::ANTHROPIC_NAMESPACE, &other));
     }
 }

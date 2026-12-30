@@ -1,5 +1,7 @@
 //! Interpreter-independent continuation, snapshot and resource contracts (#181).
 
+#![cfg(test)]
+
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -33,7 +35,7 @@ fn snapshot(pending: &dyn Suspension) -> Snapshot {
 fn two_calls_and_a_serialized_snapshot_preserve_input_and_return_value() {
     let backend: &dyn Runtime = &MemoryRuntime;
     let first = suspended(backend.start(r#"["read","inspect"]"#, LIMITS).unwrap());
-    assert_eq!(first.call().name, "read");
+    assert_eq!(first.call().name.as_str(), "read");
     assert_eq!(first.call().arguments, &json!({"input":""}));
     let second = suspended(first.resume(HostReply::Value(json!("contents"))).unwrap());
     let encoded = serde_json::to_vec(&snapshot(&*second)).unwrap();
@@ -41,7 +43,7 @@ fn two_calls_and_a_serialized_snapshot_preserve_input_and_return_value() {
     let restored = backend
         .restore(&serde_json::from_slice(&encoded).unwrap(), LIMITS)
         .unwrap();
-    assert_eq!(restored.call().name, "inspect");
+    assert_eq!(restored.call().name.as_str(), "inspect");
     assert_eq!(restored.call().arguments, &json!({"input":"contents"}));
     assert!(
         matches!(restored.resume(HostReply::Value(json!("done"))).unwrap(),Step::Complete(v) if v=="done")
@@ -191,7 +193,7 @@ proptest! {
             }
             let paused = suspended(step.unwrap());
             let restored = MemoryRuntime.restore(&snapshot(&*paused), LIMITS).unwrap();
-            prop_assert_eq!(restored.call().name, name);
+            prop_assert_eq!(restored.call().name.as_str(), name);
             prop_assert_eq!(restored.call().arguments, &json!({"input": input}));
             input.clone_from(out);
             step = restored.resume(HostReply::Value(json!(out)));

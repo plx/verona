@@ -11,11 +11,14 @@
 //! returns a [`Resolution`]: use the answer, or escalate to the LLM.
 //! A backend failure always escalates.
 
-use std::borrow::Borrow;
+use std::borrow::{Borrow, Cow};
 use std::fmt;
 use std::str::FromStr;
 
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{Error as _, Unexpected},
+};
 
 use crate::answer::{AnswerError, DecisionAnswer};
 use crate::backend::{DecisionBackend, DecisionError, DecisionUsage};
@@ -110,10 +113,11 @@ pub struct UnknownMode {
 /// `stop_check`.
 ///
 /// A key is not empty and has no whitespace. Otherwise it is free text, so
-/// configuration can name new points without a code change.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct DecisionPointKey(String);
+/// configuration can name new points without a code change. Code names a
+/// point it knows when it is compiled with [`Self::from_static`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(into = "String")]
+pub struct DecisionPointKey(Cow<'static, str>);
 
 /// Why a string is not a [`DecisionPointKey`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
@@ -134,7 +138,41 @@ impl DecisionPointKey {
         if key.is_empty() || key.chars().any(char::is_whitespace) {
             return Err(InvalidPointKey { key });
         }
-        Ok(Self(key))
+        Ok(Self(Cow::Owned(key)))
+    }
+
+    /// Names a point known when the code is compiled, such as a point the
+    /// engine reserves. It cannot fail at run time: in a `const` item an
+    /// invalid key is a compile error.
+    ///
+    /// The key must be printable ASCII with no space, which is stricter than
+    /// [`Self::new`] so that the check can run at compile time. Every key it
+    /// accepts, `new` accepts too.
+    ///
+    /// ```
+    /// use verona_decision::mode::DecisionPointKey;
+    ///
+    /// const STOP_CHECK: DecisionPointKey = DecisionPointKey::from_static("stop_check");
+    /// assert_eq!(STOP_CHECK, DecisionPointKey::new("stop_check").unwrap());
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// If `key` is empty or has a byte that is not printable ASCII. In a
+    /// `const` item the panic is a compile error.
+    #[must_use]
+    pub const fn from_static(key: &'static str) -> Self {
+        let bytes = key.as_bytes();
+        assert!(!bytes.is_empty(), "a decision point key is not empty");
+        let mut i = 0;
+        while i < bytes.len() {
+            assert!(
+                bytes[i].is_ascii_graphic(),
+                "a static decision point key is printable ASCII with no space"
+            );
+            i += 1;
+        }
+        Self(Cow::Borrowed(key))
     }
 
     /// The key as a string.
@@ -170,25 +208,28 @@ impl FromStr for DecisionPointKey {
     }
 }
 
-impl TryFrom<String> for DecisionPointKey {
-    type Error = InvalidPointKey;
-
-    fn try_from(key: String) -> Result<Self, Self::Error> {
-        Self::new(key)
+impl<'de> Deserialize<'de> for DecisionPointKey {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::new(String::deserialize(deserializer)?).map_err(|InvalidPointKey { key }| {
+            D::Error::invalid_value(Unexpected::Str(&key), &"a nonempty key without whitespace")
+        })
     }
 }
 
 impl From<DecisionPointKey> for String {
     fn from(key: DecisionPointKey) -> Self {
-        key.0
+        key.0.into_owned()
     }
 }
 
-/// The confidence an answer needs before a decision point uses it, from zero
-/// to one inclusive. An answer whose confidence equals the threshold is
-/// used.
-#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Serialize, Deserialize)]
-#[serde(try_from = "f64", into = "f64")]
+/// A cutoff from zero to one inclusive that a probability or a confidence
+/// has to reach. A value equal to the threshold reaches it.
+///
+/// A decision point uses an answer whose confidence reaches its threshold.
+/// Offline approval evaluation applies one to the top option's probability
+/// and another to the answer's confidence (`eval::policy::Cutoffs`).
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Serialize)]
+#[serde(into = "f64")]
 pub struct Threshold(f64);
 
 /// A threshold outside zero to one.
@@ -199,14 +240,25 @@ pub struct InvalidThreshold {
     pub value: f64,
 }
 
+/// Text that is not a [`Threshold`]: not a number, or a number outside zero
+/// to one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[error("threshold {text:?} is not a number between 0 and 1")]
+pub struct ParseThresholdError {
+    /// The text given.
+    pub text: String,
+}
+
 impl Threshold {
     /// Creates a threshold.
     ///
     /// # Errors
     ///
     /// Returns an error if `value` is not between zero and one inclusive.
-    pub fn new(value: f64) -> Result<Self, InvalidThreshold> {
-        if (0.0..=1.0).contains(&value) {
+    pub const fn new(value: f64) -> Result<Self, InvalidThreshold> {
+        // Written without a range so that it can run in a `const`. NaN fails
+        // both comparisons.
+        if value >= 0.0 && value <= 1.0 {
             Ok(Self(value))
         } else {
             Err(InvalidThreshold { value })
@@ -215,22 +267,35 @@ impl Threshold {
 
     /// The threshold as a number.
     #[must_use]
-    pub fn value(self) -> f64 {
+    pub const fn value(self) -> f64 {
         self.0
     }
 
-    /// Whether `confidence` reaches this threshold.
+    /// Whether `value`, a probability or a confidence, reaches this
+    /// threshold.
     #[must_use]
-    pub fn admits(self, confidence: f64) -> bool {
-        confidence >= self.0
+    pub fn admits(self, value: f64) -> bool {
+        value >= self.0
     }
 }
 
-impl TryFrom<f64> for Threshold {
-    type Error = InvalidThreshold;
+impl FromStr for Threshold {
+    type Err = ParseThresholdError;
 
-    fn try_from(value: f64) -> Result<Self, Self::Error> {
-        Self::new(value)
+    /// Parses a decimal number from zero to one, such as `0.9`.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        s.parse::<f64>()
+            .ok()
+            .and_then(|value| Self::new(value).ok())
+            .ok_or_else(|| ParseThresholdError { text: s.to_owned() })
+    }
+}
+
+impl<'de> Deserialize<'de> for Threshold {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::new(f64::deserialize(deserializer)?).map_err(|InvalidThreshold { value }| {
+            D::Error::invalid_value(Unexpected::Float(value), &"a number from 0 to 1")
+        })
     }
 }
 
@@ -427,6 +492,8 @@ mod tests {
     use std::collections::BTreeMap;
     use std::time::Duration;
 
+    use verona_types::Usd;
+
     use super::*;
     use crate::backend::test_support::block_on;
     use crate::backend::{DecisionResponse, ScriptedBackend};
@@ -571,7 +638,7 @@ mod tests {
     #[test]
     fn consult_uses_a_confident_answer_and_reports_usage() {
         let usage = DecisionUsage {
-            cost_usd: Some(0.0001),
+            cost_usd: Usd::new(0.0001),
             latency: Duration::from_millis(30),
         };
         let answer = DecisionAnswer::yes_no(0.97).unwrap();
@@ -679,6 +746,52 @@ mod tests {
         assert!(DecisionPointKey::new("stop check").is_err());
         assert_eq!(serde_json::to_value(&key).unwrap(), "stop_check");
         assert!(serde_json::from_str::<DecisionPointKey>("\"\"").is_err());
+    }
+
+    #[test]
+    fn static_keys_equal_the_same_checked_keys() {
+        const ROUTING: DecisionPointKey = DecisionPointKey::from_static("routing");
+        for text in [
+            "routing",
+            "stop_check",
+            "approval_assessment",
+            "tool.select-v2",
+        ] {
+            let key = DecisionPointKey::from_static(text);
+            assert_eq!(key, DecisionPointKey::new(text).unwrap());
+            assert_eq!(key.as_str(), text);
+            assert_eq!(serde_json::to_value(&key).unwrap(), text);
+        }
+        let points = BTreeMap::from([(DecisionPointKey::new("routing").unwrap(), 1)]);
+        assert_eq!(points.get(&ROUTING), Some(&1));
+        assert_eq!(points.get("routing"), Some(&1));
+        assert_eq!(String::from(ROUTING), "routing");
+    }
+
+    #[test]
+    fn static_keys_are_printable_ascii() {
+        for text in ["", "stop check", "tab\tkey", "r\u{e9}sum\u{e9}"] {
+            assert!(
+                std::panic::catch_unwind(|| DecisionPointKey::from_static(text)).is_err(),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn thresholds_parse_from_decimal_text() {
+        assert_eq!("0.9".parse::<Threshold>().unwrap().value(), 0.9);
+        assert_eq!("1".parse::<Threshold>().unwrap().value(), 1.0);
+        assert_eq!("0".parse::<Threshold>().unwrap().value(), 0.0);
+        for text in ["", "high", "1.01", "-0.1", "NaN", "inf"] {
+            assert_eq!(
+                text.parse::<Threshold>(),
+                Err(ParseThresholdError {
+                    text: text.to_owned()
+                }),
+                "{text:?}"
+            );
+        }
     }
 
     #[test]

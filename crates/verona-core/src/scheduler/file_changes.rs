@@ -1,12 +1,28 @@
 //! Observe successful local file calls and journal external change notices (#174).
 
-use super::{
-    AgentLoop, Effect, LoopError, Matcher, Path, ScheduleError, SharedEnvironment, ToolCallBlock,
-    ToolInfo, check_argument_path,
-};
-use verona_prompt::notices::{FileChange, Notice};
-use verona_tools::registry::ToolOrigin;
-use verona_tools_fs::watch::{FileChange as Observed, FileWatch};
+use super::reads::UnaskedReads;
+use super::{AgentLoop, LoopError, Path, ScheduleError, SharedEnvironment, ToolCallBlock};
+use verona_permissions::provenance::Observations;
+use verona_prompt::notices::Notice;
+use verona_tools::meta::FileAccess;
+use verona_tools::registry::RegisteredTool;
+use verona_tools_fs::watch::FileWatch;
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub(super) enum Watch {
+    Read,
+    Write,
+    Patch,
+}
+
+pub(super) fn watch(tool: Option<&RegisteredTool>) -> Option<Watch> {
+    match tool?.builtin_files()? {
+        FileAccess::Read => Some(Watch::Read),
+        FileAccess::Edit => Some(Watch::Write),
+        FileAccess::Patch => Some(Watch::Patch),
+        FileAccess::Walk | FileAccess::Symbols | FileAccess::Diagnostics => None,
+    }
+}
 
 impl AgentLoop {
     pub(super) fn observe_local_file(
@@ -17,14 +33,9 @@ impl AgentLoop {
         let Some(tracker) = self.scheduler.file_tracker.as_ref() else {
             return;
         };
-        if self
-            .setup
-            .tools
-            .get(&call.name)
-            .is_none_or(|t| t.origin() != &ToolOrigin::Builtin)
-        {
+        let Some(action) = watch(self.setup.tools.get(call.name.as_str())) else {
             return;
-        }
+        };
         let Some(env) = self
             .setup
             .environment
@@ -34,7 +45,7 @@ impl AgentLoop {
         else {
             return;
         };
-        if call.name == "apply_patch" {
+        if action == Watch::Patch {
             if let Some(watch) = self.file_watch.as_mut()
                 && let Some(files) = result
                     .structured
@@ -59,11 +70,10 @@ impl AgentLoop {
         if result.is_error {
             return;
         }
-        let read = match call.name.as_str() {
-            "read" | "view_image" => true,
-            "write" | "edit" | "multi_edit" if self.file_watch.is_some() => false,
-            _ => return,
-        };
+        let read = action == Watch::Read;
+        if !read && self.file_watch.is_none() {
+            return;
+        }
         let Some(path) = call.arguments["path"]
             .as_str()
             .and_then(|p| env.resolve(Path::new(p)).ok())
@@ -71,7 +81,7 @@ impl AgentLoop {
             return;
         };
         self.file_watch
-            .get_or_insert_with(|| FileWatch::new(tracker.clone()))
+            .get_or_insert_with(|| FileWatch::new(std::sync::Arc::clone(tracker)))
             .observe(&path, read);
     }
 
@@ -90,43 +100,19 @@ impl AgentLoop {
         else {
             return Ok(());
         };
-        let matcher = Matcher::new(&self.tool_rules()?, self.rule_path_bases(Some(&paths)))
+        let rules = self.tool_rules()?;
+        let home = self.scheduler.home.as_deref();
+        let reads = UnaskedReads::new(&rules, home, paths, None, Observations::Absent)
             .map_err(ScheduleError::from)?;
-        let read = ToolInfo::new("read").read_only().path_arg("path");
-        let mode = self.permission_mode()?;
-        let allowed = |path: &Path| {
-            let rel = path.strip_prefix(env.roots().primary()).unwrap_or(path);
-            let original = serde_json::json!({"path":rel});
-            let absolute = serde_json::json!({"path":path});
-            let mut canonical = absolute.clone();
-            check_argument_path(&read, &mut canonical, &paths, Some(env)).ok()?;
-            if [&original, &absolute, &canonical]
-                .iter()
-                .all(|args| matcher.decide(&read, args, mode).effect == Effect::Allow)
-            {
-                canonical["path"].as_str().map(std::path::PathBuf::from)
-            } else {
-                None
-            }
+        let allowed = |path: &Path| Some(reads.check(path).ok()?.canonical().to_path_buf());
+        let Some(watch) = self.file_watch.as_mut() else {
+            return Ok(());
         };
-        let changes = self
-            .file_watch
-            .as_mut()
-            .expect("active watcher")
-            .changes(env.as_ref(), allowed)
-            .await;
+        let changes = watch.changes(env.as_ref(), allowed).await;
         for (path, change) in changes {
             let notice = Notice::FileChanged {
-                path: path
-                    .strip_prefix(env.roots().primary())
-                    .unwrap_or(&path)
-                    .display()
-                    .to_string(),
-                change: match change {
-                    Observed::Modified => FileChange::Modified,
-                    Observed::Removed => FileChange::Removed,
-                    Observed::Created => FileChange::Created,
-                },
+                path: env.roots().display(&path),
+                change,
             };
             let input =
                 crate::inputs::Incoming::notice(notice).map_err(ScheduleError::FileNotice)?;

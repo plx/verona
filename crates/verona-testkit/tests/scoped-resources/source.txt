@@ -1,0 +1,10 @@
+fn send() {
+    let mut attempt = 0;
+    let limit = 3;
+    loop {
+        if !retry() { break; }
+        attempt += 1;
+    }
+}
+fn later() {}
+// retry </window> & reconnect

@@ -6,6 +6,10 @@
 //! [`LogConfig::build_with_writer`] return a [`Dispatch`] instead, for tests
 //! and for embedders that must keep stderr free.
 //!
+//! Use [`init_strict`] to initialize privacy and the global subscriber
+//! together. A scoped host can call [`verona_log::install_strict`] once
+//! independently. Building a dispatch never installs process privacy.
+//!
 //! # Sinks
 //!
 //! - **stderr**, in [`LogFormat::Human`] or [`LogFormat::Json`] form. ANSI
@@ -19,34 +23,47 @@
 //!
 //! The filter is chosen from the first of these that is present:
 //!
-//! 1. [`LogConfig::filter`], the directives given with a command-line flag
-//!    such as `--log verona_core=debug,info`.
-//! 2. [`LogConfig::verbosity`], from `-v` and `-q` counts, when nonzero.
-//! 3. The [`LOG_ENV_VAR`] environment variable, then `RUST_LOG`.
-//! 4. `info`.
+//! 1. [`LogConfig::filter`], directives that the binary chose, such as
+//!    `verona_core=debug,info`. They come from its command-line flags or its
+//!    own default level. A blank value counts as absent.
+//! 2. The [`LOG_ENV_VAR`] environment variable, then `RUST_LOG`, as
+//!    [`env_directives`] reads them. A value that is empty, only whitespace,
+//!    or not valid Unicode counts as unset.
+//! 3. `info`.
 //!
-//! Directives use the [`EnvFilter`] syntax.
+//! This crate does not map `-v` or `-q` flags to a level. A binary that has
+//! such flags maps them itself and passes the level as [`LogConfig::filter`],
+//! as the `verona` CLI does with `-v`, `-q` and `--log-level`.
+//!
+//! Directives use the [`EnvFilter`] syntax. This module is the one reader of
+//! the two log variables and of `NO_COLOR`. A host that picks its own
+//! default level asks [`env_directives`] whether the environment sets one.
 //!
 //! # Content and secrets
 //!
-//! Prompt text, model output, and tool input and output are *content*. Code
-//! records content only through [`record_content`], which emits a `TRACE`
-//! event on the [`CONTENT_TARGET`] target. That target is switched off unless
-//! [`LogConfig::log_content`] is set, whatever the other directives say, so
-//! content never appears at `info` and does not appear at `trace` by accident.
-//! At `info` and above, describe content with [`ContentSummary`], which shows
-//! only its size.
+//! Verona does not log prompt text, model output, or tool input and output.
+//! Use [`ContentSummary`] for byte and line counts. Every [`LogConfig`] sink
+//! drops events whose target starts with [`CONTENT_TARGET`], even at `TRACE`
+//! or inside a span with more verbose directives (#908). Sinks also drop
+//! the `notify` crate's diagnostics, which can include tool paths (#1074).
 //!
 //! Every line written to any sink first passes through the configured
 //! [`Redact`] hook, if there is one. [`SecretList`] is a hook that replaces
 //! known secret values, such as API keys resolved at startup.
+//!
+//! # The last line
+//!
+//! A thread can still log while the process exits, which can cut its line.
+//! A program that is about to exit calls [`finish`]. It finishes that line and
+//! ends the log of the subscriber that [`init`] installed.
 
 use std::borrow::Cow;
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::time::Duration;
 
 use tracing::Dispatch;
 use tracing_subscriber::filter::{EnvFilter, LevelFilter};
@@ -54,20 +71,25 @@ use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::{Layer, Layered, SubscriberExt};
 use tracing_subscriber::registry::Registry;
 use tracing_subscriber::util::SubscriberInitExt;
+use verona_types::error::ForeignError;
+use verona_types::secret::{Scrubber, Secret};
+use verona_types::{CONTENT_TARGET, LOG_ENV_VAR};
 
-/// The environment variable read for filter directives.
-pub const LOG_ENV_VAR: &str = "VERONA_LOG";
+mod gate;
+mod json;
 
-/// The environment variable read when [`LOG_ENV_VAR`] is unset.
+#[cfg(all(debug_assertions, feature = "dev-disclosure"))]
+mod cli;
+#[cfg(all(debug_assertions, feature = "dev-disclosure"))]
+pub use cli::init_cli_stderr;
+
+#[cfg(test)]
+mod json_tests;
+
+/// The environment variable read when [`LOG_ENV_VAR`] is unset or empty.
 pub const FALLBACK_ENV_VAR: &str = "RUST_LOG";
 
-/// The target of every event that carries content. See [`record_content`].
-pub const CONTENT_TARGET: &str = "verona::content";
-
-/// The text that replaces a redacted secret.
-pub const REDACTED: &str = "[REDACTED]";
-
-/// The directives used when no flag, verbosity, or environment variable sets
+/// The directives used when neither a flag nor an environment variable sets
 /// one.
 pub const DEFAULT_DIRECTIVES: &str = "info";
 
@@ -101,44 +123,11 @@ impl FileSink {
     }
 }
 
-/// A verbosity offset from `-v` and `-q` flags.
-///
-/// Zero means the flags were not given, so the environment decides. Each `-v`
-/// moves one level toward `trace` from `info`, and each `-q` one level toward
-/// `off`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Verbosity(i8);
-
-impl Verbosity {
-    /// The offset for `verbose` uses of `-v` and `quiet` uses of `-q`.
-    #[must_use]
-    pub fn from_counts(verbose: u8, quiet: u8) -> Self {
-        let offset = i16::from(verbose) - i16::from(quiet);
-        let clamped = offset.clamp(i16::from(i8::MIN), i16::from(i8::MAX));
-        Self(i8::try_from(clamped).unwrap_or_default())
-    }
-
-    /// The level this offset selects, or `None` for zero.
-    #[must_use]
-    pub fn level(self) -> Option<LevelFilter> {
-        match self.0 {
-            0 => None,
-            1 => Some(LevelFilter::DEBUG),
-            2.. => Some(LevelFilter::TRACE),
-            -1 => Some(LevelFilter::WARN),
-            -2 => Some(LevelFilter::ERROR),
-            ..=-3 => Some(LevelFilter::OFF),
-        }
-    }
-}
-
 /// Where the active filter directives came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FilterSource {
     /// [`LogConfig::filter`].
     Flag,
-    /// [`LogConfig::verbosity`].
-    Verbosity,
     /// [`LOG_ENV_VAR`] or [`FALLBACK_ENV_VAR`].
     Environment,
     /// [`DEFAULT_DIRECTIVES`].
@@ -161,162 +150,146 @@ pub trait Redact: fmt::Debug + Send + Sync {
     /// Returns `line` with every secret replaced, borrowing it when nothing
     /// changed.
     fn redact<'a>(&self, line: &'a str) -> Cow<'a, str>;
+
+    /// Redact a complete human log line. Existing hooks receive the line
+    /// through [`Self::redact`] once.
+    fn redact_human<'a>(&self, line: &'a str) -> Cow<'a, str> {
+        self.redact(line)
+    }
+
+    /// Redact a complete JSON event. Existing hooks receive the formatted
+    /// line once through [`Self::redact`]. The sink substitutes a fixed
+    /// redacted event if the result is not a single JSON object.
+    fn redact_json<'a>(&self, line: &'a str) -> Cow<'a, str> {
+        self.redact(line)
+    }
 }
 
-/// A [`Redact`] hook that replaces known secret values with [`REDACTED`].
+/// A [`Redact`] hook that replaces known secret values with
+/// [`verona_types::secret::REDACTED`].
 ///
-/// Each secret is matched as written and in the escaped forms the formatters
-/// produce: JSON string escaping and Rust `Debug` escaping, so a secret with
-/// a quote, backslash, or control character is still caught.
+/// Match each registered value as written and with JSON and Rust `Debug`
+/// escaping. At log sinks also match the complete checked text, including nested
+/// strings and the outer quoting on human fields (#1162).
+/// For JSON sinks, match the decoded string values in events and spans.
+/// Preserve field names, native numbers and booleans, and the formatter's
+/// timestamp and level. The human formatter supplies a single text line.
 ///
 /// Secrets can be added after the subscriber is installed, for example once
-/// credentials are resolved. Values shorter than [`SecretList::MIN_LEN`] are
-/// ignored, since replacing them would mangle ordinary text.
+/// credentials are resolved. [`SecretList::add_credential`] accepts even
+/// short credentials. [`SecretList::add`] is for inferred values.
 #[derive(Default)]
 pub struct SecretList {
-    inner: RwLock<Secrets>,
-}
-
-#[derive(Default)]
-struct Secrets {
-    /// The secrets as added.
-    values: Vec<String>,
-    /// Every form to replace, longest first, so a secret that contains
-    /// another is replaced whole.
-    patterns: Vec<String>,
+    inner: RwLock<Scrubber>,
 }
 
 impl fmt::Debug for SecretList {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("SecretList")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SecretList")
             .field("count", &self.len())
             .finish()
     }
 }
 
 impl SecretList {
-    /// The shortest value that is treated as a secret.
-    pub const MIN_LEN: usize = 8;
-
     /// An empty list.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Adds a secret. Returns whether it was added: values shorter than
-    /// [`SecretList::MIN_LEN`] and values already present are not.
-    pub fn add(&self, secret: impl Into<String>) -> bool {
-        let secret = secret.into();
-        secret.len() >= Self::MIN_LEN && self.add_credential(&secret)
+    fn read(&self) -> RwLockReadGuard<'_, Scrubber> {
+        self.inner.read().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Add an explicitly identified credential, including short local tokens.
-    /// Blank values do not identify credentials. Returns whether it was added.
-    pub fn add_credential(&self, value: &str) -> bool {
-        if value.trim().is_empty() {
-            return false;
-        }
-        let secret = value.to_owned();
-        let mut inner = self.inner.write().unwrap_or_else(PoisonError::into_inner);
-        if inner.values.contains(&secret) {
-            return false;
-        }
-        let debug = format!("{secret:?}");
-        let debug = debug[1..debug.len() - 1].to_owned();
-        for pattern in [json_escape(&secret), debug, secret.clone()] {
-            if !inner.patterns.contains(&pattern) {
-                inner.patterns.push(pattern);
-            }
-        }
-        inner.patterns.sort_by_key(|s| std::cmp::Reverse(s.len()));
-        inner.values.push(secret);
-        true
+    fn write(&self) -> RwLockWriteGuard<'_, Scrubber> {
+        self.inner.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Register a possible secret of at least [`Scrubber::MIN_LEARNED_BYTES`]
+    /// bytes. Returns whether it was added.
+    pub fn add(&self, secret: impl Into<String>) -> bool {
+        // The caller's conversion may itself log through this list.
+        let secret = secret.into();
+        self.write().add(secret)
+    }
+
+    /// Register a credential of any nonblank length. Returns whether it was added.
+    pub fn add_credential(&self, value: &Secret) -> bool {
+        self.write().add_credential(value)
     }
 
     /// Whether binary data contains the literal bytes of a known credential.
     #[must_use]
     pub fn contains_bytes(&self, bytes: &[u8]) -> bool {
-        let inner = self.inner.read().unwrap_or_else(PoisonError::into_inner);
-        inner.values.iter().any(|value| {
-            bytes
-                .windows(value.len())
-                .any(|chunk| chunk == value.as_bytes())
-        })
+        self.read().contains_bytes(bytes)
     }
 
     /// The number of secrets in the list.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.inner
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .values
-            .len()
+        self.read().len()
     }
 
     /// Whether the list is empty.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.read().is_empty()
     }
 }
 
 impl Redact for SecretList {
     fn redact<'a>(&self, line: &'a str) -> Cow<'a, str> {
-        let inner = self.inner.read().unwrap_or_else(PoisonError::into_inner);
-        let mut out = Cow::Borrowed(line);
-        for pattern in &inner.patterns {
-            if out.contains(pattern.as_str()) {
-                out = Cow::Owned(out.replace(pattern.as_str(), REDACTED));
-            }
-        }
-        out
+        self.read().redact(line)
+    }
+
+    fn redact_human<'a>(&self, line: &'a str) -> Cow<'a, str> {
+        self.read().redact_log(line)
+    }
+
+    fn redact_json<'a>(&self, line: &'a str) -> Cow<'a, str> {
+        json::scrub(&self.read(), line)
     }
 }
 
-/// Escapes `s` the way a JSON string writer does (as `serde_json` does for
-/// the JSON format): quotes, backslashes, and control characters.
-fn json_escape(s: &str) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            c if u32::from(c) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", u32::from(c));
-            }
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-/// Logging configuration, normally filled in from flags and config files.
+/// Logging configuration, which a binary fills in from its own command-line
+/// flags. [`LOG_ENV_VAR`] and then [`FALLBACK_ENV_VAR`] set the filter only
+/// when [`LogConfig::filter`] is `None` or blank.
+///
+/// A trace directive can show a [size summary](ContentSummary). The raw
+/// content switch and emitter were retired together (#908, #1074).
+///
+/// ```
+/// use verona_telemetry::init;
+/// let config = init::LogConfig { filter: Some("trace".into()), ..Default::default() };
+/// let summary = init::ContentSummary::new("input");
+/// ```
+///
+/// ```compile_fail,E0560
+/// use verona_telemetry::init;
+/// let config = init::LogConfig { log_content: true, ..Default::default() };
+/// let summary = init::ContentSummary::new("input");
+/// ```
+///
+/// ```compile_fail,E0425
+/// use verona_telemetry::init;
+/// let config = init::LogConfig { filter: Some("trace".into()), ..Default::default() };
+/// let summary = init::record_content("prompt", "input");
+/// ```
 #[derive(Clone, Debug)]
 pub struct LogConfig {
-    /// Filter directives from a command-line flag. These win over everything
-    /// else.
+    /// Filter directives that the binary chose, such as a level from its
+    /// flags or its own default level. They win over the environment
+    /// variables, so a binary that wants its default to yield to them checks
+    /// [`env_directives`] first.
     pub filter: Option<String>,
-    /// The `-v`/`-q` offset. Used when [`LogConfig::filter`] is unset and the
-    /// offset is nonzero.
-    pub verbosity: Verbosity,
     /// The stderr format, or `None` to write nothing to stderr.
     pub stderr: Option<LogFormat>,
     /// Force ANSI colour on or off for human stderr output. `None` detects a
     /// terminal and honours `NO_COLOR`.
     pub ansi: Option<bool>,
-    /// An optional file that receives every line too.
+    /// An optional file that receives every line, whether or not stderr does.
     pub file: Option<FileSink>,
-    /// Allow events on [`CONTENT_TARGET`] through the filter. Off by default.
-    pub log_content: bool,
     /// A hook applied to every line before it is written.
     pub redactor: Option<Arc<dyn Redact>>,
 }
@@ -325,11 +298,9 @@ impl Default for LogConfig {
     fn default() -> Self {
         Self {
             filter: None,
-            verbosity: Verbosity::default(),
             stderr: Some(LogFormat::Human),
             ansi: None,
             file: None,
-            log_content: false,
             redactor: None,
         }
     }
@@ -339,34 +310,48 @@ impl Default for LogConfig {
 #[derive(Debug, thiserror::Error)]
 pub enum InitError {
     /// The filter directives did not parse.
-    #[error("invalid log filter {directives:?} from {source_kind:?}: {source}")]
+    #[error("invalid log filter {directives:?} from {source_kind:?}")]
     InvalidFilter {
         /// The directives that failed.
         directives: String,
         /// Where they came from.
         source_kind: FilterSource,
         /// The parse error.
-        source: tracing_subscriber::filter::ParseError,
+        source: ForeignError<tracing_subscriber::filter::ParseError>,
     },
     /// The log file could not be opened.
-    #[error("cannot open log file {path}: {source}")]
+    #[error("cannot open log file {path}")]
     OpenFile {
         /// The file.
         path: PathBuf,
         /// The I/O error.
         source: io::Error,
     },
-    /// A global subscriber was already installed.
-    #[error("a global tracing subscriber is already installed: {0}")]
+    /// The global subscriber or the log bridge could not be installed.
+    #[error("cannot install global logging")]
     AlreadyInitialized(#[from] tracing_subscriber::util::TryInitError),
+    /// Another caller already set the process logging policy.
+    #[error(transparent)]
+    Privacy(#[from] verona_log::AlreadyInstalled),
+    /// A private logging warning could not be delivered.
+    #[cfg(all(debug_assertions, feature = "dev-disclosure"))]
+    #[error("cannot write the private logging warning")]
+    Warning(#[source] io::Error),
 }
 
-type Base = Layered<EnvFilter, Registry>;
+mod scoped;
+
+use gate::Gate;
+
+/// The gate of the global subscriber, which a process installs only once.
+static GLOBAL: Gate = Gate::new();
+
+type Base = Layered<scoped::ScopedFilter, Registry>;
 type BoxedLayer = Box<dyn Layer<Base> + Send + Sync>;
 
 impl LogConfig {
-    /// Chooses the filter directives. `env` is the value of [`LOG_ENV_VAR`],
-    /// or of [`FALLBACK_ENV_VAR`] when that is unset. Empty values count as
+    /// Chooses the filter directives. `env` is the value of the log
+    /// variables, as [`env_directives`] reads them. Empty values count as
     /// absent.
     #[must_use]
     pub fn resolve_filter(&self, env: Option<&str>) -> ResolvedFilter {
@@ -375,12 +360,6 @@ impl LogConfig {
             return ResolvedFilter {
                 directives: flag.to_owned(),
                 source: FilterSource::Flag,
-            };
-        }
-        if let Some(level) = self.verbosity.level() {
-            return ResolvedFilter {
-                directives: level.to_string().to_lowercase(),
-                source: FilterSource::Verbosity,
             };
         }
         if let Some(env) = env.filter(|s| non_empty(s)) {
@@ -395,35 +374,31 @@ impl LogConfig {
         }
     }
 
-    /// Builds the [`EnvFilter`] for `resolved`, adding the directive that
-    /// keeps [`CONTENT_TARGET`] off unless [`LogConfig::log_content`] is set.
+    /// Builds the [`EnvFilter`] for `resolved` with [`CONTENT_TARGET`] set to
+    /// `off`. On its own this filter can still enable that target inside a
+    /// span with a dynamic directive. [`Self::build`] and
+    /// [`Self::build_with_writer`] enforce the separate target check.
     ///
     /// # Errors
     ///
     /// [`InitError::InvalidFilter`] if a directive does not parse.
     pub fn env_filter(&self, resolved: &ResolvedFilter) -> Result<EnvFilter, InitError> {
-        // Drop any directive the caller wrote for the content target, so the
-        // only switch for content is `log_content`.
+        let off = format!("{CONTENT_TARGET}=off");
         let directives = resolved
             .directives
             .split(',')
             .map(str::trim)
             .filter(|d| !d.is_empty() && !d.starts_with(CONTENT_TARGET))
+            .chain([off.as_str()])
             .collect::<Vec<_>>()
             .join(",");
-        let content_level = if self.log_content { "trace" } else { "off" };
-        let full = if directives.is_empty() {
-            format!("{CONTENT_TARGET}={content_level}")
-        } else {
-            format!("{directives},{CONTENT_TARGET}={content_level}")
-        };
         EnvFilter::builder()
             .with_default_directive(LevelFilter::INFO.into())
-            .parse(&full)
+            .parse(&directives)
             .map_err(|source| InitError::InvalidFilter {
                 directives: resolved.directives.clone(),
                 source_kind: resolved.source,
-                source,
+                source: source.into(),
             })
     }
 
@@ -434,10 +409,19 @@ impl LogConfig {
     ///
     /// [`InitError::InvalidFilter`] or [`InitError::OpenFile`].
     pub fn build(&self) -> Result<Dispatch, InitError> {
+        self.build_process(None)
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "verona-telemetry is the one reader of NO_COLOR"
+    )]
+    fn build_process(&self, gate: Option<&'static Gate>) -> Result<Dispatch, InitError> {
         let ansi = self.ansi.unwrap_or_else(|| {
+            // This module owns `NO_COLOR`; nothing else in Verona reads it.
             io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
         });
-        self.build_inner(io::stderr, ansi, read_env().as_deref())
+        self.build_inner(io::stderr, ansi, env_directives().as_deref(), gate)
     }
 
     /// Builds a dispatcher that writes what would go to stderr to `writer`
@@ -451,7 +435,7 @@ impl LogConfig {
     where
         W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
     {
-        self.build_inner(writer, self.ansi.unwrap_or(false), env)
+        self.build_inner(writer, self.ansi.unwrap_or(false), env, None)
     }
 
     fn build_inner<W>(
@@ -459,6 +443,7 @@ impl LogConfig {
         writer: W,
         ansi: bool,
         env: Option<&str>,
+        gate: Option<&'static Gate>,
     ) -> Result<Dispatch, InitError>
     where
         W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
@@ -466,16 +451,31 @@ impl LogConfig {
         let filter = self.env_filter(&self.resolve_filter(env))?;
         let mut layers: Vec<BoxedLayer> = Vec::new();
         if let Some(format) = self.stderr {
-            let writer = Redacting::new(writer, self.redactor.clone());
-            layers.push(fmt_layer(format, writer, ansi));
+            layers.push(fmt_layer(format, writer, self.redactor.clone(), ansi, gate));
         }
         if let Some(sink) = &self.file {
             let file = open_log_file(&sink.path)?;
-            let writer = Redacting::new(Arc::new(file), self.redactor.clone());
-            layers.push(fmt_layer(sink.format, writer, false));
+            layers.push(fmt_layer(
+                sink.format,
+                Arc::new(file),
+                self.redactor.clone(),
+                false,
+                gate,
+            ));
         }
-        let subscriber = Registry::default().with(filter).with(layers);
-        Ok(Dispatch::new(subscriber))
+        Ok(Self::dispatch(filter, layers))
+    }
+
+    fn dispatch(filter: EnvFilter, layers: Vec<BoxedLayer>) -> Dispatch {
+        // An empty layer list can report enabled when another dispatch is
+        // live. With no local sinks the writer only needs its OTLP path.
+        if layers.is_empty() {
+            return Dispatch::none();
+        }
+        let subscriber = Registry::default()
+            .with(scoped::ScopedFilter::new(filter))
+            .with(layers);
+        Dispatch::new(subscriber)
     }
 }
 
@@ -485,38 +485,64 @@ impl LogConfig {
 /// # Errors
 ///
 /// [`InitError::InvalidFilter`], [`InitError::OpenFile`], or
-/// [`InitError::AlreadyInitialized`] if a subscriber is already installed.
+/// [`InitError::AlreadyInitialized`] if the subscriber or log bridge is
+/// already occupied. A bridge failure leaves the global subscriber in
+/// place. Installation cannot be retried.
 pub fn init(config: &LogConfig) -> Result<(), InitError> {
-    config.build()?.try_init()?;
+    config.build_process(Some(&GLOBAL))?.try_init()?;
     Ok(())
 }
 
-/// Records content (prompt text, model output, tool input or output) at
-/// `TRACE` on [`CONTENT_TARGET`]. Nothing is written unless
-/// [`LogConfig::log_content`] is set.
+/// Ends the log of the subscriber that [`init`] or [`init_strict`] installed,
+/// so that the exit of the process cannot cut its last line. A line in
+/// progress is finished, and no other line starts.
 ///
-/// `kind` names what the content is, such as `"prompt"` or `"tool_output"`.
-pub fn record_content(kind: &str, content: &str) {
-    tracing::trace!(
-        target: CONTENT_TARGET,
-        kind,
-        bytes = content.len(),
-        content,
-        "content"
-    );
+/// Call this only as the last step before the process exits. Later log calls
+/// return at once and write nothing, for the rest of the process. This has no
+/// effect on a subscriber from [`LogConfig::build`] or
+/// [`LogConfig::build_with_writer`].
+///
+/// The wait takes at most `limit`, because a sink can block for ever, such as
+/// a pipe that nobody reads. The line in progress can then still be cut.
+pub fn finish(limit: Duration) {
+    // Nobody can be told that a line did not end, because the log is where to
+    // tell it.
+    let _ = GLOBAL.close(limit);
 }
 
-/// Shows the size of some content without the content itself, for use in
-/// fields at `info` and above.
+/// Install strict process privacy before the global subscriber. Hosts that
+/// already installed privacy separately can still use [`init`].
+///
+/// # Errors
+/// A previous privacy installation or any [`init`] error. A failed
+/// subscriber setup leaves the process strict and cannot be retried with
+/// a more permissive policy.
+pub fn init_strict(config: &LogConfig) -> Result<(), InitError> {
+    verona_log::install_strict()?;
+    init(config)
+}
+
+/// Shows only the size of some content. Checked logging, `Display` and
+/// `Debug` all report the UTF-8 byte count and the count from [`str::lines`].
 ///
 /// ```
 /// use verona_telemetry::init::ContentSummary;
-/// assert_eq!(ContentSummary("two\nlines").to_string(), "<9 bytes, 2 lines>");
+/// let summary = ContentSummary::new("two\nlines");
+/// assert_eq!(summary.to_string(), "<9 bytes, 2 lines>");
+/// assert_eq!(format!("{summary:?}"), summary.to_string());
+/// verona_log::info!("prepared"; summary);
 /// ```
-///
-/// `Debug` prints the same summary, so `?ContentSummary(..)` is safe too.
 #[derive(Clone, Copy)]
-pub struct ContentSummary<'a>(pub &'a str);
+pub struct ContentSummary<'a>(&'a str);
+
+impl<'a> ContentSummary<'a> {
+    /// Borrow content for a byte and line count. Both `Display` and `Debug`
+    /// show only these counts.
+    #[must_use]
+    pub const fn new(content: &'a str) -> Self {
+        Self(content)
+    }
+}
 
 impl fmt::Display for ContentSummary<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -533,11 +559,34 @@ impl fmt::Debug for ContentSummary<'_> {
     }
 }
 
-fn read_env() -> Option<String> {
-    [LOG_ENV_VAR, FALLBACK_ENV_VAR]
-        .into_iter()
-        .filter_map(|name| std::env::var(name).ok())
-        .find(|v| !v.trim().is_empty())
+impl verona_log::Loggable for ContentSummary<'_> {
+    type Policy = verona_log::policy::Rules<verona_log::policy::Public>;
+
+    fn write_visible(&self, out: &mut verona_log::Visible<'_>) -> verona_log::RenderResult {
+        // Only the two counts in the fixed Display format are public (#1074).
+        out.text(&self.to_string())
+    }
+}
+
+/// The filter directives the environment sets: the value of [`LOG_ENV_VAR`],
+/// or of [`FALLBACK_ENV_VAR`] when that is unset. A value that is empty, only
+/// whitespace, or not valid Unicode counts as unset. `None` means the
+/// environment sets no filter, and [`LogConfig::build`] then falls back to
+/// [`DEFAULT_DIRECTIVES`] unless a flag chose one.
+#[must_use]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "verona-telemetry is the one reader of VERONA_LOG and RUST_LOG"
+)]
+pub fn env_directives() -> Option<String> {
+    // This module owns the log variables. Hosts ask here rather than reading
+    // them, so that an empty value means the same thing everywhere.
+    first_directives([LOG_ENV_VAR, FALLBACK_ENV_VAR].map(|name| std::env::var(name).ok()))
+}
+
+/// The first of `values` that is set and not blank.
+fn first_directives(values: impl IntoIterator<Item = Option<String>>) -> Option<String> {
+    values.into_iter().flatten().find(|v| !v.trim().is_empty())
 }
 
 fn open_log_file(path: &Path) -> Result<File, InitError> {
@@ -553,10 +602,22 @@ fn open_log_file(path: &Path) -> Result<File, InitError> {
     })
 }
 
-fn fmt_layer<W>(format: LogFormat, writer: W, ansi: bool) -> BoxedLayer
+fn fmt_layer<W>(
+    format: LogFormat,
+    writer: W,
+    redactor: Option<Arc<dyn Redact>>,
+    ansi: bool,
+    gate: Option<&'static Gate>,
+) -> BoxedLayer
 where
     W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
 {
+    let writer = Redacting {
+        inner: writer,
+        redactor,
+        format,
+        gate,
+    };
     let layer = tracing_subscriber::fmt::layer().with_writer(writer);
     match format {
         LogFormat::Human => layer.with_ansi(ansi).boxed(),
@@ -574,12 +635,9 @@ where
 struct Redacting<M> {
     inner: M,
     redactor: Option<Arc<dyn Redact>>,
-}
-
-impl<M> Redacting<M> {
-    fn new(inner: M, redactor: Option<Arc<dyn Redact>>) -> Self {
-        Self { inner, redactor }
-    }
+    format: LogFormat,
+    /// Passed for each line, if the sinks are those of the global subscriber.
+    gate: Option<&'static Gate>,
 }
 
 impl<'a, M: MakeWriter<'a>> MakeWriter<'a> for Redacting<M> {
@@ -589,6 +647,8 @@ impl<'a, M: MakeWriter<'a>> MakeWriter<'a> for Redacting<M> {
         RedactingWriter {
             inner: self.inner.make_writer(),
             redactor: self.redactor.as_deref(),
+            format: self.format,
+            gate: self.gate,
             buf: Vec::new(),
         }
     }
@@ -597,6 +657,8 @@ impl<'a, M: MakeWriter<'a>> MakeWriter<'a> for Redacting<M> {
         RedactingWriter {
             inner: self.inner.make_writer_for(meta),
             redactor: self.redactor.as_deref(),
+            format: self.format,
+            gate: self.gate,
             buf: Vec::new(),
         }
     }
@@ -606,6 +668,8 @@ impl<'a, M: MakeWriter<'a>> MakeWriter<'a> for Redacting<M> {
 struct RedactingWriter<'a, W: Write> {
     inner: W,
     redactor: Option<&'a dyn Redact>,
+    format: LogFormat,
+    gate: Option<&'static Gate>,
     buf: Vec<u8>,
 }
 
@@ -616,19 +680,32 @@ impl<W: Write> RedactingWriter<'_, W> {
         }
         let buf = std::mem::take(&mut self.buf);
         let Some(redactor) = self.redactor else {
-            return self.inner.write_all(&buf);
+            return self.write_line(&buf);
         };
         // The formatters only write UTF-8; a lossy decode keeps any stray
         // bytes from bypassing the hook.
         let text = String::from_utf8_lossy(&buf);
-        self.inner.write_all(redactor.redact(&text).as_bytes())
+        let output = match self.format {
+            LogFormat::Human => redactor.redact_human(&text),
+            LogFormat::Json => json::checked(redactor.redact_json(&text), &text),
+        };
+        self.write_line(output.as_bytes())
+    }
+
+    fn write_line(&mut self, line: &[u8]) -> io::Result<()> {
+        let _line = match self.gate.map(Gate::enter) {
+            // The process is about to exit, so the log ends without this line.
+            Some(None) => return Ok(()),
+            entered => entered,
+        };
+        self.inner.write_all(line)
     }
 }
 
 impl<W: Write> Write for RedactingWriter<'_, W> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.buf.extend_from_slice(bytes);
-        Ok(bytes.len())
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.buf.extend_from_slice(buf);
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -639,15 +716,23 @@ impl<W: Write> Write for RedactingWriter<'_, W> {
 
 impl<W: Write> Drop for RedactingWriter<'_, W> {
     fn drop(&mut self) {
-        // A logger has nowhere to report its own write failure.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a logger has nowhere to report its own write failure"
+        )]
         let _ = self.flush();
     }
 }
 
 #[cfg(test)]
+mod registration_tests;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use std::sync::Mutex;
+    use verona_types::error::ErrorChain;
+    use verona_types::secret::REDACTED;
 
     /// A sink that keeps everything written to it.
     #[derive(Clone, Default)]
@@ -655,18 +740,22 @@ pub(crate) mod tests {
 
     impl Capture {
         pub(crate) fn text(&self) -> String {
-            let bytes = self.0.lock().expect("capture lock").clone();
+            let bytes = self
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
             String::from_utf8(bytes).expect("utf-8 log output")
         }
     }
 
     impl Write for Capture {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
             self.0
                 .lock()
-                .expect("capture lock")
-                .extend_from_slice(bytes);
-            Ok(bytes.len())
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend_from_slice(buf);
+            Ok(buf.len())
         }
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
@@ -735,10 +824,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn filter_precedence_is_flag_then_verbosity_then_env_then_default() {
+    fn filter_precedence_is_flag_then_env_then_default() {
         let mut config = LogConfig {
             filter: Some("warn".into()),
-            verbosity: Verbosity::from_counts(2, 0),
             ..LogConfig::default()
         };
         let env = Some("error");
@@ -753,11 +841,11 @@ pub(crate) mod tests {
         assert_eq!(
             config.resolve_filter(env),
             ResolvedFilter {
-                directives: "trace".into(),
-                source: FilterSource::Verbosity
+                directives: "error".into(),
+                source: FilterSource::Environment
             }
         );
-        config.verbosity = Verbosity::default();
+        config.filter = None;
         assert_eq!(
             config.resolve_filter(env),
             ResolvedFilter {
@@ -765,26 +853,75 @@ pub(crate) mod tests {
                 source: FilterSource::Environment
             }
         );
-        assert_eq!(
-            config.resolve_filter(Some("")),
-            ResolvedFilter {
-                directives: "info".into(),
-                source: FilterSource::Default
-            }
-        );
+        for env in [None, Some("")] {
+            assert_eq!(
+                config.resolve_filter(env),
+                ResolvedFilter {
+                    directives: "info".into(),
+                    source: FilterSource::Default
+                }
+            );
+        }
     }
 
     #[test]
-    fn verbosity_levels() {
-        let level = |v, q| Verbosity::from_counts(v, q).level();
-        assert_eq!(level(0, 0), None);
-        assert_eq!(level(1, 1), None);
-        assert_eq!(level(1, 0), Some(LevelFilter::DEBUG));
-        assert_eq!(level(5, 0), Some(LevelFilter::TRACE));
-        assert_eq!(level(0, 1), Some(LevelFilter::WARN));
-        assert_eq!(level(0, 2), Some(LevelFilter::ERROR));
-        assert_eq!(level(0, 9), Some(LevelFilter::OFF));
-        assert_eq!(level(255, 0), Some(LevelFilter::TRACE));
+    fn a_blank_log_variable_counts_as_unset_and_yields_to_the_fallback() {
+        let set = |value: &str| Some(value.to_owned());
+        assert_eq!(first_directives([set("debug"), set("trace")]), set("debug"));
+        assert_eq!(first_directives([set(""), set("trace")]), set("trace"));
+        assert_eq!(first_directives([set(" \t"), set("trace")]), set("trace"));
+        assert_eq!(first_directives([None, set("trace")]), set("trace"));
+        assert_eq!(first_directives([set(""), None]), None);
+        assert_eq!(first_directives([None, set("  ")]), None);
+        assert_eq!(first_directives([None, None]), None);
+    }
+
+    /// Runs this test binary again with blank log variables, so that
+    /// `env_directives` reads a real environment without mutating this
+    /// process's.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test reruns itself with the log variables set in the child's environment"
+    )]
+    fn env_directives_reads_the_log_variables_of_the_process() {
+        const CHILD: &str = "VERONA_TELEMETRY_ENV_TEST_CHILD";
+        assert_eq!(LOG_ENV_VAR, "VERONA_LOG");
+        if let Some(expected) = std::env::var_os(CHILD) {
+            let expected = expected.into_string().expect("UTF-8 expectation");
+            assert_eq!(env_directives(), Some(expected).filter(|e| !e.is_empty()));
+            return;
+        }
+        let exe = std::env::current_exe().expect("current exe");
+        for (verona, rust, expected) in [
+            (Some(""), None, ""),
+            (Some("  "), Some(""), ""),
+            (Some(""), Some("debug"), "debug"),
+            (Some("trace"), Some("debug"), "trace"),
+        ] {
+            let mut command = std::process::Command::new(&exe);
+            command
+                .args([
+                    "--exact",
+                    "init::tests::env_directives_reads_the_log_variables_of_the_process",
+                    "--test-threads=1",
+                ])
+                .env(CHILD, expected)
+                .env_remove(LOG_ENV_VAR)
+                .env_remove(FALLBACK_ENV_VAR);
+            for (name, value) in [(LOG_ENV_VAR, verona), (FALLBACK_ENV_VAR, rust)] {
+                if let Some(value) = value {
+                    command.env(name, value);
+                }
+            }
+            let output = command.output().expect("run child test");
+            assert!(
+                output.status.success(),
+                "child test with {LOG_ENV_VAR}={verona:?} {FALLBACK_ENV_VAR}={rust:?} failed:\n{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
     }
 
     #[test]
@@ -818,6 +955,30 @@ pub(crate) mod tests {
         );
     }
 
+    /// The parser writes a cause into its message and also returns it.
+    #[test]
+    fn an_invalid_directive_shows_its_cause_once() {
+        for (filter, cause) in [
+            ("verona=notalevel", "error parsing level filter: "),
+            ("verona[span{field=/(/}]=info", "error building NFA"),
+        ] {
+            let config = LogConfig {
+                filter: Some(filter.into()),
+                ..LogConfig::default()
+            };
+            let err = config
+                .build_with_writer(Capture::default(), None)
+                .expect_err("bad directive");
+            let chain = ErrorChain::new(&err).to_string();
+            assert_eq!(chain.matches(cause).count(), 1, "{chain}");
+        }
+    }
+
+    // A foreign callsite can use the target the checked facade reserves.
+    pub(super) fn stray_content() {
+        tracing::trace!(target: CONTENT_TARGET, "synthetic-raw-content");
+    }
+
     #[test]
     fn content_is_off_even_at_trace() {
         let config = LogConfig {
@@ -825,50 +986,68 @@ pub(crate) mod tests {
             ..LogConfig::default()
         };
         let out = capture(&config, None, || {
-            record_content("prompt", "the secret plan");
-            tracing::trace!("ordinary trace");
+            stray_content();
+            verona_log::trace!(target: "verona::context", "ordinary trace");
         });
         assert!(out.contains("ordinary trace"), "{out}");
-        assert!(!out.contains("the secret plan"), "{out}");
-    }
-
-    #[test]
-    fn content_is_logged_when_opted_in() {
-        let config = LogConfig {
-            filter: Some("info".into()),
-            log_content: true,
-            ..LogConfig::default()
-        };
-        let out = capture(&config, None, || {
-            record_content("tool_output", "file listing");
-        });
-        assert!(out.contains("TRACE"), "{out}");
-        assert!(out.contains(CONTENT_TARGET), "{out}");
-        assert!(out.contains("kind=\"tool_output\""), "{out}");
-        assert!(out.contains("file listing"), "{out}");
+        assert!(!out.contains(CONTENT_TARGET), "{out}");
+        assert!(!out.contains("synthetic-raw-content"), "{out}");
     }
 
     #[test]
     fn content_summary_hides_text() {
-        let out = capture(&LogConfig::default(), None, || {
-            tracing::info!(prompt = %ContentSummary("abc\ndef\n"), "prepared");
-        });
-        assert!(out.contains("prompt=<8 bytes, 2 lines>"), "{out}");
-        assert!(!out.contains("abc"), "{out}");
-        assert_eq!(ContentSummary("x").to_string(), "<1 bytes, 1 line>");
-        let out = capture(&LogConfig::default(), None, || {
-            tracing::info!(prompt = ?ContentSummary("private prompt"), "debug form");
-        });
-        assert!(out.contains("prompt=<14 bytes, 1 line>"), "{out}");
-        assert!(!out.contains("private"), "{out}");
+        let strict = verona_log::Context::strict();
+        for (content, expected) in [
+            ("", "<0 bytes, 0 lines>"),
+            ("x", "<1 bytes, 1 line>"),
+            ("sentinel", "<8 bytes, 1 line>"),
+            ("sentinel\nx\n", "<11 bytes, 2 lines>"),
+            ("sentinel日é", "<13 bytes, 1 line>"),
+            ("日\r\né\n", "<8 bytes, 2 lines>"),
+        ] {
+            let summary = ContentSummary::new(content);
+            assert_eq!(summary.to_string(), expected);
+            assert_eq!(format!("{summary:?}"), expected);
+            assert_eq!(verona_log::render(&strict, &summary), expected);
+            assert_eq!(
+                verona_log::render_as!(strict, sensitive!(summary)),
+                REDACTED
+            );
+            let out = capture(&LogConfig::default(), None, || {
+                tracing::info!(display = %summary, debug = ?summary, "prepared");
+                verona_log::info!("prepared {size}", size = summary; summary);
+            });
+            assert!(out.contains(&format!("display={expected}")), "{out}");
+            assert!(out.contains(&format!("debug={expected}")), "{out}");
+            assert!(out.contains(&format!("prepared {expected}")), "{out}");
+            assert!(out.contains(&format!("summary={expected:?}")), "{out}");
+            assert!(!out.contains("sentinel"), "{out}");
+        }
+    }
+
+    #[test]
+    fn secret_conversion_can_observe_the_same_list() {
+        struct Candidate<'a>(&'a SecretList);
+
+        impl From<Candidate<'_>> for String {
+            fn from(value: Candidate<'_>) -> Self {
+                // A log line in the conversion would take this read lock.
+                assert!(value.0.inner.try_read().is_ok());
+                "synthetic".into()
+            }
+        }
+
+        let secrets = SecretList::new();
+        assert!(secrets.add(Candidate(&secrets)));
+        assert_eq!(secrets.redact("synthetic"), REDACTED);
     }
 
     #[test]
     fn explicit_short_credentials_and_the_redactor_debug_output_are_scrubbed() {
         let secrets = SecretList::new();
-        assert!(secrets.add_credential("a!"));
-        assert!(!secrets.add_credential("a!"));
-        assert!(!secrets.add_credential(" "));
+        assert!(secrets.add_credential(&Secret::new("a!")));
+        assert!(!secrets.add_credential(&Secret::new("a!")));
+        assert!(!secrets.add_credential(&Secret::new(" ")));
         assert_eq!(secrets.redact("printed: a!"), "printed: [REDACTED]");
         assert!(secrets.contains_bytes(b"\xffa!"));
         assert!(!format!("{secrets:?}").contains("a!"));
@@ -884,7 +1063,7 @@ pub(crate) mod tests {
         for format in [LogFormat::Human, LogFormat::Json] {
             let config = LogConfig {
                 stderr: Some(format),
-                redactor: Some(secrets.clone()),
+                redactor: Some(Arc::<SecretList>::clone(&secrets)),
                 ..LogConfig::default()
             };
             let out = capture(&config, None, || {
@@ -906,7 +1085,7 @@ pub(crate) mod tests {
         for format in [LogFormat::Human, LogFormat::Json] {
             let config = LogConfig {
                 stderr: Some(format),
-                redactor: Some(secrets.clone()),
+                redactor: Some(Arc::<SecretList>::clone(&secrets)),
                 ..LogConfig::default()
             };
             let out = capture(&config, None, || {
@@ -920,15 +1099,10 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn json_escape_matches_json_strings() {
-        assert_eq!(json_escape("a\"b\\c\n\t\u{1}"), r#"a\"b\\c\n\t\u0001"#);
-    }
-
-    #[test]
     fn secrets_added_after_build_are_redacted() {
         let secrets = Arc::new(SecretList::new());
         let config = LogConfig {
-            redactor: Some(secrets.clone()),
+            redactor: Some(Arc::<SecretList>::clone(&secrets)),
             ..LogConfig::default()
         };
         let out = capture(&config, None, || {
@@ -954,12 +1128,8 @@ pub(crate) mod tests {
 
     #[test]
     fn file_sink_receives_redacted_lines() {
-        let dir = std::env::temp_dir().join(format!(
-            "verona-telemetry-test-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let path = dir.join("nested").join("verona.log");
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("nested").join("verona.log");
         let secrets = Arc::new(SecretList::new());
         secrets.add("topsecretvalue");
         let config = LogConfig {
@@ -973,7 +1143,6 @@ pub(crate) mod tests {
         });
         assert_eq!(out, "", "stderr is off");
         let written = std::fs::read_to_string(&path).expect("log file written");
-        let _ = std::fs::remove_dir_all(&dir);
         assert!(written.contains(r#""message":"to file""#), "{written}");
         assert!(written.contains(REDACTED), "{written}");
         assert!(!written.contains("topsecretvalue"), "{written}");
@@ -981,20 +1150,14 @@ pub(crate) mod tests {
 
     #[test]
     fn unopenable_file_is_reported() {
-        let dir = std::env::temp_dir().join(format!(
-            "verona-telemetry-dir-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        std::fs::create_dir_all(&dir).expect("temp dir");
+        let dir = tempfile::tempdir().expect("temp dir");
         let config = LogConfig {
-            file: Some(FileSink::json(&dir)),
+            file: Some(FileSink::json(dir.path())),
             ..LogConfig::default()
         };
         let err = config
             .build_with_writer(Capture::default(), None)
             .expect_err("a directory is not a log file");
-        let _ = std::fs::remove_dir_all(&dir);
         assert!(matches!(err, InitError::OpenFile { .. }), "{err}");
     }
 }

@@ -1,17 +1,15 @@
 //! Paged PDF and Jupyter notebook reads through the filesystem tool (#227).
 
-use std::{
-    path::{Path, PathBuf},
-    time::SystemTime,
-};
+use std::{path::Path, time::SystemTime};
 
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
-use verona_exec::env::{EnvError, Environment};
+use verona_exec::env::{EnvError, Environment, ResolvedPath};
 use verona_tools::{
     context::ToolContext,
     result::{ClientRendering, ToolContent, ToolError, ToolResult},
 };
+use verona_types::ByteSize;
 
 use crate::state::{FileSnapshot, FileStateTracker, ReadRange};
 
@@ -20,8 +18,16 @@ mod pdf;
 
 pub use pdf::{extract_pdf_text, pdf_page_count, pdf_text_matches};
 
-const MAX_INPUT: usize = 32 * 1024 * 1024;
+const MAX_INPUT_BYTES: usize = 32 * 1024 * 1024;
 static WORKERS: Semaphore = Semaphore::const_new(2);
+
+/// The error for a document over [`MAX_INPUT_BYTES`].
+fn too_large() -> ToolError {
+    ToolError::failed(format!(
+        "document exceeds the {} input limit",
+        ByteSize::from_len(MAX_INPUT_BYTES)
+    ))
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Kind {
@@ -56,16 +62,15 @@ pub(crate) async fn read_bytes(
     path: &Path,
     length: u64,
 ) -> Result<Vec<u8>, ToolError> {
-    let too_large = || ToolError::failed("document exceeds the 32 MiB input limit");
-    if length > MAX_INPUT as u64 {
+    if length > MAX_INPUT_BYTES as u64 {
         return Err(too_large());
     }
-    let bytes = match env.read_prefix(path, MAX_INPUT + 1).await {
+    let bytes = match env.read_prefix(path, MAX_INPUT_BYTES + 1).await {
         Err(EnvError::Unsupported { .. }) => env.read(path).await,
         other => other,
     }
-    .map_err(|e| ToolError::failed(e.to_string()))?;
-    if bytes.len() > MAX_INPUT {
+    .map_err(|e| ToolError::failed(e.describe(env.roots())))?;
+    if bytes.len() > MAX_INPUT_BYTES {
         return Err(too_large());
     }
     Ok(bytes)
@@ -73,7 +78,9 @@ pub(crate) async fn read_bytes(
 
 pub(crate) struct Input {
     pub kind: Kind,
-    pub path: PathBuf,
+    pub path: ResolvedPath,
+    /// The display path of `path`, for the client.
+    pub shown: String,
     pub bytes: Vec<u8>,
     pub modified: Option<SystemTime>,
 }
@@ -91,11 +98,13 @@ impl Input {
         ctx: &ToolContext,
         offset: usize,
         limit: usize,
-        max_text: usize,
+        max_text: ByteSize,
         tracker: &FileStateTracker,
     ) -> Result<ToolResult, ToolError> {
-        if self.bytes.len() > MAX_INPUT {
-            return Err(ToolError::failed("document exceeds the 32 MiB input limit"));
+        // A budget larger than memory can hold leaves the text uncut.
+        let max_text = max_text.to_usize().unwrap_or(usize::MAX);
+        if self.bytes.len() > MAX_INPUT_BYTES {
+            return Err(too_large());
         }
         let token = ctx.cancellation().clone();
         let permit = tokio::select! {
@@ -127,7 +136,7 @@ impl Input {
         let last = offset.saturating_sub(1) + view.returned;
         let summary = format!(
             "{} ({} {} of {}, starting at {})",
-            path.display(),
+            self.shown,
             view.returned,
             if matches!(kind, Kind::Pdf) {
                 "pages"
@@ -138,7 +147,7 @@ impl Input {
             offset
         );
         let result = ToolResult::new(view.content)
-            .with_structured(json!({"path":path,"format":kind.name(),"first":offset,"returned":view.returned,"total":view.total,"truncated":view.truncated || offset > 1 || last < view.total}))
+            .with_structured(json!({"path":path.as_path(),"format":kind.name(),"first":offset,"returned":view.returned,"total":view.total,"truncated":view.truncated || offset > 1 || last < view.total}))
             .with_rendering(ClientRendering::Text { text: summary });
         // A rendered notebook omits metadata and a sliced PDF omits pages.
         tracker.record_read(&path, snapshot, ReadRange::DocumentView);

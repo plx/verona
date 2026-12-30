@@ -26,7 +26,7 @@ expression: body
       "content": [
         {
           "text": "It is a Rust workspace.",
-          "type": "input_text"
+          "type": "output_text"
         }
       ],
       "role": "assistant",

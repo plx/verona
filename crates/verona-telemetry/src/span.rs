@@ -1,4 +1,4 @@
-//! Span helpers and naming conventions (#74, #631).
+//! Span helpers and naming conventions (#74, #631, #1072).
 //!
 //! Every span Verona opens for a unit of work from the data model comes from
 //! one of the helpers here, so names and fields stay uniform across crates
@@ -10,7 +10,8 @@
 //! # Span names and fields
 //!
 //! All spans are at `INFO`. A field marked *later* is declared empty and
-//! recorded with [`record_outcome`] or [`record_usage`] when the work ends.
+//! recorded through a typed [`Late`] handle when the work ends. The journal
+//! supplies usage. A missing count stays absent.
 //!
 //! | Span | Helper | Fields |
 //! | --- | --- | --- |
@@ -24,8 +25,10 @@
 //! - `invocation` covers one model inference, from preparing the request to
 //!   the end of the response stream, retries included.
 //! - `operation` covers one tool call, script, background job, or other
-//!   execution. `kind` is an [`OperationKind`]. `operation_name` is the tool
-//!   or job name. JSON reserves `name` for the span itself.
+//!   execution. `kind` is an [`OperationKind`]. Only registered, reviewed
+//!   tool names appear in `operation_name`. JSON reserves `name` for the span.
+//! - [`ModelLabels`] checks provider and model spellings as a pair. Unapproved
+//!   provider, model and operation names become `unknown` locally and in OTLP.
 //! - `outcome` is an [`Outcome`]: `ok`, `error`, or `cancelled`.
 //!
 //! The names and fields are also exported as constants in [`names`] and
@@ -37,15 +40,17 @@
 //!   are `snake_case`, and ids end in `_id`.
 //! - Put ids and counts in fields, not in the message.
 //! - Never put content (prompt text, model output, tool input or output) in a
-//!   span or an event at `info` or above. Use
-//!   [`ContentSummary`](crate::init::ContentSummary) for its size and
-//!   [`record_content`](crate::init::record_content) for the text itself.
+//!   span or event at any level. Use [`ContentSummary`](crate::init::ContentSummary)
+//!   for byte and line counts.
 
-use std::fmt::Display;
+use std::collections::BTreeSet;
 
-use tracing::field::Empty;
-use tracing::subscriber::NoSubscriber;
-use tracing::{Dispatch, Span};
+use verona_log::{
+    Late, Loggable, ModelLabels, RenderResult, Span, Visible,
+    policy::{Public, Rules},
+};
+use verona_model::id::{AttemptId, InvocationId, OperationId, ScopeId, SessionId};
+use verona_types::{BilledTokens, BuiltinTool, ModelId, ProviderId};
 
 /// Span names.
 pub mod names {
@@ -136,188 +141,299 @@ impl Outcome {
     }
 }
 
+impl Loggable for OperationKind {
+    type Policy = Rules<Public>;
+
+    fn write_visible(&self, out: &mut Visible<'_>) -> RenderResult {
+        out.text(self.as_str())
+    }
+}
+
+impl Loggable for Outcome {
+    type Policy = Rules<Public>;
+
+    fn write_visible(&self, out: &mut Visible<'_>) -> RenderResult {
+        out.text(self.as_str())
+    }
+}
+
+/// A public spelling for a registered operation, or `unknown`.
+/// This table approves labels independently of tool discovery and routing.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct OperationName(&'static str);
+
+impl OperationName {
+    // Only emit literals from this finite vocabulary. Never copy aliases,
+    // configured names, qualified extensions or server names into a log.
+    const APPROVED: &[&str] = &[
+        BuiltinTool::ApplyPatch.name(),
+        BuiltinTool::ArchiveLoad.name(),
+        BuiltinTool::ArchiveSearch.name(),
+        BuiltinTool::AskUser.name(),
+        BuiltinTool::CallTool.name(),
+        BuiltinTool::ChildSend.name(),
+        BuiltinTool::ChildSpawn.name(),
+        BuiltinTool::ChildWait.name(),
+        BuiltinTool::Edit.name(),
+        BuiltinTool::Glob.name(),
+        BuiltinTool::Grep.name(),
+        BuiltinTool::List.name(),
+        BuiltinTool::LoadSkill.name(),
+        BuiltinTool::Lsp.name(),
+        BuiltinTool::LspDiagnostics.name(),
+        BuiltinTool::MultiEdit.name(),
+        BuiltinTool::Read.name(),
+        BuiltinTool::ReadSpill.name(),
+        BuiltinTool::RunScript.name(),
+        BuiltinTool::ScopeEnter.name(),
+        BuiltinTool::ScopeExport.name(),
+        BuiltinTool::ScopeFinish.name(),
+        BuiltinTool::ScopeFold.name(),
+        BuiltinTool::ScopeNote.name(),
+        BuiltinTool::ScopeRaise.name(),
+        BuiltinTool::ScopeRetry.name(),
+        BuiltinTool::ScopeRewind.name(),
+        BuiltinTool::ScopeSucceed.name(),
+        BuiltinTool::ScriptTools.name(),
+        BuiltinTool::Shell.name(),
+        BuiltinTool::SubmitPlan.name(),
+        BuiltinTool::ToolSearch.name(),
+        BuiltinTool::UpdatePlan.name(),
+        BuiltinTool::ViewImage.name(),
+        BuiltinTool::WebFetch.name(),
+        BuiltinTool::WebSearch.name(),
+        BuiltinTool::Write.name(),
+    ];
+
+    /// No approved name.
+    pub const UNKNOWN: Self = Self("unknown");
+
+    /// The approved literal, or `unknown`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        self.0
+    }
+
+    /// Check the exact qualified name. An unregistered request returns
+    /// `None`. A registered tool keeps its kind even if its name is hidden.
+    #[must_use]
+    pub fn registered(name: &str, tools: &BTreeSet<String>) -> Option<Self> {
+        if !tools.contains(name) {
+            return None;
+        }
+        Some(
+            Self::APPROVED
+                .binary_search(&name)
+                .map_or(Self::UNKNOWN, |i| Self(Self::APPROVED[i])),
+        )
+    }
+}
+
+impl Loggable for OperationName {
+    type Policy = Rules<Public>;
+
+    fn write_visible(&self, out: &mut Visible<'_>) -> RenderResult {
+        out.text(self.as_str())
+    }
+}
+
 /// Opens the `session` span as a root, independent of other active writers.
-pub fn session_span(session_id: impl Display) -> Span {
-    // With a single scoped subscriber, tracing may cache the first
-    // thread's interest for everyone. An unrelated, unsubscribed writer
-    // must not register this callsite or inherit an enabled root.
-    if tracing::dispatcher::get_default(Dispatch::is::<NoSubscriber>) {
+pub fn session_span(session_id: SessionId) -> Span {
+    if !Span::has_subscriber() {
         return Span::none();
     }
-    tracing::info_span!(parent: None, "session", session_id = %session_id)
+    verona_log::span!(parent: None, INFO, "session"; session_id)
 }
 
 /// Opens the `attempt` span for one execution of `scope_id`.
-pub fn attempt_span(attempt_id: impl Display, scope_id: impl Display) -> Span {
-    tracing::info_span!("attempt", attempt_id = %attempt_id, scope_id = %scope_id)
+pub fn attempt_span(attempt_id: AttemptId, scope_id: ScopeId) -> Span {
+    verona_log::span!(INFO, "attempt"; attempt_id, scope_id)
 }
 
-/// Opens the `invocation` span.
-pub fn invocation_span(invocation_id: impl Display, provider: &str, model: &str) -> Span {
-    tracing::info_span!(
-        "invocation",
-        invocation_id = %invocation_id,
-        provider,
-        model,
-        outcome = Empty,
-        input_tokens = Empty,
-        output_tokens = Empty,
+/// Typed updates for one invocation. Leave unreported counts unset.
+#[derive(Debug)]
+pub struct InvocationFields {
+    /// How the invocation ended.
+    pub outcome: Late<Outcome>,
+    /// Billed input including cache reads and writes.
+    pub input_tokens: Late<BilledTokens>,
+    /// Billed output.
+    pub output_tokens: Late<BilledTokens>,
+}
+
+/// Opens the `invocation` span. The provider is its registration key.
+#[must_use]
+pub fn invocation_span(
+    invocation_id: InvocationId,
+    provider: &ProviderId,
+    model: &ModelId,
+) -> (Span, InvocationFields) {
+    invocation_with_labels(invocation_id, ModelLabels::new(provider, model))
+}
+
+/// The committed writer selects one reviewed pair for both sinks (#1073).
+pub(crate) fn invocation_with_labels(
+    invocation_id: InvocationId,
+    labels: ModelLabels,
+) -> (Span, InvocationFields) {
+    let (span, fields) = verona_log::span!(INFO, "invocation";
+        invocation_id, provider = labels.provider(), model = labels.model(),
+        outcome: Outcome, input_tokens: BilledTokens, output_tokens: BilledTokens);
+    (
+        span,
+        InvocationFields {
+            outcome: fields.outcome,
+            input_tokens: fields.input_tokens,
+            output_tokens: fields.output_tokens,
+        },
     )
 }
 
-/// Opens the `operation` span. `name` is the tool, script, or job name.
-pub fn operation_span(operation_id: impl Display, kind: OperationKind, name: &str) -> Span {
-    tracing::info_span!(
-        "operation",
-        operation_id = %operation_id,
-        kind = kind.as_str(),
-        operation_name = name,
-        outcome = Empty,
-    )
+/// Opens the `operation` span and returns its typed outcome setter.
+pub fn operation_span(
+    operation_id: OperationId,
+    kind: OperationKind,
+    operation_name: OperationName,
+) -> (Span, Late<Outcome>) {
+    let (span, fields) = verona_log::span!(INFO, "operation";
+        operation_id, kind, operation_name, outcome: Outcome);
+    (span, fields.outcome)
 }
 
-/// Records the `outcome` field on an invocation or operation span.
-pub fn record_outcome(span: &Span, outcome: Outcome) {
-    span.record(fields::OUTCOME, outcome.as_str());
-}
-
-/// Records token usage on an invocation span.
-pub fn record_usage(span: &Span, input_tokens: u64, output_tokens: u64) {
-    record_counts(span, Some(input_tokens), Some(output_tokens));
-}
-
-pub(crate) fn record_counts(span: &Span, input: Option<u64>, output: Option<u64>) {
-    if let Some(input) = input {
-        span.record(fields::INPUT_TOKENS, input);
+pub(crate) fn finished(span: &Span, field: &Late<Outcome>, outcome: Outcome) {
+    if !span.is_disabled() {
+        span.in_scope(|| {
+            field.record(&outcome);
+            verona_log::info!("finished");
+        });
     }
-    if let Some(output) = output {
-        span.record(fields::OUTPUT_TOKENS, output);
-    }
-}
-
-/// The engine can move a writer to another worker thread. Use the original
-/// dispatcher for both new children and their terminal events. The
-/// synchronous closure cannot keep a span guard across an await.
-pub(crate) fn within<T>(parent: &Span, work: impl FnOnce() -> T) -> Option<T> {
-    parent.with_subscriber(|(_, dispatcher)| {
-        tracing::dispatcher::with_default(dispatcher, || parent.in_scope(work))
-    })
-}
-
-pub(crate) fn finished(span: &Span, outcome: Outcome) {
-    within(span, || {
-        record_outcome(span, outcome);
-        tracing::info!("finished");
-    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::init::tests::capture;
-    use crate::init::{LogConfig, LogFormat};
+    use crate::init::{LogConfig, LogFormat, tests::capture};
+    use verona_model::id::{IdGen, SequentialIdGen};
 
-    fn field_names(span: &Span) -> Vec<&'static str> {
-        span.metadata()
-            .expect("span is enabled")
-            .fields()
-            .iter()
-            .map(|f| f.name())
-            .collect()
-    }
-
-    fn json() -> LogConfig {
-        LogConfig {
-            stderr: Some(LogFormat::Json),
-            ..LogConfig::default()
+    #[test]
+    fn only_short_reviewed_spellings_survive_exact_registration() {
+        let names = OperationName::APPROVED;
+        assert!(names.windows(2).all(|pair| pair[0] < pair[1]));
+        for &name in names {
+            assert!(!name.is_empty() && name.len() <= 32 && name != "unknown");
+            assert!(name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
+            assert_eq!(OperationName::registered(name, &BTreeSet::new()), None);
+            let tools = BTreeSet::from([name.to_owned()]);
+            assert_eq!(
+                OperationName::registered(name, &tools).unwrap().as_str(),
+                name
+            );
+        }
+        for alias in [
+            "Read",
+            "read ",
+            "read\n",
+            "extension__read",
+            &"a".repeat(1000),
+        ] {
+            let tools = BTreeSet::from([alias.to_owned()]);
+            assert_eq!(
+                OperationName::registered(alias, &tools),
+                Some(OperationName::UNKNOWN)
+            );
         }
     }
 
     #[test]
-    fn spans_use_the_documented_names_and_fields() {
-        let out = capture(&json(), None, || {
-            let cases = [
-                (session_span("s1"), names::SESSION, vec![fields::SESSION_ID]),
-                (
-                    attempt_span("a1", "sc1"),
-                    names::ATTEMPT,
-                    vec![fields::ATTEMPT_ID, fields::SCOPE_ID],
-                ),
-                (
-                    invocation_span("i1", "anthropic", "claude"),
-                    names::INVOCATION,
-                    vec![
-                        fields::INVOCATION_ID,
-                        fields::PROVIDER,
-                        fields::MODEL,
-                        fields::OUTCOME,
-                        fields::INPUT_TOKENS,
-                        fields::OUTPUT_TOKENS,
-                    ],
-                ),
-                (
-                    operation_span("o1", OperationKind::Tool, "read"),
-                    names::OPERATION,
-                    vec![
-                        fields::OPERATION_ID,
-                        fields::KIND,
-                        fields::NAME,
-                        fields::OUTCOME,
-                    ],
-                ),
-            ];
-            for (span, name, expected) in cases {
-                assert_eq!(span.metadata().expect("enabled").name(), name);
-                assert_eq!(field_names(&span), expected);
-            }
+    fn opening_spans_alone_logs_nothing() {
+        let ids = SequentialIdGen::new();
+        let out = capture(&LogConfig::default(), None, || {
+            let session = session_span(ids.next_id());
+            session.in_scope(|| {
+                let attempt = attempt_span(ids.next_id(), ids.next_id());
+                attempt.in_scope(|| {
+                    let (call, _) =
+                        invocation_span(ids.next_id(), &"anthropic".into(), &"claude".into());
+                    let (op, _) = operation_span(
+                        ids.next_id(),
+                        OperationKind::Script,
+                        OperationName::UNKNOWN,
+                    );
+                    assert!(!call.is_disabled() && !op.is_disabled());
+                });
+            });
         });
-        assert_eq!(out, "", "opening spans logs nothing by itself");
+        assert_eq!(out, "");
     }
 
     #[test]
     fn nested_spans_show_ids_in_events() {
-        let out = capture(&json(), None, || {
-            let session = session_span("sess-1");
-            let _s = session.enter();
-            let attempt = attempt_span("att-2", "scope-3");
-            let _a = attempt.enter();
-            let invocation = invocation_span("inv-4", "anthropic", "claude-opus-5-5");
-            let _i = invocation.enter();
-            record_usage(&invocation, 1200, 34);
-            record_outcome(&invocation, Outcome::Ok);
-            tracing::info!("response complete");
+        let ids = SequentialIdGen::new();
+        let session = ids.next_id();
+        let attempt = ids.next_id();
+        let scope = ids.next_id();
+        let invocation = ids.next_id();
+        let config = LogConfig {
+            stderr: Some(LogFormat::Json),
+            ..LogConfig::default()
+        };
+        let out = capture(&config, None, || {
+            session_span(session).in_scope(|| {
+                attempt_span(attempt, scope).in_scope(|| {
+                    let (call, fields) =
+                        invocation_span(invocation, &"anthropic".into(), &"claude-opus-5-5".into());
+                    fields.input_tokens.record(&BilledTokens::new(1200));
+                    fields.output_tokens.record(&BilledTokens::new(34));
+                    finished(&call, &fields.outcome, Outcome::Ok);
+                });
+            });
         });
-        for needle in [
-            r#""message":"response complete""#,
-            r#""session_id":"sess-1""#,
-            r#""attempt_id":"att-2""#,
-            r#""scope_id":"scope-3""#,
-            r#""invocation_id":"inv-4""#,
-            r#""provider":"anthropic""#,
-            r#""model":"claude-opus-5-5""#,
-            r#""input_tokens":1200"#,
-            r#""output_tokens":34"#,
-            r#""outcome":"ok""#,
-        ] {
-            assert!(out.contains(needle), "missing {needle}: {out}");
-        }
+        let event: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(event["fields"]["message"], "finished");
+        assert_eq!(event["spans"][0]["session_id"], session.to_string());
+        assert_eq!(event["spans"][1]["attempt_id"], attempt.to_string());
+        assert_eq!(event["spans"][1]["scope_id"], scope.to_string());
+        let span = &event["span"];
+        assert_eq!(span["invocation_id"], invocation.to_string());
+        assert_eq!(span["provider"], "anthropic");
+        assert_eq!(span["model"], "claude-opus-5-5");
+        assert_eq!(span["input_tokens"], 1200);
+        assert_eq!(span["output_tokens"], 34);
+        assert_eq!(span["outcome"], "ok");
+    }
+
+    #[test]
+    fn unreported_counts_stay_empty() {
+        let config = LogConfig {
+            stderr: Some(LogFormat::Json),
+            ..LogConfig::default()
+        };
+        let out = capture(&config, None, || {
+            let (call, fields) = invocation_span(
+                SequentialIdGen::new().next_id(),
+                &"openai".into(),
+                &"gpt-6.2".into(),
+            );
+            fields.output_tokens.record(&BilledTokens::new(34));
+            finished(&call, &fields.outcome, Outcome::Ok);
+        });
+        assert!(out.contains(r#""output_tokens":34"#), "{out}");
+        assert!(!out.contains("input_tokens"), "{out}");
     }
 
     #[test]
     fn operation_span_in_human_output() {
+        let id = SequentialIdGen::new().next_id();
         let out = capture(&LogConfig::default(), None, || {
-            let op = operation_span("op-9", OperationKind::Script, "build");
-            let _o = op.enter();
-            record_outcome(&op, Outcome::Cancelled);
-            tracing::warn!("stopped");
+            let (op, outcome) = operation_span(id, OperationKind::Script, OperationName::UNKNOWN);
+            finished(&op, &outcome, Outcome::Cancelled);
         });
+        assert!(out.contains(&id.to_string()), "{out}");
         assert!(
-            out.contains(
-                r#"operation{operation_id=op-9 kind="script" operation_name="build" outcome="cancelled"}"#
-            ),
+            out.contains(r#"kind="script" operation_name="unknown" outcome="cancelled""#),
             "{out}"
         );
-        assert!(out.contains("stopped"), "{out}");
+        assert!(out.contains("finished"), "{out}");
     }
 
     #[test]

@@ -26,6 +26,10 @@
 //! [providers.anthropic.roles.reviewer]
 //! model = "claude-opus-5-5"
 //! effort = "high"
+//!
+//! # What the provider may do with the user's data, a `DataPolicy`.
+//! [providers.anthropic.data_policy]
+//! retention = "zero"
 //! ```
 //!
 //! Inside the `providers` section the key `priority` is reserved, so no
@@ -57,7 +61,9 @@
 //! - a section, role or preference whose contents do not match the schema,
 //!   such as an unknown field or an effort level that does not exist;
 //! - a fallback to a role that is not defined;
-//! - a cycle of fallbacks.
+//! - a cycle of fallbacks;
+//! - a data policy that the project file or the checkout-local file makes less
+//!   strict than the host's layers do (#1258).
 //!
 //! Some references are suspicious but harmless to resolution, and might be
 //! meant for a role that only some projects define. They produce a
@@ -75,10 +81,11 @@ use serde::{Deserialize, Serialize};
 use verona_config::layer::{KeyPath, Source};
 use verona_config::load::{Config, ConfigError};
 use verona_config::schema::{PROVIDERS, ROLES};
+use verona_types::{ProviderId, RoleId, escape::Escaped};
 
-use crate::prefs::{ProviderId, ProviderPreferences, ProviderPriority};
+use crate::prefs::{DataPolicy, ProviderPreferences, ProviderPriority};
 use crate::resolve::ResolverInput;
-use crate::role::{RoleDef, RoleId};
+use crate::role::RoleDef;
 
 pub use crate::defaults::PRIORITY_KEY;
 
@@ -106,8 +113,8 @@ impl<'de> Deserialize<'de> for ProvidersSection {
         impl<'de> Visitor<'de> for SectionVisitor {
             type Value = ProvidersSection;
 
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a table of providers, with an optional `priority` table")
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a table of providers, with an optional `priority` table")
             }
 
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
@@ -147,13 +154,15 @@ pub struct RolesConfig {
 ///
 /// [`RolesConfigError::Config`] when a section does not match its schema,
 /// [`RolesConfigError::UnknownFallback`] when a role falls back to a role
-/// that is not defined, and [`RolesConfigError::FallbackCycle`] when
-/// fallbacks form a cycle. Each names the key at fault and where it was set.
+/// that is not defined, [`RolesConfigError::FallbackCycle`] when fallbacks
+/// form a cycle, and [`RolesConfigError::LooserDataPolicy`] when a checkout
+/// loosens a data policy. Each names the key at fault and where it was set.
 pub fn load_roles(config: &Config) -> Result<RolesConfig, RolesConfigError> {
-    let roles: RolesSection = config.section(ROLES.name)?.unwrap_or_default();
-    let providers: ProvidersSection = config.section(PROVIDERS.name)?.unwrap_or_default();
+    let roles: RolesSection = config.section(&ROLES)?.unwrap_or_default();
+    let providers: ProvidersSection = config.section(&PROVIDERS)?.unwrap_or_default();
 
     check_fallbacks(config, &roles)?;
+    check_data_policies(config, &providers)?;
     let warnings = check_references(config, &roles, &providers);
 
     Ok(RolesConfig {
@@ -174,17 +183,18 @@ pub enum RolesConfigError {
     #[error(transparent)]
     Config(#[from] ConfigError),
     /// A role falls back to a role that is not defined. The key at fault is
-    /// `roles.<role>.fallback`.
+    /// `roles.<role>.fallback`. The error leaves out the name that is set
+    /// there: a `-c` argument or a variable that is not valid TOML is one
+    /// string, which can also hold the role's `params`.
     #[error(
-        "{}key `{}`: role `{role}` falls back to `{fallback}`, which is not a defined role",
+        "{}key `{}`: role `{}` falls back to a role that is not defined",
         at_prefix(at.as_ref()),
-        fallback_key(role)
+        fallback_key(role),
+        Escaped::line(role)
     )]
     UnknownFallback {
         /// The role whose fallback is wrong.
         role: RoleId,
-        /// The undefined role it names.
-        fallback: RoleId,
         /// Where the fallback was set, when it is known.
         at: Option<Source>,
     },
@@ -203,6 +213,19 @@ pub enum RolesConfigError {
         /// Where the closing fallback was set, when it is known.
         at: Option<Source>,
     },
+    /// The project file or the checkout-local file allows a model that the
+    /// data policy of the host's layers rules out.
+    #[error(
+        "{}key `{key}`: a project can only make the data policy stricter; \
+         set this in your user or personal configuration file",
+        at_prefix(at.as_ref())
+    )]
+    LooserDataPolicy {
+        /// The key that allows it.
+        key: KeyPath,
+        /// Where it was set, when it is known.
+        at: Option<Source>,
+    },
 }
 
 impl RolesConfigError {
@@ -210,20 +233,24 @@ impl RolesConfigError {
     #[must_use]
     pub fn key(&self) -> Option<KeyPath> {
         match self {
-            Self::Config(ConfigError::Invalid { key, .. }) => Some(key.clone()),
+            Self::Config(ConfigError::Invalid { key, .. }) | Self::LooserDataPolicy { key, .. } => {
+                Some(key.clone())
+            }
             Self::UnknownFallback { role, .. } => Some(fallback_key(role)),
             Self::FallbackCycle { cycle, .. } => Some(cycle_key(cycle)),
             Self::Config(_) => None,
         }
     }
 
-    /// Where the faulty value was set, when it is known.
+    /// Where the faulty value was set, when it is known. Not
+    /// [`std::error::Error::source`], which gives the underlying error.
     #[must_use]
-    pub fn source(&self) -> Option<&Source> {
+    pub fn location(&self) -> Option<&Source> {
         match self {
             Self::Config(ConfigError::Invalid { at, .. })
             | Self::UnknownFallback { at, .. }
-            | Self::FallbackCycle { at, .. } => at.as_ref(),
+            | Self::FallbackCycle { at, .. }
+            | Self::LooserDataPolicy { at, .. } => at.as_ref(),
             Self::Config(_) => None,
         }
     }
@@ -291,17 +318,17 @@ fn at_prefix(at: Option<&Source>) -> String {
     at.map_or_default(|at| format!("{at}: "))
 }
 
-/// Renders a fallback cycle as `a -> b -> a`.
+/// Renders a fallback cycle as `a -> b -> a`, on one line.
 fn cycle_text(cycle: &[RoleId]) -> String {
     let mut parts: Vec<&str> = cycle.iter().map(RoleId::as_str).collect();
     if let Some(first) = cycle.first() {
         parts.push(first.as_str());
     }
-    parts.join(" -> ")
+    Escaped::line(parts.join(" -> ")).to_string()
 }
 
 fn role_key(role: &RoleId) -> KeyPath {
-    KeyPath::new([ROLES.name, role.as_str()])
+    ROLES.key([role.as_str()])
 }
 
 fn fallback_key(role: &RoleId) -> KeyPath {
@@ -310,9 +337,13 @@ fn fallback_key(role: &RoleId) -> KeyPath {
 
 /// The key of the fallback that closes a cycle: that of its last role.
 fn cycle_key(cycle: &[RoleId]) -> KeyPath {
-    cycle
-        .last()
-        .map_or_else(|| KeyPath::new([ROLES.name]), fallback_key)
+    cycle.last().map_or_else(|| ROLES.path(), fallback_key)
+}
+
+/// Where `key` was set, without the text of a `-c` argument, which can also
+/// hold a role's `params`.
+fn locate(config: &Config, key: &KeyPath) -> Option<Source> {
+    config.locate(key).map(Source::without_override_value)
 }
 
 /// Checks that every fallback names a defined role and that no chain of
@@ -325,8 +356,7 @@ fn check_fallbacks(config: &Config, roles: &RolesSection) -> Result<(), RolesCon
         {
             return Err(RolesConfigError::UnknownFallback {
                 role: role.clone(),
-                fallback: fallback.clone(),
-                at: config.locate(&fallback_key(role)),
+                at: locate(config, &fallback_key(role)),
             });
         }
     }
@@ -352,7 +382,7 @@ fn check_fallbacks(config: &Config, roles: &RolesSection) -> Result<(), RolesCon
                     .map_or(0, |(i, _)| i);
                 cycle.rotate_left(smallest);
                 return Err(RolesConfigError::FallbackCycle {
-                    at: config.locate(&cycle_key(&cycle)),
+                    at: locate(config, &cycle_key(&cycle)),
                     cycle,
                 });
             }
@@ -367,6 +397,41 @@ fn check_fallbacks(config: &Config, roles: &RolesSection) -> Result<(), RolesCon
     Ok(())
 }
 
+/// Checks that the merged data policy of each provider rules out at least what
+/// the host's own layers rule out, so that a checkout can only make it
+/// stricter. A host layer above the project file, such as the personal one,
+/// still wins over it.
+fn check_data_policies(
+    config: &Config,
+    providers: &ProvidersSection,
+) -> Result<(), RolesConfigError> {
+    /// The part of a provider's table to compare. A checkout may complete a
+    /// role preference that the host's layers leave partial, so the host's
+    /// view of the rest need not be valid.
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct HostPolicy {
+        data_policy: DataPolicy,
+    }
+
+    let host: BTreeMap<ProviderId, HostPolicy> = config
+        .host_settings()?
+        .section(&PROVIDERS)?
+        .unwrap_or_default();
+    for (id, prefs) in &providers.providers {
+        if let Some(host) = host.get(id)
+            && let Some(name) = prefs.data_policy.looser_key(&host.data_policy)
+        {
+            let key = DataPolicy::key(id, name);
+            return Err(RolesConfigError::LooserDataPolicy {
+                at: locate(config, &key),
+                key,
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Lists references to roles and providers that are not defined.
 fn check_references(
     config: &Config,
@@ -377,11 +442,11 @@ fn check_references(
     let mut warn = |kind, key: KeyPath| {
         warnings.push(RolesWarning {
             kind,
-            at: config.locate(&key),
+            at: locate(config, &key),
             key,
         });
     };
-    let providers_key = KeyPath::new([PROVIDERS.name]);
+    let providers_key = PROVIDERS.path();
     let priority_key = providers_key.child(PRIORITY_KEY);
 
     for (provider, prefs) in &providers.providers {
@@ -435,14 +500,19 @@ fn check_references(
 #[cfg(test)]
 mod tests {
     use verona_config::layer::{Layer, LayerData};
+    use verona_types::{ModelId, ReasoningEffort};
 
     use super::*;
-    use crate::prefs::{Effort, ModelId};
+    use crate::prefs::RetentionPolicy;
 
     fn layer(layer: Layer, name: &str, text: &str) -> LayerData {
         LayerData::from_toml(layer, name, text).expect("test TOML parses")
     }
 
+    #[expect(
+        clippy::unwrap_in_result,
+        reason = "setup failures panic, so they are not mistaken for the error under test"
+    )]
     fn load(layers: Vec<LayerData>) -> Result<RolesConfig, RolesConfigError> {
         let config = Config::from_layers(verona_config::schema::Schema::builtin(), layers)
             .expect("config merges");
@@ -475,7 +545,7 @@ mod tests {
         let pref =
             &roles.input.providers[&ProviderId::from("anthropic")].roles[&RoleId::from("main")];
         assert_eq!(pref.model, ModelId::from("big"));
-        assert_eq!(pref.effort, Some(Effort::High));
+        assert_eq!(pref.effort, Some(ReasoningEffort::High));
         assert!(roles.warnings.is_empty(), "{:?}", roles.warnings);
     }
 
@@ -500,7 +570,7 @@ mod tests {
             panic!("expected a cycle, got {err}");
         };
         assert_eq!(cycle, &[RoleId::from("a"), "b".into(), "c".into()]);
-        assert_eq!(err.key(), Some(KeyPath::new(["roles", "c", "fallback"])));
+        assert_eq!(err.key(), Some(ROLES.key(["c", "fallback"])));
         assert!(err.to_string().contains("a -> b -> c -> a"), "{err}");
     }
 
@@ -549,10 +619,101 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(
-            roles.warnings[1].key,
-            KeyPath::new(["providers", "priority", "global"])
-        );
+        assert_eq!(roles.warnings[1].key, PROVIDERS.key(["priority", "global"]));
+    }
+
+    fn policy(at: Layer, text: &str) -> LayerData {
+        let text = format!("[providers.anthropic.data_policy]\n{text}");
+        layer(at, &format!("{at}.toml"), &text)
+    }
+
+    #[test]
+    fn a_checkout_can_only_make_the_data_policy_stricter() {
+        const ZERO: &str = "retention = 'zero'";
+        const STANDARD: &str = "retention = 'standard'";
+        const ONE: &str = "retention = 'zero'\nzero_retention_models = ['a']";
+        const TWO: &str = "zero_retention_models = ['a', 'b']";
+        for checkout in [Layer::Project, Layer::Local] {
+            for (host, project) in [(None, ZERO), (Some(STANDARD), ZERO), (Some(ONE), ZERO)] {
+                let mut layers = vec![policy(checkout, project)];
+                layers.extend(host.map(|text| policy(Layer::User, text)));
+                let roles = load(layers).expect("a stricter policy loads");
+                let provider = &roles.input.providers[&ProviderId::from("anthropic")];
+                assert_eq!(provider.data_policy.retention, RetentionPolicy::Zero);
+            }
+            for (host, project, name) in [
+                (ZERO, STANDARD, "retention"),
+                (ONE, STANDARD, "retention"),
+                (ZERO, TWO, "zero_retention_models"),
+                (ONE, TWO, "zero_retention_models"),
+            ] {
+                let err = load(vec![policy(Layer::User, host), policy(checkout, project)])
+                    .expect_err("a looser policy is an error");
+                assert!(
+                    matches!(err, RolesConfigError::LooserDataPolicy { .. }),
+                    "{err}"
+                );
+                let key = PROVIDERS.key(["anthropic", "data_policy", name]);
+                assert_eq!(err.key(), Some(key));
+                assert_eq!(err.location().map(|at| at.layer), Some(checkout));
+                assert!(
+                    err.to_string().starts_with(&format!(
+                        "{checkout}.toml:2:1 ({checkout} layer): key \
+                         `providers.anthropic.data_policy.{name}`: "
+                    )),
+                    "{err}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_users_own_layers_can_loosen_the_data_policy() {
+        // A personal file overrides the user file for one project, and also
+        // overrides that project's own file.
+        for (lower, higher) in [
+            (Layer::User, Layer::Personal),
+            (Layer::Project, Layer::Personal),
+            (Layer::Project, Layer::Flags),
+        ] {
+            let roles = load(vec![
+                policy(lower, "retention = 'zero'"),
+                policy(higher, "retention = 'standard'"),
+            ])
+            .expect("loads");
+            let provider = &roles.input.providers[&ProviderId::from("anthropic")];
+            assert_eq!(provider.data_policy, DataPolicy::default());
+        }
+    }
+
+    #[test]
+    fn an_unknown_retention_policy_names_its_key_and_file() {
+        for at in [Layer::User, Layer::Project] {
+            let err = load(vec![policy(at, "retention = 'none'")]).expect_err("unknown value");
+            assert_eq!(
+                err.key(),
+                Some(PROVIDERS.key(["anthropic", "data_policy", "retention"]))
+            );
+            assert_eq!(err.location().map(|source| source.layer), Some(at));
+        }
+    }
+
+    #[test]
+    fn a_project_can_complete_a_preference_that_the_host_leaves_partial() {
+        let roles = load(vec![
+            layer(
+                Layer::User,
+                "user.toml",
+                "[roles.main]\n[providers.acme.roles.main]\neffort = 'low'\n",
+            ),
+            layer(
+                Layer::Project,
+                "project.toml",
+                "[providers.acme.roles.main]\nmodel = 'm'\n",
+            ),
+        ])
+        .expect("the host view is not read as a whole");
+        assert_eq!(roles.input.providers.len(), 1);
     }
 
     #[test]
@@ -563,9 +724,6 @@ mod tests {
             "[providers.priority]\ndefault = { model = \"x\" }\n",
         )])
         .expect_err("priority is reserved");
-        assert_eq!(
-            err.key(),
-            Some(KeyPath::new(["providers", "priority", "default"]))
-        );
+        assert_eq!(err.key(), Some(PROVIDERS.key(["priority", "default"])));
     }
 }

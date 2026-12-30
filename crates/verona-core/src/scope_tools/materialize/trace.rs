@@ -1,4 +1,9 @@
 //! Select archived native items and visible trace facts. Owned by #403.
+//!
+//! Replay resolves each note through its defining operation (spec 3.2, 12.2).
+//! The cached fallback already includes the facts only when its last text
+//! block ends with the complete ordered footer at a line boundary. Keep
+//! that block intact and attach the same sources as the native facts.
 
 use verona_content::block::{ContentBlock, ToolResultBlock};
 use verona_content::item::{Item, Role};
@@ -7,9 +12,10 @@ use verona_model::id::{AttemptId, EntryId};
 use verona_model::outcome::{Outcome, Projection};
 use verona_model::refs::{EntryRef, SourceRef};
 use verona_model::scope::ClosureDisposition;
+use verona_model::transition::region::{CoveredRegion, RegionError};
 use verona_provider::request::{Provenance, RequestItem};
 
-use verona_store::objects::{Digest, MediaType};
+use verona_types::ToolCallId;
 
 use super::StoreMaterializer;
 use crate::prepare::{MaterializeError, MaterializedItem, ResultLowering, load_item, sequence};
@@ -20,7 +26,7 @@ impl StoreMaterializer<'_> {
         entry: &ContextEntry,
         outcome: &Outcome,
         projection: &Projection,
-        answer: Option<&str>,
+        answer: Option<&ToolCallId>,
         disposition: ClosureDisposition,
     ) -> Result<ResultLowering, MaterializeError> {
         let archived = self.archived_items(outcome.attempt_id, &projection.selected_entries)?;
@@ -31,7 +37,7 @@ impl StoreMaterializer<'_> {
         );
         let place = |content: Vec<ContentBlock>| {
             let item = if let Some(call) = answer {
-                let mut block = ToolResultBlock::new(call, content);
+                let mut block = ToolResultBlock::new(call.clone(), content);
                 block.is_error = disposition != ClosureDisposition::Completed;
                 Item::user(vec![block.into()])
             } else {
@@ -59,9 +65,7 @@ impl StoreMaterializer<'_> {
                         )
                     })
                 {
-                    return Err(MaterializeError(
-                        "cached trace must contain user text, images or documents".into(),
-                    ));
+                    return Err(MaterializeError::UnsupportedCachedTrace);
                 }
                 // The scope tool records its facts and elision as a complete
                 // footer. Preserve it verbatim when consuming its own rendering.
@@ -89,11 +93,7 @@ impl StoreMaterializer<'_> {
             verona_provider_anthropic::cuts::trace_rounds_complete(&items)
         };
         if !complete || (archived.is_empty() && cached.is_some()) {
-            let native = cached.ok_or_else(|| {
-                MaterializeError(
-                    "selected trace has an incomplete tool round and no cached rendering".into(),
-                )
-            })?;
+            let native = cached.ok_or(MaterializeError::IncompleteTrace)?;
             return Ok(ResultLowering::Trace {
                 native,
                 cached: None,
@@ -132,10 +132,14 @@ impl StoreMaterializer<'_> {
         let tree = state
             .context
             .tree()
-            .ok_or_else(|| MaterializeError("missing archive tree".into()))?;
+            .ok_or(MaterializeError::MissingArchiveTree)?;
         let selected = self.selected(attempt, entries)?;
-        let expanded = sequence::materialize(&selected, tree.epoch_id(), &self)
-            .map_err(|(id, error)| MaterializeError(format!("trace entry {id}: {error}")))?;
+        let expanded = sequence::materialize(&selected, tree.epoch_id(), &self).map_err(
+            |(entry, error)| MaterializeError::TraceEntry {
+                entry,
+                source: Box::new(error),
+            },
+        )?;
         let mut archived = Vec::new();
         for (reference, items) in entries.iter().zip(expanded) {
             for mut item in items {
@@ -160,20 +164,13 @@ impl StoreMaterializer<'_> {
                 .notes
                 .get(&reference.note_id)
                 .filter(|_| Some(reference.session_id) == state.session_id)
-                .ok_or_else(|| {
-                    MaterializeError(format!("missing trace note {}", reference.note_id))
-                })?;
-            let object = self
-                .store
-                .get(&Digest::from_bytes(*note.text_ref.digest()))
-                .map_err(|e| MaterializeError(e.to_string()))?;
-            let text = if object.meta.media_type == MediaType::JSON {
-                serde_json::from_slice::<String>(&object.bytes)
-                    .map_err(|e| MaterializeError(format!("trace note {}: {e}", note.id)))?
-            } else {
-                String::from_utf8(object.bytes)
-                    .map_err(|e| MaterializeError(format!("trace note {}: {e}", note.id)))?
-            };
+                .ok_or(MaterializeError::MissingTraceNote(reference.note_id))?;
+            let text = crate::scope_tools::records::note_text(self.store, state, note).map_err(
+                |error| MaterializeError::TraceNote {
+                    note: note.id,
+                    source: Box::new(error),
+                },
+            )?;
             let mut sources = vec![
                 SourceRef::Event {
                     event: note.defined_by,
@@ -210,74 +207,82 @@ impl StoreMaterializer<'_> {
         let tree = state
             .context
             .tree_containing(refs[0].entry_id)
-            .ok_or_else(|| MaterializeError("missing archive tree".into()))?;
-        let attempt = state.attempts.get(id);
-        let (after, through) = if let Some(range) = attempt.and_then(|a| a.covers.as_ref()) {
-            (Some(range.after.entry_id), Some(range.through.entry_id))
+            .ok_or(MaterializeError::MissingArchiveTree)?;
+        let region = if state.context.is_closed(id) {
+            let entries = match state
+                .covered_region(id)
+                .map_err(|error| region_error(id, error))?
+            {
+                CoveredRegion::Fold(entries) | CoveredRegion::Scope(entries) => entries,
+            };
+            // The first reference must lead to the tree covering the
+            // original endpoint, even after a rebuild.
+            if entries.last().is_some_and(|end| !tree.contains(*end)) {
+                return Err(MaterializeError::MissingCoveredPath(id));
+            }
+            entries
         } else {
-            let head = if let Some(closure) = state.context.closure(id) {
-                let previous = state
-                    .context
-                    .revisions()
-                    .find(|r| r.defined_by == closure.defined_by)
-                    .and_then(|r| r.previous_head)
-                    .and_then(|r| state.context.revision(r))
-                    .ok_or_else(|| {
-                        MaterializeError(format!("missing covered revision for {id}"))
-                    })?;
-                previous.head
-            } else {
-                state
-                    .context
-                    .head()
-                    .and_then(verona_model::tree::Path::head_id)
-            };
-            let after = if attempt.is_some() {
-                // Succession replaces the active marker but retains the original
-                // resume point. Replay the stack on the path before the closure.
-                let path = tree
-                    .path_to(head)
-                    .ok_or_else(|| MaterializeError(format!("missing covered path for {id}")))?;
-                let stack = path
-                    .stack()
-                    .map_err(|error| MaterializeError(error.to_string()))?;
-                stack
+            // A candidate fold has no attempt yet. Its validator checks the
+            // precise bounds. An open attempt still owns its live suffix.
+            let head = state
+                .context
+                .head()
+                .and_then(verona_model::tree::Path::head_id);
+            let path = tree
+                .path_to(head)
+                .ok_or(MaterializeError::MissingCoveredPath(id))?;
+            let mut entries = path.entries().into_iter();
+            if state.attempts.get(id).is_some() {
+                let after = path
+                    .stack()?
                     .find(id)
-                    .ok_or_else(|| MaterializeError(format!("missing covered attempt {id}")))?
-                    .resume_point
-            } else {
-                None
-            };
-            (after, head)
+                    .ok_or(MaterializeError::MissingCoveredAttempt(id))?
+                    .resume_point;
+                if let Some(marker) = after
+                    && !entries.any(|entry| entry.id() == marker)
+                {
+                    return Err(MaterializeError::MissingCoveredRegion(id));
+                }
+            }
+            entries.map(ContextEntry::id).collect()
         };
-        let path = tree
-            .path_to(through)
-            .ok_or_else(|| MaterializeError(format!("missing covered path for {id}")))?;
-        let entries = path.entries();
-        let mut region = entries.into_iter();
-        if let Some(marker) = after
-            && !region.any(|entry| entry.id() == marker)
-        {
-            return Err(MaterializeError(format!("missing covered region for {id}")));
-        }
+        let mut region = region.into_iter();
         let ids: Vec<EntryId> = refs
             .iter()
             .map(|r| {
                 if state.session_id != Some(r.session_id)
-                    || !region.any(|entry| entry.id() == r.entry_id)
+                    || !region.any(|entry| entry == r.entry_id)
                 {
-                    return Err(MaterializeError(format!(
-                        "entry {} is outside the ordered trace region for {id}",
-                        r.entry_id
-                    )));
+                    return Err(MaterializeError::OutsideTrace {
+                        entry: r.entry_id,
+                        attempt: id,
+                    });
                 }
                 Ok(r.entry_id)
             })
             .collect::<Result<_, _>>()?;
-        Ok(ids
-            .into_iter()
-            .map(|id| tree.get(id).expect("entry was on the archived path"))
-            .collect())
+        ids.into_iter()
+            .map(|id| tree.get(id).ok_or(MaterializeError::MissingEntry(id)))
+            .collect()
+    }
+}
+
+fn region_error(id: AttemptId, error: RegionError) -> MaterializeError {
+    match error {
+        RegionError::MissingTree => MaterializeError::MissingArchiveTree,
+        RegionError::MissingClosure | RegionError::MissingRevision => {
+            MaterializeError::MissingCoveredRevision(id)
+        }
+        RegionError::MissingFoldEnd | RegionError::MissingPath => {
+            MaterializeError::MissingCoveredPath(id)
+        }
+        RegionError::MissingAttempt | RegionError::MissingMarker => {
+            MaterializeError::MissingCoveredAttempt(id)
+        }
+        RegionError::MissingStart | RegionError::OutsidePath => {
+            MaterializeError::MissingCoveredRegion(id)
+        }
+        RegionError::Stack(error) => MaterializeError::Stack(error),
     }
 }
 
@@ -289,15 +294,14 @@ fn cached_metadata(
     let Some(ContentBlock::Text(last)) = item.content.last() else {
         return false;
     };
-    let mut lines: Vec<_> = facts
-        .iter()
-        .filter_map(|fact| match &fact.request.item.content[..] {
-            [ContentBlock::Text(text)] => Some(format!("Stated fact: {}", text.text)),
-            _ => None,
-        })
-        .collect();
-    lines.push(crate::scope_tools::trace::elision_text(elided));
-    let footer = lines.join("\n");
+    let mut lines = Vec::with_capacity(facts.len());
+    for fact in facts {
+        let [ContentBlock::Text(text)] = fact.request.item.content.as_slice() else {
+            return false;
+        };
+        lines.push(text.text.as_str());
+    }
+    let footer = crate::scope_tools::trace::footer(lines, elided);
     last.text
         .strip_suffix(&footer)
         .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('\n'))

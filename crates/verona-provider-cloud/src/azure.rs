@@ -1,25 +1,29 @@
-//! Azure OpenAI v1 Responses over HTTPS (#224).
+//! Azure OpenAI v1 Responses over HTTPS (#224, #789).
 //!
-//! One adapter targets one deployment. Use its deployment name as the
-//! canonical model ID, even when the underlying model has a different name.
-//! The shared OpenAI adapter prepares the body, maps errors and decodes SSE.
+//! One adapter targets one deployment on one resource, named by a
+//! [`ResourceOrigin`] and a [`DeploymentName`]. Use the deployment name as
+//! the canonical model ID, even when the underlying model has a different
+//! name. The shared OpenAI adapter prepares the body, maps errors and
+//! decodes SSE.
 //!
 //! ```no_run
 //! use futures::StreamExt;
+//! use tokio_util::sync::CancellationToken;
 //! use verona_content::item::{Item, Role};
 //! use verona_provider::{
-//!     adapter::{CancelToken, Credentials, ProviderAdapter},
+//!     adapter::{Credentials, ProviderAdapter},
 //!     request::{CanonicalRequest, RequestItem},
 //! };
-//! use verona_provider_cloud::azure::Azure;
+//! use verona_provider_cloud::azure::{Azure, DeploymentName, ResourceOrigin};
 //!
 //! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-//! let client = Azure::new("https://example.openai.azure.com", "team-chat")?
+//! let origin = ResourceOrigin::new("https://example.openai.azure.com")?;
+//! let client = Azure::new(origin, DeploymentName::new("team-chat")?)?
 //!     .with_developer_identity()?;
 //! let mut request = CanonicalRequest::new("team-chat");
 //! request.items.push(RequestItem::new("entry-1", Item::text(Role::User, "Hello")));
 //! let prepared = client.lower(&request)?;
-//! let mut events = client.stream(prepared, Credentials::None, CancelToken::new());
+//! let mut events = client.stream(prepared, Credentials::None, CancellationToken::new());
 //! while let Some(event) = events.next().await {
 //!     let event = event?;
 //!     // Forward the canonical event to the caller.
@@ -28,35 +32,44 @@
 //! # }
 //! ```
 
-use std::{fmt, sync::Arc};
+use std::{fmt, str::FromStr, sync::Arc};
 
 use azure_core::{credentials::TokenCredential, time::OffsetDateTime};
 use azure_identity::DeveloperToolsCredential;
 use futures::{StreamExt, TryStreamExt, stream};
 use thiserror::Error;
-use url::{Host, Url};
+use tokio_util::sync::CancellationToken;
+use url::Host;
 use verona_provider::{
     adapter::{
-        AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
-        ProviderStream, Secret,
+        AdapterInfo, Capabilities, Credentials, LoweredRequest, ProviderAdapter, ProviderStream,
+        WireDialect,
     },
     error::{ErrorDetail, LowerError, ProviderError},
     http::{HttpClient, HttpConfig},
-    request::{CanonicalRequest, ModelId},
+    request::CanonicalRequest,
 };
 use verona_provider_openai::{
     client::{ClientError, ResponsesTransport},
     lower,
+};
+use verona_types::secret::Secret;
+use verona_types::{
+    HttpEndpoint, InvalidEndpoint, ModelId,
+    endpoint::{ApiRoot, IntoEndpoint, TlsOrLoopback},
 };
 
 const SCOPE: &str = "https://ai.azure.com/.default";
 
 /// Failure to configure an Azure deployment, before any model request.
 #[derive(Debug, Error)]
-pub enum Error {
+pub enum AzureError {
+    /// The configured URL violates the shared endpoint policy.
+    #[error("invalid Azure resource URL")]
+    Endpoint(#[from] InvalidEndpoint),
     /// Expected a resource origin in the public Azure cloud.
     #[error("expected an Azure OpenAI or Foundry resource origin")]
-    Endpoint,
+    Resource,
     /// Deployment names are identifiers, independent of model names.
     #[error("use a deployment name with ASCII letters, digits, underscores, periods or hyphens")]
     Deployment,
@@ -66,6 +79,109 @@ pub enum Error {
     /// The shared HTTP client or Responses endpoint could not be constructed.
     #[error(transparent)]
     Transport(#[from] ClientError),
+}
+
+/// The origin of an Azure OpenAI or Foundry resource, such as
+/// `https://example.openai.azure.com` or
+/// `https://example.services.ai.azure.com`.
+///
+/// An origin is HTTPS on the default port, with one resource label of ASCII
+/// letters, digits and hyphens before `openai.azure.com` or
+/// `services.ai.azure.com`, and no credentials, path, query or fragment. A
+/// trailing `/` is accepted. Numeric loopback HTTP on any port is also
+/// accepted for isolated replay with synthetic credentials.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ResourceOrigin {
+    url: HttpEndpoint<TlsOrLoopback>,
+    namespace: String,
+}
+
+impl ResourceOrigin {
+    /// Check a resource origin.
+    ///
+    /// # Errors
+    /// Returns [`AzureError::Endpoint`] for a bad URL or [`AzureError::Resource`]
+    /// for a URL outside Azure's resource grammar. The error does not
+    /// repeat the input, which could hold credentials.
+    pub fn new(origin: impl IntoEndpoint<TlsOrLoopback>) -> Result<Self, AzureError> {
+        let url = origin.into_endpoint()?;
+        let namespace = resource(&url)?;
+        Ok(Self { url, namespace })
+    }
+
+    /// The origin as a URL with the root path.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        self.url.as_str()
+    }
+}
+
+impl fmt::Display for ResourceOrigin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.url.as_str())
+    }
+}
+
+impl FromStr for ResourceOrigin {
+    type Err = AzureError;
+
+    fn from_str(origin: &str) -> Result<Self, Self::Err> {
+        Self::new(origin)
+    }
+}
+
+/// The name of a model deployment on an Azure resource, such as
+/// `team-chat`. A deployment name is independent of the model it serves.
+///
+/// A name is non-empty and has only ASCII letters, digits, underscores,
+/// periods and hyphens.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct DeploymentName(String);
+
+impl DeploymentName {
+    /// Check a deployment name.
+    ///
+    /// # Errors
+    /// Returns [`AzureError::Deployment`] for anything else. The error does not
+    /// repeat the input.
+    pub fn new(name: impl Into<String>) -> Result<Self, AzureError> {
+        let name = name.into();
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+        {
+            return Err(AzureError::Deployment);
+        }
+        Ok(Self(name))
+    }
+
+    /// The deployment name.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for DeploymentName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl FromStr for DeploymentName {
+    type Err = AzureError;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        Self::new(name)
+    }
+}
+
+/// Azure takes the deployment name in the request's `model` field.
+impl From<DeploymentName> for ModelId {
+    fn from(name: DeploymentName) -> Self {
+        Self::new(name.0)
+    }
 }
 
 /// A deployment-scoped Responses client. By default supply an API key in
@@ -92,30 +208,24 @@ impl Azure {
     /// Connect to a named deployment on an Azure OpenAI or Foundry resource.
     ///
     /// # Errors
-    /// Rejects invalid resource origins, deployment names and HTTP settings.
-    pub fn new(endpoint: &str, deployment: &str) -> Result<Self, Error> {
+    /// Returns [`AzureError::Transport`] if the HTTP client cannot be built.
+    pub fn new(origin: ResourceOrigin, deployment: DeploymentName) -> Result<Self, AzureError> {
         let http = HttpClient::new(HttpConfig::default()).map_err(ClientError::Http)?;
-        Self::with_http(endpoint, deployment, http)
+        Self::with_http(origin, deployment, http)
     }
 
-    /// Share a host-configured HTTP pool. The endpoint is the resource
-    /// origin only. The adapter supplies `/openai/v1/responses`.
+    /// Share a host-configured HTTP pool. The adapter appends
+    /// `/openai/v1/responses` to the resource origin.
     ///
     /// # Errors
-    /// Rejects credentials, paths, queries, fragments, non-Azure origins
-    /// and invalid deployment names. Numeric loopback HTTP is supported
-    /// for isolated replay with synthetic credentials.
-    pub fn with_http(endpoint: &str, deployment: &str, http: HttpClient) -> Result<Self, Error> {
-        if deployment.is_empty()
-            || !deployment
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
-        {
-            return Err(Error::Deployment);
-        }
-        let mut url = Url::parse(endpoint).map_err(|_| Error::Endpoint)?;
-        let namespace = resource(&url)?;
-        url.set_path("/openai/v1");
+    /// Returns [`AzureError::Transport`] if the Responses transport cannot be built.
+    pub fn with_http(
+        origin: ResourceOrigin,
+        deployment: DeploymentName,
+        http: HttpClient,
+    ) -> Result<Self, AzureError> {
+        let ResourceOrigin { url, namespace } = origin;
+        let base = HttpEndpoint::<ApiRoot>::from(url).append(["openai", "v1"])?;
         // Native Responses blocks are bound to a provider. Distinct Azure
         // resources or deployments cannot reuse each other's opaque state.
         let adapter = AdapterInfo::new(
@@ -123,7 +233,7 @@ impl Azure {
             format!("1-responses-{}", lower::adapter_info().version),
         );
         Ok(Self {
-            transport: ResponsesTransport::new(http, url.as_str(), adapter)?,
+            transport: ResponsesTransport::new(http, base, adapter)?,
             deployment: deployment.into(),
             identity: None,
             reasoning: false,
@@ -134,9 +244,13 @@ impl Azure {
     /// No token is sought until dispatch.
     ///
     /// # Errors
-    /// Returns [`Error::Identity`] if the SDK cannot create the chain.
-    pub fn with_developer_identity(self) -> Result<Self, Error> {
-        let credential = DeveloperToolsCredential::new(None).map_err(|_| Error::Identity)?;
+    /// Returns [`AzureError::Identity`] if the SDK cannot create the chain.
+    pub fn with_developer_identity(self) -> Result<Self, AzureError> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the SDK's error text never leaves this crate, because it can quote the host's environment"
+        )]
+        let credential = DeveloperToolsCredential::new(None).map_err(|_| AzureError::Identity)?;
         Ok(self.with_credential(credential))
     }
 
@@ -159,7 +273,7 @@ impl Azure {
         self,
         request: LoweredRequest,
         credentials: Credentials,
-        cancel: CancelToken,
+        cancel: CancellationToken,
     ) -> Result<ProviderStream, ProviderError> {
         if cancel.is_cancelled() {
             return Err(ProviderError::Cancelled);
@@ -167,7 +281,7 @@ impl Azure {
         if request.adapter != *self.transport.info()
             || request.model != self.deployment
             || !request.headers.is_empty()
-            || !serde_json::from_slice::<Target>(&request.body).is_ok_and(|body| {
+            || !serde_json::from_slice::<Target<'_>>(&request.body).is_ok_and(|body| {
                 body.model == self.deployment.as_str() && body.stream && !body.store
             })
         {
@@ -210,35 +324,28 @@ struct Target<'a> {
     store: bool,
 }
 
-fn resource(url: &Url) -> Result<String, Error> {
-    if !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || url.path() != "/"
-    {
-        return Err(Error::Endpoint);
+fn resource(endpoint: &HttpEndpoint<TlsOrLoopback>) -> Result<String, AzureError> {
+    let url = endpoint.as_url();
+    if url.path() != "/" {
+        return Err(AzureError::Resource);
     }
     match (url.scheme(), url.host()) {
         ("https", Some(Host::Domain(host))) if url.port().is_none() => {
-            let (label, suffix) = host.split_once('.').ok_or(Error::Endpoint)?;
+            let (label, suffix) = host.split_once('.').ok_or(AzureError::Resource)?;
             if !matches!(suffix, "openai.azure.com" | "services.ai.azure.com")
                 || label.is_empty()
                 || !label
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-')
             {
-                return Err(Error::Endpoint);
+                return Err(AzureError::Resource);
             }
             Ok(format!("resource.{host}"))
         }
-        ("http", Some(Host::Ipv4(ip))) if ip.is_loopback() => {
-            Ok(format!("loopback-{ip}-{}", url.port().unwrap_or(80)))
-        }
-        ("http", Some(Host::Ipv6(ip))) if ip.is_loopback() => {
-            Ok(format!("loopback-ipv6-{}", url.port().unwrap_or(80)))
-        }
-        _ => Err(Error::Endpoint),
+        // TlsOrLoopback has checked HTTP. The namespace additionally needs an IP literal.
+        ("http", Some(Host::Ipv4(ip))) => Ok(format!("loopback-{ip}-{}", url.port().unwrap_or(80))),
+        ("http", Some(Host::Ipv6(_))) => Ok(format!("loopback-ipv6-{}", url.port().unwrap_or(80))),
+        _ => Err(AzureError::Resource),
     }
 }
 
@@ -267,6 +374,10 @@ impl ProviderAdapter for Azure {
         }
     }
 
+    fn dialect(&self, _model: &ModelId) -> WireDialect {
+        WireDialect::Responses
+    }
+
     fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {
         if request.model != self.deployment {
             return Err(LowerError::Unsupported {
@@ -280,7 +391,7 @@ impl ProviderAdapter for Azure {
         &self,
         request: LoweredRequest,
         credentials: Credentials,
-        cancel: CancelToken,
+        cancel: CancellationToken,
     ) -> ProviderStream {
         stream::once(self.clone().open(request, credentials, cancel))
             .try_flatten()

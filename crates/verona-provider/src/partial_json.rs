@@ -42,7 +42,6 @@ use serde_json::{Map, Number, Value};
 
 /// Why the accumulated text is not a complete JSON document.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum PartialJsonError {
     /// No text arrived, or only whitespace. Some providers stream nothing for
     /// a tool call without arguments, so callers may want to treat this as an
@@ -50,7 +49,7 @@ pub enum PartialJsonError {
     #[error("no JSON text was received")]
     Empty,
     /// The text is not valid JSON, or it stops before the document ends.
-    #[error("invalid JSON: {0}")]
+    #[error("invalid JSON")]
     Invalid(#[from] serde_json::Error),
 }
 
@@ -392,6 +391,10 @@ mod tests {
         }
 
         #[test]
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the test only checks that these return"
+        )]
         fn arbitrary_text_never_panics(
             text in prop_oneof![any::<String>(), "[\\[\\]{}\",:\\\\0-9a-z.eE+ -]{0,64}"],
         ) {

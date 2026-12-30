@@ -5,14 +5,17 @@ use std::{collections::BTreeSet, panic::AssertUnwindSafe};
 use futures::FutureExt;
 use serde_json::{Value, json};
 use verona_content::item::{Item, Role};
-use verona_hooks::{Event, FailurePolicy, Handler, Outcome, Point, Request, Stop};
+use verona_hooks::{
+    Event, FailurePolicy, Handler, HandlerError, HandlerName, Outcome, Point, Request, Stop,
+};
 use verona_model::{
     apply::Payload,
     operation::{OperationRecord, OperationSettled, OperationStarted},
-    refs::{ActorRef, EventRef},
+    refs::EventRef,
 };
 use verona_telemetry::init::Redact;
 
+use super::failure::FailedRun;
 use crate::{
     inputs::Incoming,
     r#loop::{AgentLoop, LoopError},
@@ -31,6 +34,18 @@ impl AgentLoop {
         &mut self,
         source: Option<EventRef>,
         event: &mut Event,
+    ) -> Result<Directive, LoopError> {
+        self.notify_editing(source, event, &mut None).await
+    }
+
+    /// As [`Self::notify`], also naming in `editor` the last handler that
+    /// changed a tool call's arguments, so a check of the final arguments
+    /// can say which hook produced them (#796).
+    pub(super) async fn notify_editing(
+        &mut self,
+        source: Option<EventRef>,
+        event: &mut Event,
+        editor: &mut Option<HandlerName>,
     ) -> Result<Directive, LoopError> {
         let Some(registry) = self.hooks.registry.clone() else {
             return Ok(Directive::Proceed);
@@ -51,22 +66,28 @@ impl AgentLoop {
                 continue;
             }
             let request = Request {
-                handler: name.into(),
+                handler: name.clone(),
                 session_id: self.session.id(),
                 source,
                 event: event.clone(),
             };
             match self.run_hook(&request, handler.as_ref()).await? {
                 Some(Outcome::Block { reason }) => return Ok(Directive::Refuse(reason)),
-                Some(Outcome::RequireContinuation { .. }) if event.can_continue() => {
-                    return Ok(Directive::ContinueTurn);
+                Some(Outcome::RequireContinuation { .. }) => {
+                    if event.can_continue() {
+                        return Ok(Directive::ContinueTurn);
+                    }
                 }
                 Some(
                     Outcome::ModifyInput { input }
                     | Outcome::ModifyInputAndAddContext { input, .. },
                 ) => {
                     if let Event::BeforeTool { call, .. } = event {
-                        call.arguments = Value::Object(input);
+                        let input = Value::Object(input);
+                        if call.arguments != input {
+                            call.arguments = input;
+                            *editor = Some(request.handler);
+                        }
                     }
                 }
                 None if event.point() == Point::BeforeTool => {
@@ -79,7 +100,7 @@ impl AgentLoop {
                         )));
                     }
                 }
-                _ => {}
+                Some(Outcome::Continue {} | Outcome::AddContext { .. }) | None => {}
             }
         }
         Ok(Directive::Proceed)
@@ -90,9 +111,7 @@ impl AgentLoop {
         request: &Request,
         handler: &dyn Handler,
     ) -> Result<Option<Outcome>, LoopError> {
-        let actor = ActorRef::External {
-            name: format!("hook:{}", request.handler),
-        };
+        let actor = super::hook_actor(&request.handler);
         let id = self.session.next_id();
         // Keep hooks distinct from tool calls during crash recovery. Their
         // originating model call, if any, is evidence in the request.
@@ -119,11 +138,17 @@ impl AgentLoop {
         self.session.commit(vec![requested, started])?;
 
         let result = self.invoke_handler(request, handler).await;
+        if let Err(FailedRun {
+            kind: Some(kind), ..
+        }) = &result
+        {
+            self.hooks.failures.report(request, *kind);
+        }
         let result_ref = match &result {
             Ok(outcome) => self.session.put_json(outcome)?,
-            Err(reason) => self
+            Err(failed) => self
                 .session
-                .put_json(&json!({"error": self.scheduler.secrets.redact(reason)}))?,
+                .put_json(&json!({"error": self.scheduler.secrets.redact(&failed.recorded)}))?,
         };
         let settled = OperationSettled {
             operation_id: id,
@@ -140,16 +165,9 @@ impl AgentLoop {
             EventDraft::new(self.session.next_id(), actor.clone(), payload).caused_by(start);
         let cause = self.session.event_ref(settled.id);
         let mut drafts = vec![settled];
-        let context = match &result {
-            Ok(Outcome::AddContext { text } | Outcome::ModifyInputAndAddContext { text, .. }) => {
-                Some(text)
-            }
-            Ok(Outcome::RequireContinuation { reason }) if request.event.can_continue() => {
-                Some(reason)
-            }
-            _ => None,
-        };
-        if let Some(text) = context {
+        if let Ok(outcome) = &result
+            && let Some(text) = outcome.context(&request.event)
+        {
             let mut input = Incoming::plain(Item::text(
                 Role::User,
                 format!("[External hook context]\n{text}"),
@@ -165,12 +183,18 @@ impl AgentLoop {
         Ok(result.ok())
     }
 
+    /// Runs `handler` within the engine's own limits.
     async fn invoke_handler(
         &mut self,
         request: &Request,
         handler: &dyn Handler,
-    ) -> Result<Outcome, String> {
-        let future = AssertUnwindSafe(async { handler.run(request).await }).catch_unwind();
+    ) -> Result<Outcome, FailedRun> {
+        // A host's own error type writes its message, so that can panic too.
+        let future = AssertUnwindSafe(async {
+            let result = handler.run(request).await;
+            result.map_err(FailedRun::from)
+        })
+        .catch_unwind();
         let bounded = tokio::time::timeout(self.scheduler.timeout, future);
         let result = match request.event {
             Event::SessionStart | Event::SessionEnd => bounded.await,
@@ -183,18 +207,20 @@ impl AgentLoop {
                 self.steering
                     .wait(&mut self.session, invocation, bounded)
                     .await
-                    .ok_or("handler interrupted")?
+                    .ok_or_else(FailedRun::interrupted)?
             }
         };
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a timeout's error says only that it passed, and a panic's error can hold any text of the handler"
+        )]
         let mut outcome = result
-            .map_err(|_| "handler timed out")?
-            .map_err(|_| "handler panicked")??;
-        outcome.validate(request.event.point())?;
-        if let Outcome::Block { reason: text }
-        | Outcome::RequireContinuation { reason: text }
-        | Outcome::AddContext { text }
-        | Outcome::ModifyInputAndAddContext { text, .. } = &mut outcome
-        {
+            .map_err(|_| FailedRun::out_of_time())?
+            .map_err(|_| FailedRun::panicked())??;
+        outcome
+            .validate(request.event.point())
+            .map_err(HandlerError::from)?;
+        if let Some(text) = outcome.message_mut() {
             *text = self.scheduler.secrets.redact(text).into_owned();
         }
         Ok(outcome)

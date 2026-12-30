@@ -1,6 +1,9 @@
 //! Freeze the available skills and select a bounded metadata listing for one epoch (#207).
 
-use crate::discover::Discovery;
+mod manual;
+pub use manual::{ManualError, ManualFragment, StaticManual};
+
+use crate::{discover::Discovery, skill::SkillName};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, path::PathBuf};
 use verona_model::{
@@ -27,7 +30,7 @@ pub enum Inclusion {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Available {
     /// Exact skill invocation name.
-    pub name: String,
+    pub name: SkillName,
     /// Single-line model-visible description.
     pub description: String,
     /// Discovered SKILL.md path.
@@ -77,11 +80,11 @@ impl Snapshot {
                 .join(" ")
                 .replace(char::is_control, "�");
             let manual = Manual {
-                name: metadata.name.clone(),
+                name: metadata.name.as_str().to_owned(),
                 description,
                 body: item.source.clone(),
             };
-            let inclusion = if seen.insert(manual.name.clone()) {
+            let inclusion = if seen.insert(&metadata.name) {
                 let separator = if used == 0 { Index::HEADING.len() } else { 1 };
                 let needed = manual.listing_line().len() + separator;
                 if needed <= max_listing_bytes.saturating_sub(used) {
@@ -95,7 +98,7 @@ impl Snapshot {
             };
             let manual_ref = record(&manual, inclusion)?;
             available.push(Available {
-                name: manual.name,
+                name: metadata.name.clone(),
                 description: manual.description,
                 path: item.path.clone(),
                 package_root: item.package_root.clone(),
@@ -112,9 +115,9 @@ impl Snapshot {
 
     /// Exact listed source for a name, with its recorded filesystem boundary and content reference.
     #[must_use]
-    pub fn listed(&self, name: &str) -> Option<&Available> {
+    pub fn listed(&self, name: &SkillName) -> Option<&Available> {
         self.available
             .iter()
-            .find(|entry| entry.name == name && entry.inclusion == Inclusion::Listed)
+            .find(|entry| entry.name == *name && entry.inclusion == Inclusion::Listed)
     }
 }

@@ -1,11 +1,11 @@
 //! Estimated cost of an accepted scope cut (spec 4.5, 17, #117 and #654).
 
-use super::materialize::StoreMaterializer;
+use super::materialize::{StoreMaterializer, recorded_dialect};
 use crate::controls::read_object;
 use crate::r#loop::LoopError;
 use crate::prepare::{
-    FrozenModelConfig, PrepareError, RequestCosts, RequestView, entry_of, select_with_positions,
-    sequence,
+    FrozenModelConfig, PrepareError, RequestCosts, RequestView, entry_of, last_conversation_input,
+    select_with_positions, sequence,
 };
 use crate::session::Session;
 use std::collections::BTreeSet;
@@ -18,8 +18,10 @@ use verona_model::refs::EntryRef;
 use verona_model::state::SessionState;
 use verona_model::transition::{ContextTransition, TransitionClass};
 use verona_model::tree::Path;
+use verona_provider::adapter::{OmittedBlocks, SourceMap, Transformation};
 use verona_provider::request::Provenance;
 use verona_tokens::heuristic::HeuristicEstimator;
+use verona_types::BilledTokens;
 
 /// Run after validation, while the old path and its frozen requests are
 /// still in view. Replaying the event never needs to run the estimator.
@@ -34,6 +36,10 @@ pub(crate) fn record(
     Ok(())
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "record runs after the transition was validated against the live path, so its basis is on that path and its result outcome has a closure"
+)]
 fn estimate(
     s: &Session,
     state: &SessionState,
@@ -58,12 +64,7 @@ fn estimate(
         }
     }
 
-    let latest = state
-        .invocations
-        .records()
-        .filter(|r| r.model_received() && r.input.epoch_id == live.epoch_id())
-        .max_by_key(|r| r.input.observed_through_seq);
-    let Some(input) = latest.map(|r| &r.input) else {
+    let Some(input) = last_conversation_input(state, live.epoch_id()) else {
         return Ok(cost);
     };
 
@@ -72,7 +73,7 @@ fn estimate(
     // still covers it. Marks are recorded in request order.
     let materializer = StoreMaterializer::new(s.store())
         .with_state(state)
-        .with_adapter(&input.adapter_id);
+        .with_dialect(recorded_dialect(input));
     let copies = copied_entries(s, &prefix, tx, materializer)?;
     let marks = input.cache_marks.as_deref().unwrap_or_default();
     if copies.is_empty() && marks.is_empty() {
@@ -114,7 +115,17 @@ fn estimate(
         shared
     };
     let estimator = HeuristicEstimator::default();
-    for (index, (id, mut item)) in built
+    // What the last request left out, the next one leaves out too.
+    let mut omitted = match input.reported_transformations_ref.zip(input.source_map_ref) {
+        Some((changes, map)) => {
+            let changes: Vec<Transformation> = read_object(s, changes)?;
+            let map: SourceMap = read_object(s, map)?;
+            OmittedBlocks::new(&changes, &map)
+        }
+        None => OmittedBlocks::default(),
+    };
+    let mut billed_again = BilledTokens::ZERO;
+    for (index, (id, item)) in built
         .item_entries
         .into_iter()
         .zip(built.request.items)
@@ -125,18 +136,30 @@ fn estimate(
             continue;
         }
         if carried || item.provenance == Provenance::Copy {
-            item.item.content.retain(|block| !block.is_provider_bound());
+            for (position, block) in item.item.content.iter().enumerate() {
+                if block.is_provider_bound() {
+                    omitted.insert(item.source.clone(), position);
+                }
+            }
         }
-        cost.tokens_billed_again = cost
-            .tokens_billed_again
-            .saturating_add(RequestCosts::item_tokens(&item.item, &estimator));
+        // Each re-billed item adds its offline cost to the next request.
+        // Calibration is additive, so that moves the billed count by the
+        // same amount.
+        billed_again = billed_again.saturating_add(
+            RequestCosts::sent_tokens(&item, &omitted, &estimator).as_marginal_billed(),
+        );
     }
+    cost.tokens_billed_again = billed_again.get();
     Ok(cost)
 }
 
 // An anchored copy names its source directly. A trace can also replay
 // archived items, but only if that rung was selected and the native rounds
 // fit. Ask the ordinary placement code so a cached rendering counts as new.
+#[expect(
+    clippy::expect_used,
+    reason = "record runs after the transition was validated against the live path, so its basis is on that path and its result outcome has a closure"
+)]
 fn copied_entries(
     s: &Session,
     prefix: &Path,

@@ -1,7 +1,5 @@
 //! Event mapping, command process boundaries and decision precedence (#276).
 
-use std::time::Duration;
-
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use verona_content::{
@@ -15,11 +13,11 @@ use verona_model::{
 use verona_tools::result::ToolResult;
 
 use super::*;
-use crate::{Event, Stop};
+use crate::{Event, Point, Stop};
 
 fn request(event: Event) -> Request {
     Request {
-        handler: "fixture".into(),
+        handler: "fixture".parse().unwrap(),
         session_id: SequentialIdGen::default().next_id(),
         source: None,
         event,
@@ -39,7 +37,7 @@ fn after(state: OperationState, result: Option<ToolResult>) -> Event {
         call,
     } = before()
     else {
-        unreachable!()
+        panic!("`before` gives a `BeforeTool` event")
     };
     Event::AfterTool {
         invocation_id,
@@ -153,6 +151,81 @@ fn stop_replies_respect_explicit_termination_and_pass_feedback() {
     );
 }
 
+/// What `python3`, `dash` and `perl` write when the script does not exist, and
+/// one text in capitals. The line of `perl` is cut before its second text, so
+/// that each text also counts alone.
+const MISSING: [&str; 4] = [
+    "python3: can't open file '/hooks/stop.py': [Errno 2] No such file or directory",
+    "sh: 0: cannot open stop.sh: No such file",
+    "Can't open perl script \"stop.pl\"",
+    "NO SUCH FILE",
+];
+
+#[test]
+fn a_stop_command_without_its_script_fails_and_does_not_ask_for_a_turn() {
+    for stderr in MISSING {
+        for stdout in ["", " \n"] {
+            let run = output::decode(CommandEvent::Stop, 2, stdout, stderr);
+            assert!(
+                matches!(run, Err(HandlerError::MissingScript)),
+                "{stdout:?} {stderr:?}: {run:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_stop_command_that_refuses_with_exit_2_asks_for_a_turn() {
+    let reply = json!({"decision":"block", "reason":"No such file: notes.md"}).to_string();
+    for (stdout, stderr, reason) in [
+        ("", "Add the file first.", "Add the file first."),
+        ("", "", "Command hook refused the action."),
+        // Anything on stdout shows that a script ran.
+        (&reply, MISSING[0], "No such file: notes.md"),
+        ("{}", MISSING[0], MISSING[0]),
+        ("{not JSON}", MISSING[0], MISSING[0]),
+        ("Checked.", MISSING[0], MISSING[0]),
+    ] {
+        assert_eq!(
+            output::decode(CommandEvent::Stop, 2, stdout, stderr).unwrap(),
+            Outcome::RequireContinuation {
+                reason: reason.into()
+            },
+            "{stdout:?} {stderr:?}"
+        );
+    }
+}
+
+/// Of these events, Claude Code has the exception only at `UserPromptSubmit`,
+/// for the hook of a plugin. There the run already fails.
+#[test]
+fn exit_2_without_a_script_keeps_its_meaning_at_the_other_events() {
+    for stderr in MISSING {
+        let decode = |event| output::decode(event, 2, "", stderr);
+        assert_eq!(
+            decode(CommandEvent::PreToolUse).unwrap(),
+            Outcome::Block {
+                reason: stderr.into()
+            }
+        );
+        for event in [CommandEvent::PostToolUse, CommandEvent::PostToolUseFailure] {
+            assert_eq!(
+                decode(event).unwrap(),
+                Outcome::AddContext {
+                    text: stderr.into()
+                }
+            );
+        }
+        for event in [
+            CommandEvent::SessionStart,
+            CommandEvent::UserPromptSubmit,
+            CommandEvent::SessionEnd,
+        ] {
+            assert!(matches!(decode(event), Err(HandlerError::Observed)));
+        }
+    }
+}
+
 fn spec(case: &str) -> CommandSpec {
     CommandSpec::program(
         "python3",
@@ -183,11 +256,177 @@ async fn plain_startup_stdout_contributes_context_and_only_explicit_env_is_confi
     );
 }
 
+/// Each event that a command can observe, with the outcome of a reply that
+/// adds "Keep this." to it.
+#[cfg(unix)]
+fn observed() -> Vec<(CommandEvent, Event, Outcome)> {
+    let text = || Outcome::AddContext {
+        text: "Keep this.".into(),
+    };
+    let message = Event::UserMessage {
+        message_id: SequentialIdGen::default().next_id(),
+        item: Item::text(Role::User, "Check the fixture."),
+    };
+    let ok = after(OperationState::Completed, Some(ToolResult::text("ok")));
+    let failed = after(OperationState::Failed, Some(ToolResult::error("failed")));
+    let stop = Event::Stop {
+        reason: Stop::EndTurn,
+        continuations: 0,
+        remaining: 1,
+    };
+    let again = Outcome::RequireContinuation {
+        reason: "Keep this.".into(),
+    };
+    vec![
+        (CommandEvent::SessionStart, Event::SessionStart, text()),
+        (CommandEvent::UserPromptSubmit, message, text()),
+        (CommandEvent::PostToolUse, ok, text()),
+        (CommandEvent::PostToolUseFailure, failed, text()),
+        (CommandEvent::Stop, stop, again),
+    ]
+}
+
+#[cfg(unix)]
+fn exits(line: &str, stdout: &str) -> CommandHook {
+    let command = CommandSpec::shell(line)
+        .env("STDOUT", stdout)
+        .timeout(Duration::from_secs(20));
+    CommandHook::new(command).unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_observer_that_exits_unsuccessfully_fails_unless_it_replies_with_json() {
+    let mut events = observed();
+    // Context cannot be added to a session that ends, so only its failure and
+    // its empty reply count.
+    events.push((
+        CommandEvent::SessionEnd,
+        Event::SessionEnd,
+        Outcome::Continue {},
+    ));
+    for (name, event, answer) in events {
+        let point = event.point();
+        let request = request(event);
+        for status in [1, 126, 127] {
+            let line = format!("printf %s \"$STDOUT\"; exit {status}");
+            for stdout in ["", "Do not keep this.", r#"["Do not keep this."]"#] {
+                let run = exits(&line, stdout).run(&request).await;
+                assert!(
+                    matches!(
+                        run,
+                        Err(HandlerError::ExitCode { point: at, code })
+                            if at == point && code == status
+                    ),
+                    "{name:?} {status} {stdout:?}: {run:?}"
+                );
+            }
+            // Claude Code lets the JSON fields alone decide.
+            assert_eq!(
+                exits(&line, "{}").run(&request).await.unwrap(),
+                Outcome::Continue {},
+                "{name:?} {status}"
+            );
+            let run = exits(&line, "{Do not keep this.}").run(&request).await;
+            assert!(matches!(run, Err(HandlerError::CommandReply(_))), "{run:?}");
+            if name == CommandEvent::SessionEnd {
+                continue;
+            }
+            let reply = json!({"hookSpecificOutput": {
+                "hookEventName": name,
+                "additionalContext": "Keep this.",
+            }});
+            assert_eq!(
+                exits(&line, &reply.to_string())
+                    .run(&request)
+                    .await
+                    .unwrap(),
+                answer,
+                "{name:?} {status}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_shell_that_cannot_run_the_program_fails_at_each_observed_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing");
+    // A new file has no right to run.
+    let file = dir.path().join("file");
+    std::fs::write(&file, "").unwrap();
+    for (name, event, _) in observed() {
+        let request = request(event);
+        for (program, status) in [(&missing, 127), (&file, 126)] {
+            let line = format!("'{}'", program.display());
+            let run = exits(&line, "").run(&request).await;
+            assert!(
+                matches!(run, Err(HandlerError::ExitCode { code, .. }) if code == status),
+                "{name:?} {status}: {run:?}"
+            );
+        }
+    }
+}
+
+/// A pre-tool failure can withhold the call, so its rules did not change.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_pre_tool_status_fails_by_the_policy_and_never_without_one() {
+    let request = request(before());
+    let deny = json!({"decision": "block", "reason": "Prepare a summary."}).to_string();
+    for status in [1, 126, 127] {
+        let line = format!("printf %s \"$STDOUT\"; exit {status}");
+        for (policy, stdout, fails) in [
+            (None, "", false),
+            (None, "{}", false),
+            (Some(FailurePolicy::Continue), "", true),
+            (Some(FailurePolicy::Continue), "{}", false),
+            (Some(FailurePolicy::Block), "", true),
+            (Some(FailurePolicy::Block), "{}", true),
+        ] {
+            let mut hook = exits(&line, stdout);
+            hook.policy = policy;
+            let run = hook.run(&request).await;
+            assert_eq!(
+                matches!(
+                    run,
+                    Err(HandlerError::ExitCode { point: Point::BeforeTool, code })
+                        if code == status
+                ),
+                fails,
+                "{policy:?} {stdout:?}: {run:?}"
+            );
+            assert_eq!(run.is_ok(), !fails);
+            // A refusal is a decision and never a failure.
+            let mut hook = exits(&line, &deny);
+            hook.policy = policy;
+            assert!(matches!(
+                hook.run(&request).await,
+                Ok(Outcome::Block { .. })
+            ));
+            // An invalid reply fails the run whatever the policy is.
+            let mut hook = exits(&line, "{Do not keep this.}");
+            hook.policy = policy;
+            assert!(matches!(
+                hook.run(&request).await,
+                Err(HandlerError::CommandReply(_))
+            ));
+        }
+    }
+}
+
 #[tokio::test]
 async fn limits_are_mandatory_and_partial_output_is_never_accepted() {
-    assert!(CommandHook::new(spec("bad")).is_err());
+    assert!(matches!(
+        CommandHook::new(spec("bad")),
+        Err(SetupError::NoTimeout(HandlerKind::Command))
+    ));
     for limit in [Duration::ZERO, Duration::MAX] {
-        assert!(CommandHook::new(spec("bad").timeout(limit)).is_err());
+        assert!(matches!(
+            CommandHook::new(spec("bad").timeout(limit)),
+            Err(SetupError::Timeout(HandlerKind::Command))
+        ));
     }
     for (case, timeout, diagnostic) in [
         ("timeout", Duration::from_millis(200), "timed out"),
@@ -196,7 +435,7 @@ async fn limits_are_mandatory_and_partial_output_is_never_accepted() {
     ] {
         let hook = CommandHook::new(spec(case).timeout(timeout)).unwrap();
         let err = hook.run(&request(before())).await.unwrap_err();
-        assert!(err.contains(diagnostic), "{err}");
+        assert!(err.to_string().contains(diagnostic), "{err}");
     }
 }
 
@@ -249,7 +488,7 @@ proptest! {
     #[test]
     fn exit_two_always_blocks_a_proposal(stdout in ".{0,100}", stderr in ".{0,100}") {
         let outcome = output::decode(CommandEvent::PreToolUse,2,&stdout,&stderr).unwrap();
-        prop_assert!(outcome.validate(crate::Point::BeforeTool).is_ok());
+        prop_assert!(outcome.validate(Point::BeforeTool).is_ok());
         let blocked = matches!(outcome, Outcome::Block { .. });
         prop_assert!(blocked);
     }

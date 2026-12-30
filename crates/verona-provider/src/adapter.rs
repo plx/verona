@@ -6,7 +6,7 @@
 //!
 //! 1. [`lower`](ProviderAdapter::lower) a [`CanonicalRequest`] into a
 //!    [`LoweredRequest`]: the exact body bytes it will send, a [`SourceMap`]
-//!    from parts of the body back to the request's [`SourceRef`]s, and a
+//!    from parts of the body back to the request's [`RequestSourceRef`]s, and a
 //!    record of every material change it made on the way ([`Transformation`]),
 //!    such as truncation or provider-bound content it did not replay. Lowering
 //!    does no I/O.
@@ -24,15 +24,17 @@
 //! ```
 //! use futures::{StreamExt, stream};
 //! use serde_json::json;
+//! use tokio_util::sync::CancellationToken;
 //! use verona_content::block::ContentBlock;
 //! use verona_content::item::{Item, Role};
 //! use verona_provider::adapter::{
-//!     AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
-//!     ProviderStream, SourceMap,
+//!     AdapterInfo, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
+//!     ProviderStream, SourceMap, WireDialect,
 //! };
 //! use verona_provider::error::LowerError;
 //! use verona_provider::event::{Delta, ProviderEvent, ResponseAccumulator, StopReason};
-//! use verona_provider::request::{CanonicalRequest, ModelId, RequestItem, SystemBlock};
+//! use verona_provider::request::{CanonicalRequest, RequestItem, SystemBlock};
+//! use verona_types::{BlockIndex, ModelId};
 //!
 //! #[derive(Debug)]
 //! struct Echo;
@@ -44,6 +46,12 @@
 //!
 //!     fn capabilities(&self, _model: &ModelId) -> Capabilities {
 //!         Capabilities::default()
+//!     }
+//!
+//!     // Echo has no wire format of its own. It follows the Messages
+//!     // conversation rules.
+//!     fn dialect(&self, _model: &ModelId) -> WireDialect {
+//!         WireDialect::Messages
 //!     }
 //!
 //!     fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {
@@ -73,15 +81,16 @@
 //!         &self,
 //!         request: LoweredRequest,
 //!         _credentials: Credentials,
-//!         _cancel: CancelToken,
+//!         _cancel: CancellationToken,
 //!     ) -> ProviderStream {
 //!         let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap_or_default();
 //!         let text = body["messages"][0]["text"].as_str().unwrap_or_default().to_owned();
+//!         let first = BlockIndex::FIRST;
 //!         let events = [
 //!             ProviderEvent::ResponseStart { response_id: Some("r1".into()), model: None },
-//!             ProviderEvent::BlockStart { index: 0, block: ContentBlock::text("") },
-//!             ProviderEvent::BlockDelta { index: 0, delta: Delta::Text { text } },
-//!             ProviderEvent::BlockStop { index: 0 },
+//!             ProviderEvent::BlockStart { index: first, block: ContentBlock::text("") },
+//!             ProviderEvent::BlockDelta { index: first, delta: Delta::Text { text } },
+//!             ProviderEvent::BlockStop { index: first },
 //!             ProviderEvent::Stop { reason: StopReason::EndTurn },
 //!         ];
 //!         stream::iter(events.map(Ok)).boxed()
@@ -104,7 +113,7 @@
 //! assert_eq!(lowered.unaccounted_sources(&request), ["system-1"]);
 //!
 //! // Stream it and rebuild the response.
-//! let events = adapter.stream(lowered, Credentials::None, CancelToken::new());
+//! let events = adapter.stream(lowered, Credentials::None, CancellationToken::new());
 //! let events: Vec<_> = futures::executor::block_on(events.collect());
 //! let mut accumulator = ResponseAccumulator::new();
 //! for event in events {
@@ -116,18 +125,19 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::Arc;
 
 use bytes::Bytes;
 use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
+use verona_types::secret::{ExposeSecret, Secret};
+use verona_types::{ANTHROPIC_NAMESPACE, AdapterId, BindingNamespace, ModelId};
 
 use crate::error::{LowerError, ProviderError};
 use crate::event::ProviderEvent;
-use crate::request::{CanonicalRequest, ModelId, SourceRef};
+use crate::request::{CanonicalRequest, RequestSourceRef};
 
 /// The stream [`ProviderAdapter::stream`] returns.
 pub type ProviderStream = BoxStream<'static, Result<ProviderEvent, ProviderError>>;
@@ -151,14 +161,34 @@ pub trait ProviderAdapter: Send + Sync + fmt::Debug {
     /// What `model` supports through this adapter.
     fn capabilities(&self, model: &ModelId) -> Capabilities;
 
+    /// Whether inline files use their media type for image and PDF input
+    /// checks. By default a file remains a document even when it holds an
+    /// image. This keeps explicit file and image profiles independent.
+    fn uses_inline_media_types(&self) -> bool {
+        false
+    }
+
+    /// The wire format this adapter speaks for `model`.
+    ///
+    /// Most adapters speak one dialect for every model. An adapter that
+    /// serves several publishers, such as Vertex AI, answers per model.
+    /// Callers use the dialect, never [`AdapterInfo::id`], to decide which
+    /// request extras the adapter reads and which conversation rules apply.
+    fn dialect(&self, model: &ModelId) -> WireDialect;
+
     /// Turn `request` into the exact request this adapter would send.
     ///
     /// Lowering is deterministic and does no I/O. It validates the request
     /// ([`CanonicalRequest::validate`] plus the provider's own rules), omits
     /// provider-bound blocks it may not replay, maps every part of the body
-    /// it produced back to a [`SourceRef`], and records every material change
+    /// it produced back to a [`RequestSourceRef`], and records every material change
     /// in [`LoweredRequest::transformations`]. It never truncates or drops
     /// content silently.
+    ///
+    /// The estimate of the request's size follows this record. Give the change
+    /// for a block that is left out the block's position, and give each block
+    /// that is sent a mapping with its position
+    /// ([`LoweredRequest::omitted_blocks`]).
     ///
     /// # Errors
     ///
@@ -182,15 +212,20 @@ pub trait ProviderAdapter: Send + Sync + fmt::Debug {
         &self,
         request: LoweredRequest,
         credentials: Credentials,
-        cancel: CancelToken,
+        cancel: CancellationToken,
     ) -> ProviderStream;
 }
 
 /// Identifies the adapter that prepared a request (spec section 13.1).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct AdapterInfo {
-    /// A stable name, such as `"anthropic"`.
-    pub id: String,
+    /// The adapter id: a stable name for this adapter instance, such as
+    /// `"anthropic"`, `"bedrock"` or `"azure.<resource>.<deployment>"`. It
+    /// names the instance, not the wire format it speaks; for that, see
+    /// [`ProviderAdapter::dialect`]. It is not always the registration key
+    /// the adapter is registered under, as for the Bedrock, Vertex, Azure
+    /// and compatible transports.
+    pub id: AdapterId,
     /// The adapter's version. A different version may lower the same request
     /// differently.
     pub version: String,
@@ -199,10 +234,57 @@ pub struct AdapterInfo {
 impl AdapterInfo {
     /// Adapter information.
     #[must_use]
-    pub fn new(id: impl Into<String>, version: impl Into<String>) -> Self {
+    pub fn new(id: impl Into<AdapterId>, version: impl Into<String>) -> Self {
         Self {
             id: id.into(),
             version: version.into(),
+        }
+    }
+}
+
+/// The wire format an adapter speaks for one model.
+///
+/// Several adapters share a format: Bedrock and Vertex AI serve Claude over
+/// Anthropic Messages, and Azure OpenAI and Open Responses servers speak
+/// OpenAI Responses. Code that depends on the format asks
+/// [`ProviderAdapter::dialect`] rather than comparing adapter ids. The enum is
+/// deliberately closed, so every match on it names every dialect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WireDialect {
+    /// Anthropic Messages, directly or through Bedrock or Vertex AI.
+    Messages,
+    /// OpenAI Responses, directly or through Azure OpenAI or an Open
+    /// Responses server.
+    Responses,
+    /// OpenAI-compatible Chat Completions.
+    ChatCompletions,
+    /// Google Gemini `GenerateContent`, directly or through Vertex AI.
+    Gemini,
+}
+
+impl WireDialect {
+    /// The [`CanonicalRequest::extras`] key that an adapter with id
+    /// `adapter_id` reads when it speaks this dialect.
+    ///
+    /// Every Messages adapter lowers through the Anthropic lowerer, which
+    /// reads `"anthropic"` whatever the adapter's id. Every other dialect
+    /// reads the entry under the adapter's own id.
+    ///
+    /// ```
+    /// use verona_provider::adapter::WireDialect;
+    ///
+    /// assert_eq!(WireDialect::Messages.extras_key(&"bedrock".into()).as_str(), "anthropic");
+    /// assert_eq!(WireDialect::Responses.extras_key(&"azure.r.d".into()).as_str(), "azure.r.d");
+    /// assert_eq!(WireDialect::ChatCompletions.extras_key(&"lab".into()).as_str(), "lab");
+    /// assert_eq!(WireDialect::Gemini.extras_key(&"vertex".into()).as_str(), "vertex");
+    /// ```
+    #[must_use]
+    pub fn extras_key(self, adapter_id: &AdapterId) -> BindingNamespace {
+        match self {
+            Self::Messages => ANTHROPIC_NAMESPACE.clone(),
+            Self::Responses | Self::ChatCompletions | Self::Gemini => {
+                BindingNamespace::for_adapter(adapter_id)
+            }
         }
     }
 }
@@ -265,16 +347,6 @@ pub struct LoweredRequest {
 }
 
 impl LoweredRequest {
-    /// Borrows the complete provider input for a whole-request token count.
-    #[must_use]
-    pub fn as_count_request(&self) -> verona_tokens::endpoint::LoweredCountRequest<'_> {
-        verona_tokens::endpoint::LoweredCountRequest {
-            adapter: &self.adapter.id,
-            headers: &self.headers,
-            body: &self.body,
-        }
-    }
-
     /// A lowered request with no extra headers and no transformations.
     #[must_use]
     pub fn new(
@@ -300,8 +372,11 @@ impl LoweredRequest {
     /// meant for adapter tests: a non-empty result means content went missing
     /// without a record.
     #[must_use]
-    pub fn unaccounted_sources<'a>(&self, request: &'a CanonicalRequest) -> Vec<&'a SourceRef> {
-        let accounted: BTreeSet<&SourceRef> = self
+    pub fn unaccounted_sources<'a>(
+        &self,
+        request: &'a CanonicalRequest,
+    ) -> Vec<&'a RequestSourceRef> {
+        let accounted: BTreeSet<&RequestSourceRef> = self
             .source_map
             .mappings()
             .iter()
@@ -313,12 +388,95 @@ impl LoweredRequest {
             .filter(|source| !accounted.contains(source))
             .collect()
     }
+
+    /// The blocks that the body leaves out whole.
+    #[must_use]
+    pub fn omitted_blocks(&self) -> OmittedBlocks {
+        OmittedBlocks::new(&self.transformations, &self.source_map)
+    }
+}
+
+/// The blocks of a request's items that a lowered body leaves out whole, each
+/// by the item's source and the block's position in the item.
+///
+/// This is how an estimate knows what the model will not receive. It adds no
+/// rule of its own. It reads what the adapter recorded while it lowered the
+/// request, so the estimate and the body cannot disagree.
+///
+/// ```
+/// use verona_provider::adapter::{Change, OmittedBlocks, SourceMap, Transformation};
+///
+/// let omitted = |block| Transformation {
+///     source: "e1".into(),
+///     block: Some(block),
+///     change: Change::Omitted { reason: "sample".into() },
+/// };
+/// // The body holds block 0 without its citations, and nothing of block 1.
+/// let mut map = SourceMap::new();
+/// map.push("/messages/0/content/0", "e1".into(), Some(0));
+/// let blocks = OmittedBlocks::new(&[omitted(0), omitted(1)], &map);
+/// assert!(!blocks.contains(&"e1".into(), 0));
+/// assert!(blocks.contains(&"e1".into(), 1));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OmittedBlocks(BTreeMap<RequestSourceRef, BTreeSet<usize>>);
+
+impl OmittedBlocks {
+    /// The blocks that `transformations` says were omitted and that `sent`, the
+    /// source map of the same body, does not map.
+    ///
+    /// An adapter also records [`Change::Omitted`] when it leaves out only a
+    /// part of a block, such as the citations of a text or one part of a tool
+    /// result. The body then still holds the block, and the map names it.
+    #[must_use]
+    pub fn new(transformations: &[Transformation], sent: &SourceMap) -> Self {
+        let sent: BTreeSet<_> = sent
+            .mappings()
+            .iter()
+            .filter_map(|mapping| Some((&mapping.source, mapping.block?)))
+            .collect();
+        let mut omitted = Self::default();
+        for Transformation {
+            source,
+            block,
+            change,
+        } in transformations
+        {
+            let left_out = match change {
+                Change::OmittedBound | Change::Omitted { .. } => true,
+                Change::Truncated { .. }
+                | Change::CacheBreakpointDropped { .. }
+                | Change::Converted { .. } => false,
+            };
+            if let Some(block) = *block
+                && left_out
+                && !sent.contains(&(source, block))
+            {
+                omitted.insert(source.clone(), block);
+            }
+        }
+        omitted
+    }
+
+    /// Adds the block at `position` of the item from `source`.
+    pub fn insert(&mut self, source: RequestSourceRef, position: usize) {
+        self.0.entry(source).or_default().insert(position);
+    }
+
+    /// Whether the body leaves out the block at `position` of the item from
+    /// `source`.
+    #[must_use]
+    pub fn contains(&self, source: &RequestSourceRef, position: usize) -> bool {
+        self.0
+            .get(source)
+            .is_some_and(|positions| positions.contains(&position))
+    }
 }
 
 /// Maps parts of a lowered body back to the request elements they came from.
 ///
 /// Each mapping names a location in the body by JSON Pointer (RFC 6901), such
-/// as `/messages/3/content/1`, and the [`SourceRef`] (and block, when the
+/// as `/messages/3/content/1`, and the [`RequestSourceRef`] (and block, when the
 /// mapping is for one block of an item) it came from. An element may map to
 /// several locations, and one location may hold blocks from several
 /// elements, each mapped separately.
@@ -337,7 +495,12 @@ impl SourceMap {
 
     /// Record that the body at `pointer` came from `source`, or from block
     /// `block` of it.
-    pub fn push(&mut self, pointer: impl Into<String>, source: SourceRef, block: Option<usize>) {
+    pub fn push(
+        &mut self,
+        pointer: impl Into<String>,
+        source: RequestSourceRef,
+        block: Option<usize>,
+    ) {
         self.mappings.push(SourceMapping {
             pointer: pointer.into(),
             source,
@@ -355,7 +518,7 @@ impl SourceMap {
     /// Link mapped capability sources to their logical tool names in sequence
     /// order. This works for inline declarations and fallback manuals alike.
     pub fn record_tool_loads(&mut self, request: &CanonicalRequest) {
-        let loads: std::collections::BTreeMap<_, _> = request
+        let loads: BTreeMap<_, _> = request
             .items
             .iter()
             .filter_map(|item| {
@@ -377,7 +540,10 @@ impl SourceMap {
     }
 
     /// Every mapping from `source`, in the order recorded.
-    pub fn locate<'a>(&'a self, source: &'a SourceRef) -> impl Iterator<Item = &'a SourceMapping> {
+    pub fn locate<'a>(
+        &'a self,
+        source: &'a RequestSourceRef,
+    ) -> impl Iterator<Item = &'a SourceMapping> {
         self.mappings
             .iter()
             .filter(move |mapping| &mapping.source == source)
@@ -390,7 +556,7 @@ pub struct SourceMapping {
     /// A JSON Pointer into the lowered body.
     pub pointer: String,
     /// The element the body part came from.
-    pub source: SourceRef,
+    pub source: RequestSourceRef,
     /// The block within that element's item, when the part is one block.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block: Option<usize>,
@@ -403,7 +569,7 @@ pub struct SourceMapping {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Transformation {
     /// The element that was changed.
-    pub source: SourceRef,
+    pub source: RequestSourceRef,
     /// The block within that element's item, when only one block changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block: Option<usize>,
@@ -451,32 +617,29 @@ pub enum Change {
     },
 }
 
-/// A secret value, such as an API key. Its `Debug` output hides the value.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Secret(String);
-
-impl Secret {
-    /// Wrap a secret.
+impl Change {
+    /// The omission of content in the format of another `provider`. `what`
+    /// names the content in words or as a block's
+    /// [`kind`](verona_content::block::ContentBlock::kind).
+    ///
+    /// ```
+    /// use verona_provider::adapter::Change;
+    ///
+    /// let omission = Change::other_provider(&"anthropic".into(), "server_tool_call");
+    /// let reason = "anthropic server tool call; only that provider can read it".into();
+    /// assert_eq!(omission, Change::Omitted { reason });
+    /// ```
     #[must_use]
-    pub fn new(value: impl Into<String>) -> Self {
-        Self(value.into())
-    }
-
-    /// The secret itself. Keep it out of logs.
-    #[must_use]
-    pub fn expose(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Debug for Secret {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Secret(..)")
+    pub fn other_provider(provider: &BindingNamespace, what: &str) -> Self {
+        let what = what.replace('_', " ");
+        Self::Omitted {
+            reason: format!("{provider} {what}; only that provider can read it"),
+        }
     }
 }
 
 /// Credentials for one request. The adapter decides how to present them.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Default)]
 pub enum Credentials {
     /// No credentials, for local servers that need none.
     #[default]
@@ -500,71 +663,25 @@ pub fn registration_fingerprint(
     let scope = adapter.deployment_scope()?;
     let (kind, secret) = match credential {
         Credentials::None => (b"none".as_slice(), ""),
-        Credentials::ApiKey(secret) => (b"api_key".as_slice(), secret.expose()),
-        Credentials::BearerToken(secret) => (b"bearer".as_slice(), secret.expose()),
+        Credentials::ApiKey(secret) => (b"api_key".as_slice(), secret.expose_secret()),
+        Credentials::BearerToken(secret) => (b"bearer".as_slice(), secret.expose_secret()),
     };
     let key = blake3::derive_key("Verona provider health registration v1", secret.as_bytes());
     let mut hash = blake3::Hasher::new_keyed(&key);
     let info = adapter.info();
-    for field in [session, kind, info.id.as_bytes(), info.version.as_bytes()]
-        .into_iter()
-        .chain(scope)
+    for field in [
+        session,
+        kind,
+        info.id.as_str().as_bytes(),
+        info.version.as_bytes(),
+    ]
+    .into_iter()
+    .chain(scope)
     {
         hash.update(&(field.len() as u64).to_le_bytes());
         hash.update(field);
     }
     Some(hash.finalize().to_hex().to_string())
-}
-
-/// Tells a stream to stop. Clones share one signal; cancelling is permanent.
-///
-/// ```
-/// use verona_provider::adapter::CancelToken;
-///
-/// let token = CancelToken::new();
-/// let watcher = token.clone();
-/// assert!(!watcher.is_cancelled());
-/// token.cancel();
-/// assert!(watcher.is_cancelled());
-/// futures::executor::block_on(watcher.cancelled()); // Returns at once.
-/// ```
-#[derive(Debug, Clone)]
-pub struct CancelToken {
-    signal: Arc<watch::Sender<bool>>,
-}
-
-impl CancelToken {
-    /// A token that has not been cancelled.
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            signal: Arc::new(watch::Sender::new(false)),
-        }
-    }
-
-    /// Cancel every clone of this token.
-    pub fn cancel(&self) {
-        self.signal.send_replace(true);
-    }
-
-    /// Whether the token has been cancelled.
-    #[must_use]
-    pub fn is_cancelled(&self) -> bool {
-        *self.signal.borrow()
-    }
-
-    /// Wait until the token is cancelled.
-    pub async fn cancelled(&self) {
-        let mut receiver = self.signal.subscribe();
-        // The sender lives as long as `self`, so waiting cannot fail.
-        let _ = receiver.wait_for(|cancelled| *cancelled).await;
-    }
-}
-
-impl Default for CancelToken {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 #[cfg(test)]
@@ -574,6 +691,14 @@ mod tests {
     use verona_content::item::{Item, Role};
 
     use crate::request::RequestItem;
+
+    #[test]
+    fn recorded_adapter_keeps_its_bytes() {
+        let old = r#"{"id":"azure.r.d","version":"1"}"#;
+        let adapter: AdapterInfo = serde_json::from_str(old).unwrap();
+        assert_eq!(adapter, AdapterInfo::new("azure.r.d", "1"));
+        assert_eq!(serde_json::to_string(&adapter).unwrap(), old);
+    }
 
     #[test]
     fn transformations_round_trip_flat() {
@@ -632,6 +757,50 @@ mod tests {
     }
 
     #[test]
+    fn only_a_block_that_the_body_lacks_is_omitted() {
+        let reason = || "sample".to_owned();
+        let changes = [
+            (Some(0), Change::OmittedBound),
+            (Some(1), Change::Omitted { reason: reason() }),
+            // The text of block 2 was sent without its citations.
+            (Some(2), Change::Omitted { reason: reason() }),
+            (Some(3), Change::Converted { reason: reason() }),
+            (
+                Some(4),
+                Change::Truncated {
+                    original_bytes: 2,
+                    kept_bytes: 1,
+                    reason: reason(),
+                },
+            ),
+            (Some(5), Change::CacheBreakpointDropped { reason: reason() }),
+            (None, Change::Omitted { reason: reason() }),
+        ];
+        let mut lowered = LoweredRequest::new(
+            AdapterInfo::new("test", "1"),
+            ModelId::new("m"),
+            "{}",
+            SourceMap::new(),
+        );
+        let push = |(block, change)| Transformation {
+            source: "e1".into(),
+            block,
+            change,
+        };
+        lowered.transformations = changes.map(push).into();
+        // A mapping of the whole item, or of another item, sends no block.
+        let map = &mut lowered.source_map;
+        map.push("/messages/0", "e1".into(), None);
+        map.push("/messages/0/content/0", "e1".into(), Some(2));
+        map.push("/messages/1/content/0", "e2".into(), Some(0));
+        let mut omitted = OmittedBlocks::default();
+        omitted.insert("e1".into(), 0);
+        omitted.insert("e1".into(), 1);
+        assert_eq!(lowered.omitted_blocks(), omitted);
+        assert!(!omitted.contains(&"e2".into(), 0));
+    }
+
+    #[test]
     fn source_maps_resolve_and_locate() {
         let mut map = SourceMap::new();
         map.push("/messages/0", "e1".into(), None);
@@ -645,7 +814,7 @@ mod tests {
             Some("e3")
         );
         assert!(map.resolve("/messages/9").is_none());
-        let e2 = SourceRef::new("e2");
+        let e2 = RequestSourceRef::new("e2");
         let pointers: Vec<_> = map.locate(&e2).map(|m| m.pointer.as_str()).collect();
         assert_eq!(pointers, ["/messages/1/content/0", "/messages/2/content/0"]);
 
@@ -676,24 +845,26 @@ mod tests {
         });
         assert_eq!(
             lowered.unaccounted_sources(&request),
-            [&SourceRef::new("e2")]
+            [&RequestSourceRef::new("e2")]
         );
     }
 
     #[test]
     fn secrets_stay_out_of_debug_output() {
-        let credentials = Credentials::ApiKey(Secret::new("sk-very-secret"));
-        let shown = format!("{credentials:?}");
-        assert!(!shown.contains("sk-very-secret"), "{shown}");
-        let Credentials::ApiKey(secret) = credentials else {
-            unreachable!()
-        };
-        assert_eq!(secret.expose(), "sk-very-secret");
+        for credentials in [
+            Credentials::ApiKey(Secret::new("sk-very-secret")),
+            Credentials::BearerToken(Secret::new("sk-very-secret")),
+        ] {
+            let shown = format!("{credentials:?}");
+            assert!(shown.contains(verona_types::secret::REDACTED));
+            assert!(!shown.contains("sk-very-secret"));
+        }
     }
 
     #[tokio::test]
+    #[expect(clippy::disallowed_methods, reason = "the test awaits the waiter")]
     async fn cancelling_wakes_a_waiting_task() {
-        let token = CancelToken::new();
+        let token = CancellationToken::new();
         let waiter = tokio::spawn({
             let token = token.clone();
             async move { token.cancelled().await }

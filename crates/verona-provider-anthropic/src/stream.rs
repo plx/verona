@@ -32,7 +32,7 @@
 //! | `message_delta` | [`Usage`](ProviderEvent::Usage); the stop reason is kept for `message_stop` |
 //! | `message_stop` | [`Stop`](ProviderEvent::Stop), with a refusal's `stop_details` |
 //! | `ping` | nothing |
-//! | `error` | a [`ProviderError`] by the error's `type` |
+//! | `error` | a [`ProviderError`], as for an error response (see [Failures](#failures)) |
 //! | any other event, block or delta type | [`Passthrough`](ProviderEvent::Passthrough) |
 //!
 //! Usage keeps the API's meanings: `input_tokens` counts input neither read
@@ -67,17 +67,16 @@
 //!
 //! # Failures
 //!
-//! An `error` event maps by its `type`: `overloaded_error` to
-//! [`Overloaded`](ProviderError::Overloaded), `rate_limit_error` to
-//! [`RateLimited`](ProviderError::RateLimited), the authentication,
-//! permission and billing errors to [`Auth`](ProviderError::Auth),
-//! `invalid_request_error`, `not_found_error` and `request_too_large` to
-//! [`InvalidRequest`](ProviderError::InvalidRequest), and anything else to
-//! [`Server`](ProviderError::Server). A stream that breaks the Messages
-//! protocol, such as a delta for a block that never started, fails as
-//! [`Server`](ProviderError::Server) with the code [`MALFORMED_STREAM`]. A
-//! stream that ends before `message_stop` fails as
-//! [`Network`](ProviderError::Network).
+//! An `error` event maps with the same table as an error response,
+//! described in [`crate::error`]: by its `type`, and for an
+//! `invalid_request_error`, by whether its message says the prompt is too
+//! long. The event has no HTTP status, so a type the table does not know is
+//! [`Server`](ProviderError::Server). Its [`ErrorDetail`] takes its code the
+//! same way too, and its request id from the event's own `request_id`
+//! ahead of the response headers. A stream that breaks the Messages
+//! protocol, such as a delta for a block that never started, fails as a
+//! [`malformed_stream`](ProviderError::malformed_stream). A stream that ends
+//! before `message_stop` fails as [`Network`](ProviderError::Network).
 //!
 //! [`StreamDecoder::into_stream`] ends after the first failure. A failure
 //! after it has yielded events becomes
@@ -86,8 +85,8 @@
 //!
 //! ```
 //! use futures::{StreamExt, executor::block_on, stream};
+//! use tokio_util::sync::CancellationToken;
 //! use verona_content::block::ContentBlock;
-//! use verona_provider::adapter::CancelToken;
 //! use verona_provider::error::ProviderError;
 //! use verona_provider::event::{ResponseAccumulator, StopReason};
 //! use verona_provider_anthropic::stream::StreamDecoder;
@@ -108,7 +107,7 @@
 //!     "\n\n",
 //! );
 //! let chunks = stream::iter([Ok::<_, ProviderError>(body.as_bytes())]);
-//! let events = StreamDecoder::new().into_stream(chunks, CancelToken::new());
+//! let events = StreamDecoder::new().into_stream(chunks, CancellationToken::new());
 //!
 //! let mut accumulator = ResponseAccumulator::new();
 //! for event in block_on(events.collect::<Vec<_>>()) {
@@ -118,7 +117,7 @@
 //! assert!(response.is_complete());
 //! assert_eq!(response.blocks, [ContentBlock::text("Hello!")]);
 //! assert_eq!(response.stop, Some(StopReason::EndTurn));
-//! assert_eq!(response.usage.output_tokens, Some(15));
+//! assert_eq!(response.usage.output_tokens, Some(verona_types::BilledTokens::new(15)));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
@@ -129,22 +128,21 @@ use futures::stream::Stream;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
+use tokio_util::sync::CancellationToken;
 use verona_content::block::{
     Citation, CitationRange, CitationTarget, ContentBlock, NativePayload, OpaqueBlock,
     ProviderBinding, RangeUnit, ReasoningBlock, ServerToolCallBlock, ServerToolResultBlock,
     TextBlock, ToolCallBlock, ToolCaller,
 };
-use verona_provider::adapter::{CancelToken, ProviderStream};
+use verona_provider::adapter::ProviderStream;
 use verona_provider::error::{ErrorDetail, EventSequenceError, ProviderError};
 use verona_provider::event::{Delta, ProviderEvent, RawEvent, StopReason, Usage};
 use verona_provider::sse::{SseDecoder, SseEvent, decoded_stream};
+use verona_types::{
+    ANTHROPIC_NAMESPACE, BilledTokens, BlockIndex, ModelId, ProviderRequestId, ServerToolCallId,
+};
 
-/// The provider name on passthrough events, bindings and native payloads.
-const PROVIDER: &str = "anthropic";
-
-/// The [`ErrorDetail::code`] of a failure caused by a stream that breaks the
-/// Messages protocol, such as a delta for a block that never started.
-pub const MALFORMED_STREAM: &str = "malformed_stream";
+use crate::error::{AnthropicErrorType, Class, classify, error_code};
 
 /// Decodes the events of one streamed Messages response.
 ///
@@ -159,12 +157,13 @@ pub const MALFORMED_STREAM: &str = "malformed_stream";
 #[derive(Debug, Clone, Default)]
 pub struct StreamDecoder {
     /// The request id from the response headers, for errors.
-    request_id: Option<String>,
+    request_id: Option<ProviderRequestId>,
     phase: Phase,
-    /// The blocks started so far, by the API's index.
+    /// The blocks started so far, by the API's own index: the wire index,
+    /// which counts unknown blocks too and is never a block index.
     blocks: HashMap<u64, Slot>,
-    /// The canonical index of the next mapped block.
-    next_index: usize,
+    /// The block index of the next mapped block.
+    next_index: BlockIndex,
     /// The latest stop reason the API reported.
     stop: Option<StopReason>,
 }
@@ -195,8 +194,8 @@ struct Slot {
 enum Target {
     /// A canonical block.
     Block {
-        /// Its canonical index.
-        index: usize,
+        /// Its block index.
+        index: BlockIndex,
         /// The deltas it takes.
         accepts: Accepts,
     },
@@ -265,15 +264,20 @@ impl StreamDecoder {
     }
 
     /// Record the request id from the response headers, so that errors carry
-    /// it. An `error` event's own `request_id` takes precedence.
+    /// it. An `error` event's own `request_id` takes precedence when it is
+    /// not empty.
     #[must_use]
-    pub fn with_request_id(mut self, request_id: Option<String>) -> Self {
+    pub fn with_request_id(mut self, request_id: Option<ProviderRequestId>) -> Self {
         self.request_id = request_id;
         self
     }
 
     /// Whether `message_stop` has been decoded, so the response is complete.
     #[must_use]
+    #[expect(
+        clippy::same_name_method,
+        reason = "the SseDecoder impl forwards here, so callers that drive the decoder frame by frame need not import the trait"
+    )]
     pub fn is_finished(&self) -> bool {
         self.phase == Phase::Finished
     }
@@ -285,10 +289,14 @@ impl StreamDecoder {
     ///
     /// # Errors
     ///
-    /// For an `error` event, a [`ProviderError`] chosen by the error's
-    /// `type`. For an event that breaks the Messages protocol, or any event
-    /// after `message_stop` or an earlier error, [`ProviderError::Server`]
-    /// with the code [`MALFORMED_STREAM`].
+    /// For an `error` event, the [`ProviderError`] it reports, mapped as
+    /// [Failures](self#failures) describes. For an event that breaks the
+    /// Messages protocol, or any event after `message_stop` or an earlier
+    /// error, a [`ProviderError::malformed_stream`].
+    #[expect(
+        clippy::same_name_method,
+        reason = "the SseDecoder impl forwards here, so callers that drive the decoder frame by frame need not import the trait"
+    )]
     pub fn decode(&mut self, event: &SseEvent) -> Result<Vec<ProviderEvent>, ProviderError> {
         let decoded = self.decode_event(event);
         if decoded.is_err() {
@@ -303,6 +311,10 @@ impl StreamDecoder {
     ///
     /// [`ProviderError::Network`] unless `message_stop` was decoded, because
     /// the response was cut short.
+    #[expect(
+        clippy::same_name_method,
+        reason = "the SseDecoder impl forwards here, so callers that drive the decoder frame by frame need not import the trait"
+    )]
     pub fn finish(&mut self) -> Result<(), ProviderError> {
         let message = match self.phase {
             Phase::Finished => return Ok(()),
@@ -310,7 +322,13 @@ impl StreamDecoder {
             Phase::Open | Phase::Failed => "the stream ended before the message stopped",
         };
         self.phase = Phase::Failed;
-        Err(ProviderError::Network(self.detail(message, None)))
+        Err(ProviderError::Network {
+            detail: ErrorDetail {
+                request_id: self.request_id.clone(),
+                ..ErrorDetail::new(message)
+            },
+            should_retry: None,
+        })
     }
 
     /// Decode a response body into a stream that keeps the
@@ -325,7 +343,7 @@ impl StreamDecoder {
     /// is yielded as [`ProviderError::StreamInterrupted`] carrying everything
     /// decoded so far, and a body that ends before `message_stop` counts as
     /// such a failure.
-    pub fn into_stream<S, B>(self, chunks: S, cancel: CancelToken) -> ProviderStream
+    pub fn into_stream<S, B>(self, chunks: S, cancel: CancellationToken) -> ProviderStream
     where
         S: Stream<Item = Result<B, ProviderError>> + Send + 'static,
         B: AsRef<[u8]> + Send + 'static,
@@ -393,7 +411,7 @@ impl StreamDecoder {
         let message = start.message;
         events.push(ProviderEvent::ResponseStart {
             response_id: message.id,
-            model: message.model,
+            model: message.model.map(ModelId::from),
         });
         let mut lossless = only_known(&start.extra, &["type"])
             && only_known(&message.extra, &["type", "role"])
@@ -416,17 +434,26 @@ impl StreamDecoder {
     ) -> Result<bool, ProviderError> {
         self.require_open("content_block_start")?;
         let start: WireBlockStart = self.parse(data, "content_block_start")?;
-        if self.blocks.contains_key(&start.index) {
-            return Err(self.malformed(format_args!("block {} started twice", start.index)));
+        if self.blocks.contains_key(&start.wire_index) {
+            return Err(self.malformed(format_args!("block {} started twice", start.wire_index)));
         }
         let decoded = decode_block(&start.content_block).map_err(|error| {
-            self.malformed(format_args!("block {} is not valid: {error}", start.index))
+            self.malformed(format_args!(
+                "block {} is not valid: {error}",
+                start.wire_index
+            ))
         })?;
         let mut lossless = only_known(&start.extra, &["type"]);
         let target = if let Some(decoded) = decoded {
             lossless &= decoded.lossless;
             let index = self.next_index;
-            self.next_index += 1;
+            let Some(next) = index.checked_next() else {
+                return Err(self.malformed(format_args!(
+                    "too many blocks: no block index is left for block {}",
+                    start.wire_index
+                )));
+            };
+            self.next_index = next;
             events.push(ProviderEvent::BlockStart {
                 index,
                 block: decoded.block,
@@ -441,7 +468,7 @@ impl StreamDecoder {
             Target::Raw
         };
         self.blocks.insert(
-            start.index,
+            start.wire_index,
             Slot {
                 target,
                 stopped: false,
@@ -458,7 +485,7 @@ impl StreamDecoder {
         self.require_open("content_block_delta")?;
         let event: WireBlockDelta = self.parse(data, "content_block_delta")?;
         let Target::Block { index, accepts } =
-            self.open_block(event.index, "content_block_delta", false)?
+            self.open_block(event.wire_index, "content_block_delta", false)?
         else {
             return Ok(false);
         };
@@ -475,7 +502,7 @@ impl StreamDecoder {
             return Err(self.malformed(format_args!(
                 "a {kind} arrived for {} block {}",
                 accepts.block(),
-                event.index
+                event.wire_index
             )));
         }
         let mut wire: WireDelta = self.parse(&event.delta, kind)?;
@@ -497,7 +524,7 @@ impl StreamDecoder {
         let Some(delta) = delta else {
             return Err(self.malformed(format_args!(
                 "a {kind} for block {} has no content",
-                event.index
+                event.wire_index
             )));
         };
         events.push(ProviderEvent::BlockDelta { index, delta });
@@ -512,7 +539,7 @@ impl StreamDecoder {
         self.require_open("content_block_stop")?;
         let stop: WireBlockStop = self.parse(data, "content_block_stop")?;
         let Target::Block { index, .. } =
-            self.open_block(stop.index, "content_block_stop", true)?
+            self.open_block(stop.wire_index, "content_block_stop", true)?
         else {
             return Ok(false);
         };
@@ -548,7 +575,7 @@ impl StreamDecoder {
             .blocks
             .iter()
             .filter(|(_, slot)| matches!(slot.target, Target::Block { .. }) && !slot.stopped)
-            .map(|(index, _)| *index)
+            .map(|(wire_index, _)| *wire_index)
             .collect();
         if !open.is_empty() {
             open.sort_unstable();
@@ -592,8 +619,13 @@ impl StreamDecoder {
 
     /// The target of a started block that has not stopped, stopping it if
     /// `stop` is set.
-    fn open_block(&mut self, index: u64, event: &str, stop: bool) -> Result<Target, ProviderError> {
-        let problem = match self.blocks.get_mut(&index) {
+    fn open_block(
+        &mut self,
+        wire_index: u64,
+        event: &str,
+        stop: bool,
+    ) -> Result<Target, ProviderError> {
+        let problem = match self.blocks.get_mut(&wire_index) {
             Some(slot) if !slot.stopped => {
                 slot.stopped |= stop;
                 return Ok(slot.target);
@@ -602,7 +634,7 @@ impl StreamDecoder {
             None => "never started",
         };
         Err(self.malformed(format_args!(
-            "{event} arrived for block {index}, which {problem}"
+            "{event} arrived for block {wire_index}, which {problem}"
         )))
     }
 
@@ -612,58 +644,42 @@ impl StreamDecoder {
     }
 
     fn malformed(&self, message: impl fmt::Display) -> ProviderError {
-        ProviderError::Server(self.detail(
+        ProviderError::malformed_stream(
             format!("malformed Anthropic stream: {message}"),
-            Some(MALFORMED_STREAM.to_owned()),
-        ))
+            self.request_id.clone(),
+        )
     }
 
-    fn detail(&self, message: impl Into<String>, code: Option<String>) -> ErrorDetail {
-        ErrorDetail {
-            message: message.into(),
-            status: None,
-            code,
-            request_id: self.request_id.clone(),
-        }
-    }
-
-    /// The error an `error` event reports.
+    /// The error an `error` event reports, mapped and detailed as
+    /// [`map_status_error`](crate::error::map_status_error) does for an error
+    /// response, without a status. A missing message gets a placeholder.
     fn api_error(&self, data: &Value) -> ProviderError {
-        let error = data.get("error");
-        let kind = error
-            .and_then(|error| error.get("type"))
-            .and_then(Value::as_str);
-        let message = error
-            .and_then(|error| error.get("message"))
+        let field = |name: &str| data.get("error").and_then(|object| object.get(name));
+        let kind = field("type").and_then(Value::as_str);
+        let message = field("message")
             .and_then(Value::as_str)
             .unwrap_or("the stream reported an error without a message");
-        let mut detail = self.detail(message, kind.map(str::to_owned));
-        if let Some(request_id) = data.get("request_id").and_then(Value::as_str) {
-            detail.request_id = Some(request_id.to_owned());
-        }
-        match kind {
-            Some("overloaded_error") => ProviderError::Overloaded {
-                detail,
-                retry_after: None,
-            },
-            Some("rate_limit_error") => ProviderError::RateLimited {
-                detail,
-                retry_after: None,
-            },
-            Some("authentication_error" | "permission_error" | "billing_error") => {
-                ProviderError::Auth(detail)
-            }
-            Some("invalid_request_error" | "not_found_error" | "request_too_large") => {
-                ProviderError::InvalidRequest(detail)
-            }
-            _ => ProviderError::Server(detail),
-        }
+        let class = classify(kind.map(AnthropicErrorType::parse), None, message);
+        let request_id = data
+            .get("request_id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(ProviderRequestId::from)
+            .or_else(|| self.request_id.clone());
+        let detail = ErrorDetail {
+            message: message.to_owned(),
+            status: None,
+            code: error_code(kind, field("details"), message).map(str::to_owned),
+            request_id,
+        };
+        class.unwrap_or(Class::Server).error(detail, None, None)
     }
 }
 
+// jscpd:ignore-start each adapter's decoder forwards SseDecoder to its own methods, #724
 impl SseDecoder for StreamDecoder {
-    fn decode(&mut self, event: &SseEvent) -> Result<Vec<ProviderEvent>, ProviderError> {
-        self.decode(event)
+    fn decode(&mut self, frame: &SseEvent) -> Result<Vec<ProviderEvent>, ProviderError> {
+        self.decode(frame)
     }
     fn finish(&mut self) -> Result<(), ProviderError> {
         self.finish()
@@ -671,15 +687,16 @@ impl SseDecoder for StreamDecoder {
     fn is_finished(&self) -> bool {
         self.is_finished()
     }
-    fn sequence_error(&self, err: EventSequenceError) -> ProviderError {
-        self.malformed(err)
+    fn sequence_error(&self, error: EventSequenceError) -> ProviderError {
+        self.malformed(error)
     }
 }
+// jscpd:ignore-end
 
 /// A stream event kept verbatim.
 fn raw(event: &SseEvent, data: Value) -> ProviderEvent {
     ProviderEvent::Passthrough(RawEvent {
-        provider: PROVIDER.to_owned(),
+        provider: ANTHROPIC_NAMESPACE.clone(),
         event_type: Some(event.event.clone()),
         data,
     })
@@ -732,13 +749,13 @@ fn usage(wire: WireUsage) -> (Usage, bool) {
         }
     }
     let usage = Usage {
-        input_tokens: wire.input_tokens,
-        output_tokens: wire.output_tokens,
-        cache_read_tokens: wire.cache_read_input_tokens,
-        cache_write_tokens: wire.cache_creation_input_tokens,
-        reasoning_tokens,
-        cache_write_default_ttl_tokens: default_ttl,
-        cache_write_extended_ttl_tokens: extended_ttl,
+        input_tokens: wire.input_tokens.map(BilledTokens::new),
+        output_tokens: wire.output_tokens.map(BilledTokens::new),
+        cache_read_tokens: wire.cache_read_input_tokens.map(BilledTokens::new),
+        cache_write_tokens: wire.cache_creation_input_tokens.map(BilledTokens::new),
+        reasoning_tokens: reasoning_tokens.map(BilledTokens::new),
+        cache_write_default_ttl_tokens: default_ttl.map(BilledTokens::new),
+        cache_write_extended_ttl_tokens: extended_ttl.map(BilledTokens::new),
         server_tool_requests,
         service_tier: wire.service_tier,
         speed: wire.speed,
@@ -807,7 +824,7 @@ fn caller(wire: Option<Value>) -> (Option<ToolCaller>, bool) {
         (_, Some(call_id)) => (
             Some(ToolCaller {
                 tool_type: wire.kind,
-                call_id,
+                call_id: ServerToolCallId::new(call_id),
             }),
             lossless,
         ),
@@ -842,6 +859,7 @@ fn decode_block(raw: &Value) -> Result<Option<DecodedBlock>, serde_json::Error> 
                         .into_iter()
                         .map(citation)
                         .collect(),
+                    native: None,
                 }
                 .into(),
                 accepts: Accepts::Text,
@@ -854,7 +872,7 @@ fn decode_block(raw: &Value) -> Result<Option<DecodedBlock>, serde_json::Error> 
                 block: ReasoningBlock {
                     text: thinking.thinking,
                     signature: thinking.signature.filter(|signature| !signature.is_empty()),
-                    binding: Some(ProviderBinding::provider(PROVIDER)),
+                    binding: Some(ProviderBinding::provider(ANTHROPIC_NAMESPACE.clone())),
                     ..ReasoningBlock::default()
                 }
                 .into(),
@@ -864,16 +882,16 @@ fn decode_block(raw: &Value) -> Result<Option<DecodedBlock>, serde_json::Error> 
         }
         "redacted_thinking" => DecodedBlock {
             block: OpaqueBlock {
-                provider: PROVIDER.to_owned(),
+                provider: ANTHROPIC_NAMESPACE.clone(),
                 raw: raw.clone(),
-                binding: Some(ProviderBinding::provider(PROVIDER)),
+                binding: Some(ProviderBinding::provider(ANTHROPIC_NAMESPACE.clone())),
             }
             .into(),
             accepts: Accepts::Nothing,
             lossless: true,
         },
         "container_upload" | "fallback" => DecodedBlock {
-            block: OpaqueBlock::new(PROVIDER, raw.clone()).into(),
+            block: OpaqueBlock::new(ANTHROPIC_NAMESPACE.clone(), raw.clone()).into(),
             accepts: Accepts::Nothing,
             lossless: true,
         },
@@ -901,9 +919,9 @@ fn decode_block(raw: &Value) -> Result<Option<DecodedBlock>, serde_json::Error> 
                     && call.toolset_name.is_none()
                     && only_known(&call.extra, &["type"]),
                 block: ServerToolCallBlock {
-                    provider: PROVIDER.to_owned(),
-                    id: call.id,
-                    name: call.name,
+                    provider: ANTHROPIC_NAMESPACE.clone(),
+                    id: ServerToolCallId::new(call.id),
+                    name: call.name.into(),
                     input: call.input,
                     caller,
                 }
@@ -917,8 +935,8 @@ fn decode_block(raw: &Value) -> Result<Option<DecodedBlock>, serde_json::Error> 
             DecodedBlock {
                 lossless: known && only_known(&result.extra, &["type"]),
                 block: ServerToolResultBlock {
-                    provider: PROVIDER.to_owned(),
-                    call_id: result.tool_use_id,
+                    provider: ANTHROPIC_NAMESPACE.clone(),
+                    call_id: ServerToolCallId::new(result.tool_use_id),
                     result_type: kind.to_owned(),
                     content: result.content,
                     caller,
@@ -972,7 +990,7 @@ fn citation(native: Value) -> Citation {
         cited_text: text("cited_text"),
         title,
         native: Some(NativePayload {
-            provider: PROVIDER.to_owned(),
+            provider: ANTHROPIC_NAMESPACE.clone(),
             value: native,
         }),
     }
@@ -1039,7 +1057,9 @@ struct WireOutputDetails {
 
 #[derive(Debug, Deserialize)]
 struct WireBlockStart {
-    index: u64,
+    /// The API's index of the block, a wire index.
+    #[serde(rename = "index")]
+    wire_index: u64,
     content_block: Value,
     #[serde(flatten)]
     extra: Extra,
@@ -1047,7 +1067,9 @@ struct WireBlockStart {
 
 #[derive(Debug, Deserialize)]
 struct WireBlockDelta {
-    index: u64,
+    /// The API's index of the block, a wire index.
+    #[serde(rename = "index")]
+    wire_index: u64,
     delta: Value,
     #[serde(flatten)]
     extra: Extra,
@@ -1055,7 +1077,9 @@ struct WireBlockDelta {
 
 #[derive(Debug, Deserialize)]
 struct WireBlockStop {
-    index: u64,
+    /// The API's index of the block, a wire index.
+    #[serde(rename = "index")]
+    wire_index: u64,
     #[serde(flatten)]
     extra: Extra,
 }
@@ -1174,8 +1198,9 @@ mod tests {
     //! `<name>.sse`:
     //!
     //! - `<name>.json` is the golden decoding: the events, and the error the
-    //!   stream ended with, if any. Run the tests with `UPDATE_GOLDEN=1` set
-    //!   to rewrite the goldens, and review the diff.
+    //!   stream ended with, if any. Run the tests with
+    //!   `VERONA_UPDATE_STREAM_GOLDENS=1` set to rewrite the goldens, and
+    //!   review the diff.
     //! - `<name>.message.json`, when present, is the equivalent non-streaming
     //!   response.
     //!
@@ -1192,7 +1217,9 @@ mod tests {
     use futures::stream;
     use serde::Serialize;
     use serde_json::json;
+    use verona_provider::error::MALFORMED_STREAM;
     use verona_provider::event::{DecodedResponse, ResponseAccumulator};
+    use verona_types::error::ErrorChain;
 
     use super::*;
 
@@ -1251,7 +1278,8 @@ mod tests {
             .chunks(chunk.max(1))
             .map(|chunk| Ok(chunk.to_vec()))
             .collect();
-        let events = StreamDecoder::new().into_stream(stream::iter(chunks), CancelToken::new());
+        let events =
+            StreamDecoder::new().into_stream(stream::iter(chunks), CancellationToken::new());
         outcome(block_on(events.collect()))
     }
 
@@ -1277,13 +1305,13 @@ mod tests {
 
     #[test]
     fn fixtures_decode_to_golden_events() {
-        let update = std::env::var_os("UPDATE_GOLDEN").is_some();
+        let update = verona_testkit::env::flag("VERONA_UPDATE_STREAM_GOLDENS");
         for name in fixture_names() {
             let body = body(&name);
             let (events, error) = run(&body, body.len());
             let actual = Golden {
                 events,
-                error: error.as_ref().map(ToString::to_string),
+                error: error.as_ref().map(|e| ErrorChain::new(e).to_string()),
             };
             let path = fixture_dir().join(format!("{name}.json"));
             if update {
@@ -1291,10 +1319,14 @@ mod tests {
                 json.push('\n');
                 fs::write(&path, json).expect("write golden");
             }
-            let golden = fs::read_to_string(&path)
-                .unwrap_or_else(|_| panic!("{name} has no golden; run with UPDATE_GOLDEN=1"));
+            let golden = fs::read_to_string(&path).unwrap_or_else(|_| {
+                panic!("{name} has no golden; run with VERONA_UPDATE_STREAM_GOLDENS=1")
+            });
             let expected: Golden = serde_json::from_str(&golden).expect("golden JSON");
-            assert_eq!(actual, expected, "{name}");
+            assert_eq!(
+                actual, expected,
+                "{name}; run with VERONA_UPDATE_STREAM_GOLDENS=1 to rewrite the golden"
+            );
 
             // An interruption carries exactly what was yielded.
             if let Some(ProviderError::StreamInterrupted { decoded, .. }) = &error {
@@ -1306,7 +1338,7 @@ mod tests {
                 let (events, error) = run(&body, chunk);
                 assert_eq!(events, actual.events, "{name} in {chunk}-byte chunks");
                 assert_eq!(
-                    error.as_ref().map(ToString::to_string),
+                    error.as_ref().map(|e| ErrorChain::new(e).to_string()),
                     actual.error,
                     "{name} in {chunk}-byte chunks"
                 );
@@ -1343,8 +1375,8 @@ mod tests {
                 "{name}"
             );
             assert_eq!(
-                streamed.model.as_deref(),
-                message["model"].as_str(),
+                streamed.model,
+                message["model"].as_str().map(ModelId::from),
                 "{name}"
             );
             let (stop, _) = stop(
@@ -1373,7 +1405,7 @@ mod tests {
                 let error = error.unwrap_or_else(|| panic!("{name} cut at {cut} did not fail"));
                 if events.is_empty() {
                     assert!(
-                        matches!(error, ProviderError::Network(_)),
+                        matches!(error, ProviderError::Network { .. }),
                         "{name} cut at {cut}: {error}"
                     );
                     continue;
@@ -1382,7 +1414,7 @@ mod tests {
                     panic!("{name} cut at {cut}: {error}");
                 };
                 assert!(
-                    matches!(*cause, ProviderError::Network(_)),
+                    matches!(*cause, ProviderError::Network { .. }),
                     "{name} cut at {cut}: {cause}"
                 );
                 assert_eq!(*decoded, accumulate(&events), "{name} cut at {cut}");
@@ -1400,7 +1432,7 @@ mod tests {
             .iter()
             .filter_map(|event| match event {
                 ProviderEvent::Passthrough(raw) => {
-                    assert_eq!(raw.provider, "anthropic");
+                    assert_eq!(raw.provider, *ANTHROPIC_NAMESPACE);
                     Some((raw.event_type.as_deref().expect("event type"), &raw.data))
                 }
                 _ => None,
@@ -1498,7 +1530,7 @@ mod tests {
                 }
                 .into(),
                 &ServerToolCallBlock {
-                    provider: PROVIDER.into(),
+                    provider: ANTHROPIC_NAMESPACE.clone(),
                     id: "srvtoolu_2".into(),
                     name: "web_search".into(),
                     input: json!({}),
@@ -1506,7 +1538,7 @@ mod tests {
                 }
                 .into(),
                 &ServerToolResultBlock {
-                    provider: PROVIDER.into(),
+                    provider: ANTHROPIC_NAMESPACE.clone(),
                     call_id: "srvtoolu_2".into(),
                     result_type: "web_search_tool_result".into(),
                     content: json!([]),
@@ -1544,7 +1576,7 @@ mod tests {
         assert_eq!(raws[3].data["delta"]["stop_details"]["category"], "cyber");
         // The canonical events still carry what they can.
         assert!(events.contains(&ProviderEvent::BlockStart {
-            index: 0,
+            index: BlockIndex::FIRST,
             block: ToolCallBlock::new("toolu_1", "read", json!({})).into(),
         }));
         assert!(events.iter().any(|event| matches!(
@@ -1627,21 +1659,24 @@ mod tests {
         assert_eq!(
             response.usage,
             Usage {
-                input_tokens: Some(18),
-                output_tokens: Some(64),
-                cache_read_tokens: Some(3400),
-                cache_write_tokens: Some(1200),
-                cache_write_default_ttl_tokens: Some(1200),
-                cache_write_extended_ttl_tokens: Some(0),
+                input_tokens: Some(BilledTokens::new(18)),
+                output_tokens: Some(BilledTokens::new(64)),
+                cache_read_tokens: Some(BilledTokens::new(3400)),
+                cache_write_tokens: Some(BilledTokens::new(1200)),
+                cache_write_default_ttl_tokens: Some(BilledTokens::new(1200)),
+                cache_write_extended_ttl_tokens: Some(BilledTokens::ZERO),
                 service_tier: Some("standard".into()),
                 ..Usage::default()
             }
         );
-        assert_eq!(response.usage.total_input_tokens(), 4618);
+        assert_eq!(response.usage.total_input_tokens(), BilledTokens::new(4618));
 
         let response = accumulate(&body_events("redacted_thinking"));
-        assert_eq!(response.usage.reasoning_tokens, Some(120));
-        assert_eq!(response.usage.output_tokens, Some(187));
+        assert_eq!(
+            response.usage.reasoning_tokens,
+            Some(BilledTokens::new(120))
+        );
+        assert_eq!(response.usage.output_tokens, Some(BilledTokens::new(187)));
     }
 
     /// A body with no blocks that stops for `reason`.
@@ -1725,31 +1760,58 @@ mod tests {
 
     #[test]
     fn an_error_event_maps_by_its_type() {
-        let cases: [(&str, Expect); 9] = [
-            ("overloaded_error", |e| {
+        let cases: [(&str, &str, Expect); 14] = [
+            ("overloaded_error", "nope", |e| {
                 matches!(e, ProviderError::Overloaded { .. })
             }),
-            ("rate_limit_error", |e| {
+            ("rate_limit_error", "nope", |e| {
                 matches!(e, ProviderError::RateLimited { .. })
             }),
-            ("authentication_error", |e| {
+            ("authentication_error", "nope", |e| {
                 matches!(e, ProviderError::Auth(_))
             }),
-            ("permission_error", |e| matches!(e, ProviderError::Auth(_))),
-            ("billing_error", |e| matches!(e, ProviderError::Auth(_))),
-            ("invalid_request_error", |e| {
+            ("permission_error", "nope", |e| {
+                matches!(e, ProviderError::Auth(_))
+            }),
+            ("billing_error", "nope", |e| {
+                matches!(e, ProviderError::Auth(_))
+            }),
+            ("invalid_request_error", "nope", |e| {
                 matches!(e, ProviderError::InvalidRequest(_))
             }),
-            ("request_too_large", |e| {
+            (
+                "invalid_request_error",
+                "Prompt is too long: 1000001 tokens > 1000000 maximum",
+                |e| matches!(e, ProviderError::ContextTooLong(_)),
+            ),
+            ("not_found_error", "nope", |e| {
                 matches!(e, ProviderError::InvalidRequest(_))
             }),
-            ("api_error", |e| matches!(e, ProviderError::Server(_))),
-            ("a_future_error", |e| matches!(e, ProviderError::Server(_))),
+            ("request_too_large", "nope", |e| {
+                matches!(e, ProviderError::InvalidRequest(_))
+            }),
+            ("conflict_error", "nope", |e| {
+                matches!(e, ProviderError::Server { .. })
+            }),
+            ("api_error", "nope", |e| {
+                matches!(e, ProviderError::Server { .. })
+            }),
+            ("timeout_error", "nope", |e| {
+                matches!(e, ProviderError::Server { .. })
+            }),
+            ("a_future_error", "nope", |e| {
+                matches!(e, ProviderError::Server { .. })
+            }),
+            // Without a status, an unknown type is a server error even when
+            // the message mentions the prompt's length.
+            ("a_future_error", "prompt is too long", |e| {
+                matches!(e, ProviderError::Server { .. })
+            }),
         ];
-        for (kind, expected) in cases {
+        for (kind, message, expected) in cases {
             let event = format!(
                 "event: error\ndata: {}\n\n",
-                json!({"type": "error", "error": {"type": kind, "message": "nope"}})
+                json!({"type": "error", "error": {"type": kind, "message": message}})
             );
 
             // Before any event, the error comes alone.
@@ -1758,8 +1820,9 @@ mod tests {
             let error = error.expect("an error");
             assert!(expected(&error), "{kind}: {error:?}");
             let detail = error.detail().expect("a detail");
-            assert_eq!(detail.message, "nope");
+            assert_eq!(detail.message, message);
             assert_eq!(detail.code.as_deref(), Some(kind));
+            assert_eq!(detail.status, None);
 
             // After events, it interrupts them.
             let (events, error) = run_text(&format!("{STARTED}{event}"));
@@ -1769,8 +1832,45 @@ mod tests {
             };
             assert!(expected(&cause), "{kind}: {cause:?}");
             assert_eq!(decoded.blocks, [ContentBlock::text("Hi")]);
-            assert_eq!(decoded.incomplete, [0]);
+            assert_eq!(decoded.incomplete, [BlockIndex::FIRST]);
         }
+    }
+
+    #[test]
+    fn a_block_past_the_last_block_index_is_malformed() {
+        let mut decoder = StreamDecoder::new();
+        decoder.decode(&message_start()).expect("a valid start");
+        decoder.next_index = BlockIndex::new(u32::MAX - 1);
+        let text = json!({"type": "text", "text": ""});
+        assert_eq!(
+            decoder
+                .decode(&block_start(0, &text))
+                .expect("a valid block"),
+            [ProviderEvent::BlockStart {
+                index: BlockIndex::new(u32::MAX - 1),
+                block: ContentBlock::text(""),
+            }]
+        );
+        let error = decoder
+            .decode(&block_start(1, &text))
+            .expect_err("no block index is left");
+        let detail = error.detail().expect("a detail");
+        assert_eq!(detail.code.as_deref(), Some(MALFORMED_STREAM));
+        assert!(detail.message.contains("too many blocks"), "{detail:?}");
+    }
+
+    #[test]
+    fn an_error_event_without_a_message_or_type_still_fails() {
+        let error = run_text("event: error\ndata: {\"type\":\"error\"}\n\n")
+            .1
+            .expect("an error");
+        assert!(matches!(error, ProviderError::Server { .. }), "{error:?}");
+        let detail = error.detail().expect("a detail");
+        assert_eq!(
+            detail.message,
+            "the stream reported an error without a message"
+        );
+        assert_eq!(detail.code, None);
     }
 
     #[test]
@@ -1784,32 +1884,45 @@ mod tests {
             let chunks = stream::iter([Ok::<_, ProviderError>(body.as_bytes().to_vec())]);
             let events = StreamDecoder::new()
                 .with_request_id(Some("req_header".into()))
-                .into_stream(chunks, CancelToken::new());
+                .into_stream(chunks, CancellationToken::new());
             outcome(block_on(events.collect())).1.expect("an error")
         };
         // The event's own id wins over the header's.
         let error = decode(error_event);
         assert_eq!(
-            error.detail().and_then(|d| d.request_id.as_deref()),
-            Some("req_event")
+            error.detail().and_then(|d| d.request_id.as_ref()),
+            Some(&"req_event".into())
+        );
+        // An empty id in the event falls back to the header's.
+        let error = decode(concat!(
+            "event: error\n",
+            r#"data: {"type":"error","error":{"type":"api_error","message":"boom"},"request_id":""}"#,
+            "\n\n",
+        ));
+        assert_eq!(
+            error.detail().and_then(|d| d.request_id.as_ref()),
+            Some(&"req_header".into())
         );
         // A cut-short body reports the header's id.
         let error = decode(STARTED);
         assert_eq!(
-            error.detail().and_then(|d| d.request_id.as_deref()),
-            Some("req_header")
+            error.detail().and_then(|d| d.request_id.as_ref()),
+            Some(&"req_header".into())
         );
     }
 
     #[test]
     fn a_transport_failure_interrupts_and_ends_the_stream() {
-        let failure = ProviderError::Network(ErrorDetail::new("connection reset"));
+        let failure = ProviderError::Network {
+            detail: ErrorDetail::new("connection reset"),
+            should_retry: None,
+        };
         let chunks = stream::iter([
             Ok(STARTED.as_bytes().to_vec()),
             Err(failure.clone()),
             Ok(b"event: ping\ndata: {\"type\":\"ping\"}\n\n".to_vec()),
         ]);
-        let events = StreamDecoder::new().into_stream(chunks, CancelToken::new());
+        let events = StreamDecoder::new().into_stream(chunks, CancellationToken::new());
         let (events, error) = outcome(block_on(events.collect()));
         assert_eq!(events.len(), 3);
         let Some(ProviderError::StreamInterrupted { cause, decoded }) = error else {
@@ -1821,24 +1934,31 @@ mod tests {
 
         // A failure before any event comes alone.
         let chunks = stream::iter([Err::<Vec<u8>, _>(failure.clone())]);
-        let events = StreamDecoder::new().into_stream(chunks, CancelToken::new());
+        let events = StreamDecoder::new().into_stream(chunks, CancellationToken::new());
         assert_eq!(outcome(block_on(events.collect())), (vec![], Some(failure)));
     }
 
     #[test]
     fn the_stream_stops_reading_after_message_stop() {
-        let failure = ProviderError::Network(ErrorDetail::new("read past the end"));
+        let failure = ProviderError::Network {
+            detail: ErrorDetail::new("read past the end"),
+            should_retry: None,
+        };
         let chunks = stream::iter([Ok(body("text")), Err(failure)]);
-        let events = StreamDecoder::new().into_stream(chunks, CancelToken::new());
+        let events = StreamDecoder::new().into_stream(chunks, CancellationToken::new());
         let (events, error) = outcome(block_on(events.collect()));
         assert!(error.is_none(), "{error:?}");
         assert!(matches!(events.last(), Some(ProviderEvent::Stop { .. })));
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test joins the thread that cancels"
+    )]
     fn cancelling_stops_the_stream() {
         // Cancelled before anything arrives: the error comes alone.
-        let cancel = CancelToken::new();
+        let cancel = CancellationToken::new();
         cancel.cancel();
         let chunks = stream::iter([Ok(body("text"))]);
         let events = StreamDecoder::new().into_stream(chunks, cancel);
@@ -1848,7 +1968,7 @@ mod tests {
         );
 
         // Cancelled while waiting for more: what arrived is kept.
-        let cancel = CancelToken::new();
+        let cancel = CancellationToken::new();
         let chunks = stream::iter([Ok(STARTED.as_bytes().to_vec())]).chain(stream::pending());
         let events = StreamDecoder::new().into_stream(chunks, cancel.clone());
         let canceller = std::thread::spawn(move || {
@@ -1881,24 +2001,24 @@ mod tests {
         )
     }
 
-    fn block_start(index: u64, block: &Value) -> SseEvent {
+    fn block_start(wire_index: u64, block: &Value) -> SseEvent {
         sse(
             "content_block_start",
-            &json!({"type": "content_block_start", "index": index, "content_block": block}),
+            &json!({"type": "content_block_start", "index": wire_index, "content_block": block}),
         )
     }
 
-    fn block_delta(index: u64, delta: &Value) -> SseEvent {
+    fn block_delta(wire_index: u64, delta: &Value) -> SseEvent {
         sse(
             "content_block_delta",
-            &json!({"type": "content_block_delta", "index": index, "delta": delta}),
+            &json!({"type": "content_block_delta", "index": wire_index, "delta": delta}),
         )
     }
 
-    fn block_stop(index: u64) -> SseEvent {
+    fn block_stop(wire_index: u64) -> SseEvent {
         sse(
             "content_block_stop",
-            &json!({"type": "content_block_stop", "index": index}),
+            &json!({"type": "content_block_stop", "index": wire_index}),
         )
     }
 
@@ -1918,7 +2038,7 @@ mod tests {
     }
 
     fn assert_malformed(error: &ProviderError, needle: &str) {
-        let ProviderError::Server(detail) = error else {
+        let ProviderError::Server { detail, .. } = error else {
             panic!("expected a malformed stream, got {error:?}");
         };
         assert_eq!(detail.code.as_deref(), Some(MALFORMED_STREAM), "{detail}");
@@ -2053,15 +2173,19 @@ mod tests {
         let error = decoder.finish().expect_err("nothing arrived");
         assert_eq!(
             error,
-            ProviderError::Network(ErrorDetail::new(
-                "the stream ended before the message started"
-            ))
+            ProviderError::Network {
+                detail: ErrorDetail::new("the stream ended before the message started"),
+                should_retry: None
+            }
         );
 
         let mut decoder = StreamDecoder::new();
         decoder.decode(&message_start()).expect("start");
         assert!(!decoder.is_finished());
-        assert!(matches!(decoder.finish(), Err(ProviderError::Network(_))));
+        assert!(matches!(
+            decoder.finish(),
+            Err(ProviderError::Network { .. })
+        ));
 
         let mut decoder = StreamDecoder::new();
         for event in [message_start(), message_delta("end_turn"), message_stop()] {

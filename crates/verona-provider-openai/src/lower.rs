@@ -6,26 +6,32 @@ use serde_json::{Map, Value, json};
 use thiserror::Error;
 use verona_catalog::model::Catalog;
 use verona_content::block::{
-    ContentBlock, DocumentBlock, MediaSource, ReasoningBlock, ToolResultBlock,
+    ContentBlock, DocumentBlock, MediaSource, ReasoningBlock, ServerToolCallBlock,
+    ServerToolResultBlock, ToolResultBlock,
 };
-use verona_provider::adapter::{AdapterInfo, Change, LoweredRequest, SourceMap, Transformation};
+use verona_content::item::Role;
+use verona_provider::adapter::{
+    AdapterInfo, Capabilities, Change, LoweredRequest, SourceMap, Transformation,
+};
 use verona_provider::error::{LowerError, ProtocolError};
 use verona_provider::request::{
-    CanonicalRequest, Provenance, ReasoningEffort, ReasoningSummary, RequestItem, SourceRef,
-    ToolChoice, ToolSpec,
+    CanonicalRequest, Provenance, ReasoningSummary, RequestItem, RequestSourceRef, ToolChoice,
+    ToolSpec,
+};
+use verona_types::{
+    BilledTokens, BindingNamespace, MediaType, ModelId, OPENAI_ADAPTER, ProviderId,
+    ReasoningEffort, ReasoningItemId,
 };
 
-use crate::wire::{Body, sdk};
+use crate::wire::{Body, message_phase, sdk};
+use verona_types::error::ErrorChain;
 
 mod search;
-
-/// Provider identity used for binding checks and request extras.
-pub const PROVIDER: &str = "openai";
 
 /// Stable identity recorded with frozen Responses bodies.
 #[must_use]
 pub fn adapter_info() -> AdapterInfo {
-    AdapterInfo::new(PROVIDER, "1")
+    AdapterInfo::new(OPENAI_ADAPTER.clone(), "3")
 }
 
 /// A canonical request could not be represented faithfully on the wire.
@@ -38,7 +44,7 @@ pub enum Rejection {
     #[error("invalid {at} (block {block:?}): {reason}")]
     Element {
         /// Canonical source reference.
-        at: SourceRef,
+        at: RequestSourceRef,
         /// Block position, when the source is an item.
         block: Option<usize>,
         /// The unsupported or invalid field.
@@ -47,6 +53,15 @@ pub enum Rejection {
     /// A top-level parameter was invalid or conflicted with the frozen request.
     #[error("unsupported Responses setting: {0}")]
     Setting(String),
+    /// A token count the request sets does not fit the API's 32-bit field.
+    /// The adapter reports it rather than truncate it.
+    #[error("{field} is {tokens} tokens, above the API's limit of {}", u32::MAX)]
+    TokensOutOfRange {
+        /// The field, such as `max_output_tokens`.
+        field: &'static str,
+        /// The count the request set.
+        tokens: BilledTokens,
+    },
     /// JSON could not be encoded.
     #[error(transparent)]
     Encode(#[from] serde_json::Error),
@@ -66,25 +81,36 @@ impl From<Rejection> for LowerError {
     }
 }
 
-#[derive(Default)]
 struct Sources {
-    provider: String,
+    provider: BindingNamespace,
+    capabilities: Capabilities,
     map: SourceMap,
     changes: Vec<Transformation>,
 }
 
 impl Sources {
-    fn changed(&mut self, source: &SourceRef, block: Option<usize>, change: Change) {
+    fn check_image(&self, at: &RequestSourceRef, n: usize) -> Result<(), Rejection> {
+        if self.capabilities.images {
+            return Ok(());
+        }
+        Err(invalid(
+            at,
+            Some(n),
+            "target model does not support image input",
+        ))
+    }
+
+    fn changed(&mut self, source: &RequestSourceRef, block: Option<usize>, change: Change) {
         self.changes.push(Transformation {
             source: source.clone(),
             block,
             change,
         });
     }
-    fn omitted(&mut self, source: &SourceRef, block: usize, why: &str) {
+    fn omitted(&mut self, source: &RequestSourceRef, block: usize, why: &str) {
         self.changed(source, Some(block), Change::Omitted { reason: why.into() });
     }
-    fn cache(&mut self, source: &SourceRef, marked: bool) {
+    fn cache(&mut self, source: &RequestSourceRef, marked: bool) {
         if marked {
             self.changed(
                 source,
@@ -97,7 +123,7 @@ impl Sources {
     }
 }
 
-fn invalid(source: &SourceRef, block: Option<usize>, reason: &'static str) -> Rejection {
+fn invalid(source: &RequestSourceRef, block: Option<usize>, reason: &'static str) -> Rejection {
     Rejection::Element {
         at: source.clone(),
         block,
@@ -121,15 +147,33 @@ pub(crate) fn bundled_catalog() -> Result<Arc<Catalog>, String> {
     static BUNDLED: LazyLock<Result<Arc<Catalog>, String>> = LazyLock::new(|| {
         verona_catalog::snapshot::bundled()
             .map(Arc::new)
-            .map_err(|error| error.to_string())
+            .map_err(|error| ErrorChain::new(&error).to_string())
     });
     BUNDLED.clone()
 }
 
-pub(crate) fn supports_reasoning(catalog: &Catalog, model: &str) -> bool {
-    catalog
-        .get(PROVIDER, model)
-        .is_none_or(|m| m.features.reasoning)
+// The original Responses wire profile. Deployments using lower_for check
+// their own media settings before passing content to the shared lowerer.
+fn responses_profile(reasoning: bool) -> Capabilities {
+    Capabilities {
+        reasoning,
+        images: true,
+        documents: true,
+        parallel_tool_calls: true,
+        ..Capabilities::default()
+    }
+}
+
+pub(crate) fn model_capabilities(catalog: &Catalog, model: &ModelId) -> Capabilities {
+    let Some(entry) = catalog.get(ProviderId::OPENAI, model) else {
+        return responses_profile(true);
+    };
+    let inputs = entry.media_inputs();
+    Capabilities {
+        images: inputs.images,
+        documents: inputs.pdfs,
+        ..responses_profile(entry.features.reasoning)
+    }
 }
 
 /// Lower using the supplied per-model capability catalog. Unknown model IDs
@@ -137,16 +181,16 @@ pub(crate) fn supports_reasoning(catalog: &Catalog, model: &str) -> bool {
 ///
 /// # Errors
 ///
-/// Returns a preparation error for active reasoning controls on a model the
-/// catalog marks as nonreasoning, or for an invalid canonical request.
+/// Rejects invalid requests and attempts to use active reasoning controls,
+/// images or inline PDFs that a known model's catalog entry excludes.
 pub fn lower_with_catalog(
     request: &CanonicalRequest,
     catalog: &Catalog,
 ) -> Result<LoweredRequest, Rejection> {
-    lower_for(
+    lower_request(
         request,
         adapter_info(),
-        supports_reasoning(catalog, request.model.as_str()),
+        model_capabilities(catalog, &request.model),
     )
 }
 
@@ -161,7 +205,15 @@ pub fn lower_for(
     adapter: AdapterInfo,
     supports_reasoning: bool,
 ) -> Result<LoweredRequest, Rejection> {
-    let native = adapter.id == PROVIDER;
+    lower_request(request, adapter, responses_profile(supports_reasoning))
+}
+
+fn lower_request(
+    request: &CanonicalRequest,
+    adapter: AdapterInfo,
+    capabilities: Capabilities,
+) -> Result<LoweredRequest, Rejection> {
+    let native = adapter.id == *OPENAI_ADAPTER;
     request.validate().map_err(Rejection::Protocol)?;
     if request.model.as_str().is_empty() {
         return Err(Rejection::Setting("empty model".into()));
@@ -169,18 +221,17 @@ pub fn lower_for(
     if !request.output.stop_sequences.is_empty() {
         return Err(Rejection::Setting("stop_sequences".into()));
     }
-    if request.output.max_output_tokens == Some(0) {
-        return Err(Rejection::Setting("zero max_output_tokens".into()));
-    }
     let mut sources = Sources {
-        provider: adapter.id.clone(),
-        ..Sources::default()
+        provider: BindingNamespace::for_adapter(&adapter.id),
+        capabilities,
+        map: SourceMap::default(),
+        changes: Vec::new(),
     };
     let mut body = Body {
         model: request.model.as_str(),
         stream: true,
         store: false,
-        include: if supports_reasoning {
+        include: if capabilities.reasoning {
             &["reasoning.encrypted_content"]
         } else {
             &[]
@@ -189,9 +240,9 @@ pub fn lower_for(
         input: Vec::new(),
         tools: Vec::new(),
         parallel_tool_calls: request.parallel_tool_calls,
-        max_output_tokens: request.output.max_output_tokens,
-        reasoning: reasoning_controls(request, supports_reasoning)?,
-        extras: extras(request, &adapter.id)?,
+        max_output_tokens: max_output_tokens(request)?,
+        reasoning: reasoning_controls(request, capabilities.reasoning)?,
+        extras: extras(request, &sources.provider)?,
         tool_choice: tool_choice(request)?,
     };
     if let Some(schema) = request.output_schema.as_ref().and_then(|schema| {
@@ -244,14 +295,7 @@ pub fn lower_for(
     )?;
     for item in &request.items {
         if !search.includes(item) {
-            lower_item(
-                item,
-                body.model,
-                supports_reasoning,
-                &mut body.input,
-                &mut sources,
-                &search,
-            )?;
+            lower_item(item, &request.model, &mut body.input, &mut sources, &search)?;
         }
         sources.cache(&item.source, item.cache_breakpoint.is_some());
     }
@@ -263,6 +307,28 @@ pub fn lower_for(
     );
     lowered.transformations = sources.changes;
     Ok(lowered)
+}
+
+/// The request's output cap for the body, narrowed once to the API's 32-bit
+/// field. Zero is refused, and a count that does not fit is a
+/// [`Rejection::TokensOutOfRange`], never truncated.
+fn max_output_tokens(request: &CanonicalRequest) -> Result<Option<u32>, Rejection> {
+    let Some(tokens) = request.output.max_output_tokens else {
+        return Ok(None);
+    };
+    if tokens == BilledTokens::ZERO {
+        return Err(Rejection::Setting("zero max_output_tokens".into()));
+    }
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the conversion error says only that the count does not fit, which the rejection says with the count and the field"
+    )]
+    u32::try_from(tokens.get())
+        .map(Some)
+        .map_err(|_| Rejection::TokensOutOfRange {
+            field: "max_output_tokens",
+            tokens,
+        })
 }
 
 fn reasoning_controls(
@@ -322,6 +388,10 @@ fn tool_choice(request: &CanonicalRequest) -> Result<Option<Value>, Rejection> {
                 ToolSpec::Function { .. } => json!({"type":"function","name":name}),
                 ToolSpec::Native { definition, .. } => {
                     let selector = json!({"type":definition["type"]});
+                    #[expect(
+                        clippy::map_err_ignore,
+                        reason = "serde's error lists the SDK's names for the types, and the rejection says what is wrong"
+                    )]
                     serde_json::from_value::<sdk::ToolChoiceTypes>(selector.clone()).map_err(
                         |_| {
                             invalid(
@@ -360,7 +430,8 @@ fn lower_tools(
                     ));
                 }
                 if client_search
-                    && tool.source.as_str() == verona_provider::request::ToolLoad::SEARCH_SOURCE
+                    && tool.source.as_preamble()
+                        == Some(verona_provider::request::ToolLoad::SEARCH_SOURCE)
                 {
                     json!({"type":"tool_search","execution":"client","description":description,"parameters":input_schema})
                 } else {
@@ -397,7 +468,10 @@ fn lower_tools(
     Ok(())
 }
 
-fn extras(request: &CanonicalRequest, provider: &str) -> Result<Map<String, Value>, Rejection> {
+fn extras(
+    request: &CanonicalRequest,
+    provider: &BindingNamespace,
+) -> Result<Map<String, Value>, Rejection> {
     let Some(fields) = request.extras.get(provider) else {
         return Ok(Map::new());
     };
@@ -419,25 +493,40 @@ fn extras(request: &CanonicalRequest, provider: &str) -> Result<Map<String, Valu
     }
     // Validate the pinned SDK's field types independently of opaque native
     // input items, whose unknown fields must survive a request round trip.
-    let mut sample = fields.clone();
-    sample.insert("input".into(), json!(""));
-    serde_json::from_value::<sdk::CreateResponse>(Value::Object(sample))
-        .map_err(|error| Rejection::Setting(error.to_string()))?;
+    for (key, value) in fields {
+        let sample = json!({"input": "", (key.as_str()): value});
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the SDK's error quotes the value, and a client of the engine reads this text (#1440)"
+        )]
+        serde_json::from_value::<sdk::CreateResponse>(sample)
+            .map_err(|_| Rejection::Setting(format!("the value of {key} is not valid")))?;
+    }
     Ok(fields.clone())
+}
+
+/// Neighboring content parts of one item, which go out as one message.
+#[derive(Default)]
+struct Message<'a> {
+    /// The `phase` that all of the parts share.
+    phase: Option<&'a str>,
+    /// Each part with its block position.
+    parts: Vec<(usize, Value)>,
 }
 
 fn flush_message(
     input: &mut Vec<Value>,
     sources: &mut Sources,
     item: &RequestItem,
-    parts: &mut Vec<(usize, Value)>,
+    message: &mut Message<'_>,
 ) {
+    let Message { phase, parts } = std::mem::take(message);
     if parts.is_empty() {
         return;
     }
     let index = input.len();
     let mut content = Vec::with_capacity(parts.len());
-    for (position, part) in parts.drain(..) {
+    for (position, part) in parts {
         sources.map.push(
             format!("/input/{index}/content/{}", content.len()),
             item.source.clone(),
@@ -448,18 +537,21 @@ fn flush_message(
     sources
         .map
         .push(format!("/input/{index}"), item.source.clone(), None);
-    input.push(json!({"type":"message","role":item.item.role.as_str(),"content":content}));
+    let mut wire = json!({"type":"message","role":item.item.role.as_str(),"content":content});
+    if let Some(phase) = phase {
+        wire["phase"] = json!(phase);
+    }
+    input.push(wire);
 }
 
 fn lower_item(
     item: &RequestItem,
-    model: &str,
-    supports_reasoning: bool,
+    model: &ModelId,
     input: &mut Vec<Value>,
     sources: &mut Sources,
     search: &search::ClientSearch<'_>,
 ) -> Result<(), Rejection> {
-    let mut parts = Vec::new();
+    let mut message = Message::default();
     for (n, block) in item.item.content.iter().enumerate() {
         let at = &item.source;
         let original = item.provenance == Provenance::Original;
@@ -472,18 +564,15 @@ fn lower_item(
         }
         let wire = match block {
             ContentBlock::Text(_) | ContentBlock::Image(_) | ContentBlock::Document(_) => {
-                let mut part = content_part(block, item, n, sources)?;
-                if sources.provider != PROVIDER
-                    && item.item.role == verona_content::item::Role::Assistant
-                {
-                    // Open Responses distinguishes prior model output from
-                    // user input even in stateless message histories.
-                    if part["type"] != "input_text" {
-                        return Err(invalid(at, Some(n), "assistant history must be text"));
-                    }
-                    part["type"] = json!("output_text");
+                let part = message_part(block, item, n, sources)?;
+                // The API labels a whole message, so text with another phase,
+                // or with none, starts a new one (#1268).
+                let phase = message_phase(item.item.role, block, &sources.provider);
+                if phase != message.phase {
+                    flush_message(input, sources, item, &mut message);
+                    message.phase = phase;
                 }
-                parts.push((n, part));
+                message.parts.push((n, part));
                 continue;
             }
             ContentBlock::ToolCall(call) if search.searched(&call.id) => {
@@ -503,19 +592,19 @@ fn lower_item(
                     .map_or_else(|| call.arguments.to_string(), str::to_owned);
                 serde_json::to_value(sdk::Item::FunctionCall(sdk::FunctionToolCall {
                     arguments,
-                    call_id: call.id.clone(),
-                    name: call.name.clone(),
+                    call_id: call.id.to_string(),
+                    name: call.name.to_string(),
                     namespace: call.toolset.clone(),
                     ..Default::default()
                 }))?
             }
             ContentBlock::ToolResult(result) if search.searched(&result.call_id) => {
-                flush_message(input, sources, item, &mut parts);
+                flush_message(input, sources, item, &mut message);
                 search.output(&result.call_id, input.len(), sources)
             }
             ContentBlock::ToolResult(result) => function_output(result, item, n, sources)?,
             ContentBlock::Reasoning(reasoning) => {
-                if !supports_reasoning {
+                if !sources.capabilities.reasoning {
                     sources.omitted(at, n, "target model does not support reasoning");
                     continue;
                 }
@@ -539,7 +628,14 @@ fn lower_item(
                 }
                 opaque.raw.clone()
             }
-            ContentBlock::ServerToolCall(_) | ContentBlock::ServerToolResult(_) => {
+            ContentBlock::ServerToolCall(ServerToolCallBlock { provider, .. })
+            | ContentBlock::ServerToolResult(ServerToolResultBlock { provider, .. }) => {
+                if *provider != sources.provider {
+                    let omission = Change::other_provider(provider, block.kind());
+                    sources.changed(at, Some(n), omission);
+                    continue;
+                }
+                // The decoder keeps this provider's own tools as opaque items.
                 return Err(invalid(
                     at,
                     Some(n),
@@ -547,28 +643,28 @@ fn lower_item(
                 ));
             }
         };
-        flush_message(input, sources, item, &mut parts);
+        flush_message(input, sources, item, &mut message);
         sources
             .map
             .push(format!("/input/{}", input.len()), at.clone(), Some(n));
         input.push(wire);
     }
-    flush_message(input, sources, item, &mut parts);
+    flush_message(input, sources, item, &mut message);
     Ok(())
 }
 
 fn reasoning_item(
     reasoning: &ReasoningBlock,
-    at: &SourceRef,
+    at: &RequestSourceRef,
     block: usize,
-    provider: &str,
+    provider: &BindingNamespace,
 ) -> Result<Value, Rejection> {
     if let Some(payload) = &reasoning.native {
         let value = &payload.value;
-        if payload.provider != provider
+        if &payload.provider != provider
             || value["type"] != "reasoning"
             || value["encrypted_content"].as_str() != reasoning.encrypted.as_deref()
-            || value["id"].as_str() != reasoning.provider_id.as_deref()
+            || value["id"].as_str() != reasoning.item_id.as_ref().map(ReasoningItemId::as_str)
         {
             return Err(invalid(
                 at,
@@ -585,7 +681,7 @@ fn reasoning_item(
             .collect::<Vec<_>>();
         let mut wire =
             json!({"type":"reasoning","summary":summary,"encrypted_content":reasoning.encrypted});
-        if let Some(id) = &reasoning.provider_id {
+        if let Some(id) = &reasoning.item_id {
             wire["id"] = json!(id);
         }
         if !reasoning.text.is_empty() {
@@ -624,6 +720,28 @@ fn function_output(
     Ok(json!({"type":"function_call_output","call_id":result.call_id,"output":output}))
 }
 
+/// A content part of a message. An assistant message holds earlier output,
+/// and the API refuses `input_text`, images and files in it (#1260).
+fn message_part(
+    block: &ContentBlock,
+    item: &RequestItem,
+    n: usize,
+    sources: &mut Sources,
+) -> Result<Value, Rejection> {
+    let mut part = content_part(block, item, n, sources)?;
+    if item.item.role == Role::Assistant {
+        if part["type"] != "input_text" {
+            return Err(invalid(
+                &item.source,
+                Some(n),
+                "assistant history must be text",
+            ));
+        }
+        part["type"] = json!("output_text");
+    }
+    Ok(part)
+}
+
 fn content_part(
     block: &ContentBlock,
     item: &RequestItem,
@@ -634,18 +752,19 @@ fn content_part(
     match block {
         ContentBlock::Text(text) => {
             if !text.citations.is_empty() {
-                sources.omitted(at, n, "input text cannot carry output citation annotations");
+                sources.omitted(at, n, "citations; the text was sent without them");
             }
             Ok(json!({"type":"input_text","text":text.text}))
         }
         ContentBlock::Image(image) => {
+            sources.check_image(at, n)?;
             let mut part = json!({"type":"input_image","detail":"auto"});
             match &image.source {
                 MediaSource::Url { url } => part["image_url"] = json!(url),
                 MediaSource::File { provider, file_id } if provider == &sources.provider => {
                     part["file_id"] = json!(file_id);
                 }
-                MediaSource::Base64 { media_type, data } if media_type.starts_with("image/") => {
+                MediaSource::Base64 { media_type, data } if media_type.is_image() => {
                     part["image_url"] = json!(format!("data:{media_type};base64,{data}"));
                 }
                 _ => return Err(invalid(at, Some(n), "unsupported image source")),
@@ -658,6 +777,18 @@ fn content_part(
             Some(n),
             "tool outputs can contain only text, images and documents",
         )),
+    }
+}
+
+/// The file name an untitled inline document gets, from its media type
+/// ignoring case and parameters. The API needs a name for inline file data.
+fn default_file_name(media_type: &MediaType) -> Option<&'static str> {
+    if media_type.is(&MediaType::APPLICATION_PDF) {
+        Some("document.pdf")
+    } else if media_type.is(&MediaType::TEXT_PLAIN) {
+        Some("document.txt")
+    } else {
+        None
     }
 }
 
@@ -681,15 +812,21 @@ fn document(
             part["file_id"] = json!(file_id);
         }
         MediaSource::Base64 { media_type, data } => {
+            if media_type.is_image() {
+                sources.check_image(&item.source, n)?;
+            } else if !sources.capabilities.documents && media_type.is(&MediaType::APPLICATION_PDF)
+            {
+                return Err(invalid(
+                    &item.source,
+                    Some(n),
+                    "target model does not support PDF input",
+                ));
+            }
             part["file_data"] = json!(format!("data:{media_type};base64,{data}"));
             let name = doc
                 .title
                 .as_deref()
-                .or(match media_type.as_str() {
-                    "application/pdf" => Some("document.pdf"),
-                    "text/plain" => Some("document.txt"),
-                    _ => None,
-                })
+                .or_else(|| default_file_name(media_type))
                 .ok_or_else(|| invalid(&item.source, Some(n), "inline file needs a filename"))?;
             part["filename"] = json!(name);
         }
@@ -698,7 +835,7 @@ fn document(
                 &item.source,
                 Some(n),
                 Change::Converted {
-                    reason: "lowered an inline text document to input text".into(),
+                    reason: "lowered an inline text document to text".into(),
                 },
             );
             let text = doc

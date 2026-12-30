@@ -1,5 +1,11 @@
 //! Exercise the isolated official Monty worker through the runtime trait (#210).
 
+#![cfg(test)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "VERONA_TEST_MONTY names the pinned worker, and the restore test reruns this binary as a child"
+)]
+
 use serde_json::json;
 use std::{
     env,
@@ -7,7 +13,10 @@ use std::{
     process::{Command, Stdio},
     time::Duration,
 };
-use verona_script::{HostReply, Limits, Runtime, Snapshot, Step, Suspension, monty::MontyRuntime};
+use verona_script::{
+    HostReply, Limits, Runtime, Snapshot, Step, Suspension,
+    monty::{MontyRuntime, SnapshotKey},
+};
 
 const LIMITS: Limits = Limits {
     memory_bytes: 32 * 1024 * 1024,
@@ -21,7 +30,7 @@ const WORKER: &str = "VERONA_TEST_MONTY";
 fn runtime() -> MontyRuntime {
     let worker =
         env::var_os(WORKER).expect("run python3 crates/verona-script/tests/worker/check.py");
-    MontyRuntime::new(worker, KEY).expect("pinned official worker")
+    MontyRuntime::new(worker, SnapshotKey::new(Box::new(KEY))).expect("pinned official worker")
 }
 
 fn pending(step: Step) -> Box<dyn Suspension> {
@@ -42,7 +51,7 @@ fn concurrent_calls_survive_partial_reply_and_cold_restore() {
         };
         let paused = runtime().restore(&snapshot, ceiling).unwrap();
         assert_eq!(paused.calls().len(), 1);
-        assert_eq!(paused.call().name, "second");
+        assert_eq!(paused.call().name.as_str(), "second");
         assert_eq!(paused.call().arguments, &json!({"key":"b"}));
         let step = paused.resume(HostReply::Value(json!(5))).unwrap();
         assert!(matches!(step,Step::Complete(value) if value==json!(42)));
@@ -52,9 +61,9 @@ fn concurrent_calls_survive_partial_reply_and_cold_restore() {
     let batch = pending(runtime().start(source, LIMITS).unwrap());
     let calls = batch.calls();
     assert_eq!(calls.len(), 2);
-    assert_eq!(calls[0].name, "first");
+    assert_eq!(calls[0].name.as_str(), "first");
     assert_eq!(calls[0].arguments, &json!({"key":"a"}));
-    assert_eq!(calls[1].name, "second");
+    assert_eq!(calls[1].name.as_str(), "second");
     let paused = pending(batch.resume(HostReply::Value(json!(37))).unwrap());
     let snapshot = paused.snapshot().unwrap().unwrap();
     assert_eq!(snapshot.runtime, "monty");
@@ -93,7 +102,7 @@ fn limits_and_replies_survive_each_suspension() {
     let source =
         "x = await missing_tool(a={'x': [1, True, None, 2.5]})\ny = await again({'key': x})\ny";
     let first = pending(rt.start(source, LIMITS).unwrap());
-    assert_eq!(first.call().name, "missing_tool");
+    assert_eq!(first.call().name.as_str(), "missing_tool");
     assert_eq!(
         first.call().arguments,
         &json!({"a":{"x":[1,true,null,2.5]}})
@@ -200,7 +209,11 @@ fn suspended_bytes_have_provenance_and_a_compatibility_fence() {
         .snapshot()
         .unwrap()
         .unwrap();
-    let different_key = MontyRuntime::new(env::var_os(WORKER).unwrap(), [11; 32]).unwrap();
+    let different_key = MontyRuntime::new(
+        env::var_os(WORKER).unwrap(),
+        SnapshotKey::new(Box::new([11; 32])),
+    )
+    .unwrap();
     assert!(matches!(
         different_key.restore(&original, LIMITS),
         Err(RuntimeError::InvalidSnapshot)
@@ -312,7 +325,7 @@ fn restore_checks_consumed_time_before_exposing_pending_calls() {
         ..LIMITS
     };
     let pending = rt.restore(&saved, enough).unwrap();
-    assert_eq!(pending.call().name, "write");
+    assert_eq!(pending.call().name.as_str(), "write");
     assert_eq!(pending.call().arguments, &json!({"value":199_990_000}));
     let result = pending.resume(HostReply::Value(json!(42))).unwrap();
     assert!(matches!(result, Step::Complete(v) if v == json!(42)));

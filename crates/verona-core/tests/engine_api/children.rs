@@ -1,4 +1,12 @@
 //! End-to-end child session and message delivery scenarios (#283).
+#[path = "children/alias.rs"]
+mod alias;
+#[path = "children/inherit.rs"]
+mod inherit;
+#[path = "children/instructions.rs"]
+mod instructions;
+#[path = "children/preamble.rs"]
+mod preamble;
 #[path = "children/reply.rs"]
 mod reply;
 
@@ -6,21 +14,18 @@ use super::*;
 use verona_core::api::{ChildLimits, ChildResult, ChildSession, Engine};
 use verona_model::{id::MessageId, refs::ActorRef};
 use verona_testkit::scripted::Matcher;
+use verona_types::BilledTokens;
 
-fn assert_routing(
+async fn assert_routing(
     parent: &SessionHandle,
     task: MessageId,
     result: MessageId,
     child: &ChildSession,
 ) {
-    let state = parent.reader().state().expect("replay session state");
+    let state = replayed(parent).await;
     assert_eq!(state.session.children.len(), 2);
     let child_id = child.handle().id();
-    let remote = child
-        .handle()
-        .reader()
-        .state()
-        .expect("replay session state");
+    let remote = replayed(child.handle()).await;
     let link = remote.session.parent.expect("child parent link");
     assert!(state.policies.is_some());
     assert_eq!(remote.policies, state.policies);
@@ -111,6 +116,7 @@ async fn check_reopened(
             "resumed",
             Command::ResumeSession { session: id },
         ))
+        .await
         .expect("replay child outcome");
     let first = engine
         .spawn_child(&parent, first_id, "first task")
@@ -119,21 +125,12 @@ async fn check_reopened(
     assert_eq!(first.handle().id(), child_id);
     assert_eq!(first.join().await.expect("replay child outcome"), a);
     assert_eq!(
-        first
-            .handle()
-            .reader()
-            .state()
-            .expect("replay child outcome")
-            .invocations
-            .records()
-            .count(),
+        replayed(first.handle()).await.invocations.records().count(),
         invocation_count
     );
     assert_eq!(
-        parent
-            .reader()
-            .state()
-            .expect("replay child outcome")
+        replayed(&parent)
+            .await
             .inbox
             .get(a.message)
             .expect("replay child outcome")
@@ -146,6 +143,7 @@ async fn check_reopened(
         drop((parent, first, engine));
         reader
             .subscribe(Seq::ZERO)
+            .await
             .expect("replay child outcome")
             .try_collect()
             .await
@@ -195,7 +193,7 @@ async fn two_child_sessions_deliver_isolated_results_once_across_restart() {
             max_children: 2,
         })
         .build();
-    let parent = engine.open(start()).unwrap();
+    let parent = engine.open(start()).await.unwrap();
     parent.submit(message(&parent)).await.unwrap();
     parent.wait_idle().await.unwrap();
     let first_id: MessageId = SystemIdGen.next_id();
@@ -215,8 +213,8 @@ async fn two_child_sessions_deliver_isolated_results_once_across_restart() {
     assert_eq!(a.text, "found the first answer");
     assert_eq!(b.text, "found the second answer");
     assert_ne!(first.handle().id(), second.handle().id());
-    assert_routing(&parent, first_id, a.message, &first);
-    assert_routing(&parent, second_id, b.message, &second);
+    assert_routing(&parent, first_id, a.message, &first).await;
+    assert_routing(&parent, second_id, b.message, &second).await;
     for request in &provider.canonical_requests()[1..3] {
         assert!(
             !serde_json::to_string(&request.items)
@@ -258,7 +256,7 @@ async fn concurrent_child_reservations_share_the_writer_and_obey_its_fan_out_cap
             max_children: 1,
         })
         .build();
-    let parent = engine.open(start()).unwrap();
+    let parent = engine.open(start()).await.unwrap();
     parent.submit(message(&parent)).await.unwrap();
     let a = SystemIdGen.next_id();
     let b = SystemIdGen.next_id();
@@ -274,7 +272,7 @@ async fn concurrent_child_reservations_share_the_writer_and_obey_its_fan_out_cap
     let (first, second) = tokio::join!(child.join(), child.join());
     assert_eq!(first.unwrap(), second.unwrap());
     parent.wait_idle().await.unwrap();
-    assert_eq!(parent.reader().state().unwrap().session.children.len(), 1);
+    assert_eq!(replayed(&parent).await.session.children.len(), 1);
 }
 
 #[tokio::test]
@@ -299,7 +297,7 @@ async fn unjoined_child_reports_original_outcome_after_restart_and_inherits_plan
                     .unwrap(),
             )
             .build();
-        let parent = engine.open(start()).unwrap();
+        let parent = engine.open(start()).await.unwrap();
         parent
             .submit(ClientCommand::new(
                 "restrict",
@@ -317,8 +315,8 @@ async fn unjoined_child_reports_original_outcome_after_restart_and_inherits_plan
             .await
             .unwrap();
         child.handle().wait_idle().await.unwrap();
-        assert!(!f.0.join("effects").exists());
-        assert_eq!(parent.reader().state().unwrap().inbox.messages().count(), 0);
+        assert!(!f.root.join("effects").exists());
+        assert_eq!(replayed(&parent).await.inbox.messages().count(), 0);
         (parent.id(), child.handle().id())
     };
     let engine = f.builder(Script::new()).build();
@@ -327,6 +325,7 @@ async fn unjoined_child_reports_original_outcome_after_restart_and_inherits_plan
             "resume",
             Command::ResumeSession { session: parent_id },
         ))
+        .await
         .unwrap();
     let child = engine
         .spawn_child(&parent, task, "plan a change")
@@ -340,9 +339,9 @@ async fn unjoined_child_reports_original_outcome_after_restart_and_inherits_plan
 
 // The parent link precedes the task. The task alone supplies the ceiling
 // for all subsequent settings, even before the first loop snapshot (#673).
-fn assert_plan_history(child: &SessionHandle) {
+async fn assert_plan_history(child: &SessionHandle) {
     let reader = child.reader();
-    let state = reader.state().expect("read child history");
+    let state = replayed(child).await;
     let parent = state.session.parent.expect("recorded parent");
     let task = state
         .inbox
@@ -357,15 +356,25 @@ fn assert_plan_history(child: &SessionHandle) {
         .min()
         .expect("initial parent task");
     let before = reader
-        .settings_at(Seq::new(task.get() - 1))
+        .offload(move |reader| reader.settings_at(Seq::new(task.get() - 1)))
+        .await
         .expect("before the task");
-    assert_eq!(before.permission_mode, PermissionMode::Default);
-    assert!(before.ambient.is_empty());
+    assert_eq!(
+        before.permission_mode(),
+        verona_types::PermissionMode::Default
+    );
+    assert!(before.ambient().is_empty());
     for at in [task, reader.head().expect("child head")] {
-        let settings = reader.settings_at(at).expect("parent-limited settings");
-        assert_eq!(settings.permission_mode, PermissionMode::Plan);
+        let settings = reader
+            .offload(move |reader| reader.settings_at(at))
+            .await
+            .expect("parent-limited settings");
         assert_eq!(
-            settings.ambient["permissions"]["default_mode"].as_str(),
+            settings.permission_mode(),
+            verona_types::PermissionMode::Plan
+        );
+        assert_eq!(
+            settings.ambient()["permissions"]["default_mode"].as_str(),
             Some("plan")
         );
     }
@@ -398,13 +407,14 @@ async fn child_keeps_its_parents_plan_ceiling_after_checkout_trust_changes() {
                         }],
                     },
                 ))
+                .await
                 .unwrap();
             let child = engine
                 .spawn_child(&parent, SystemIdGen.next_id(), "plan only")
                 .await
                 .unwrap();
             child.handle().wait_idle().await.unwrap();
-            assert_plan_history(child.handle());
+            assert_plan_history(child.handle()).await;
             child.handle().id()
         };
         for trusted in [true, false] {
@@ -425,6 +435,7 @@ async fn child_keeps_its_parents_plan_ceiling_after_checkout_trust_changes() {
                     format!("open-{trusted}"),
                     Command::ResumeSession { session: child_id },
                 ))
+                .await
                 .unwrap();
             child
                 .submit(ClientCommand::new(
@@ -437,16 +448,16 @@ async fn child_keeps_its_parents_plan_ceiling_after_checkout_trust_changes() {
                 .await
                 .unwrap();
             child.wait_idle().await.unwrap();
-            assert_plan_history(&child);
-            assert!(!f.0.join("effects").exists());
+            assert_plan_history(&child).await;
+            assert!(!f.root.join("effects").exists());
         }
     }
 }
 
 fn counts(input: u64, output: u64) -> verona_provider::event::Usage {
     verona_provider::event::Usage {
-        input_tokens: Some(input),
-        output_tokens: Some(output),
+        input_tokens: Some(BilledTokens::new(input)),
+        output_tokens: Some(BilledTokens::new(output)),
         ..Default::default()
     }
 }
@@ -490,7 +501,7 @@ async fn concurrent_children_cannot_both_spend_the_last_family_allowance() {
             &[&format!("budgets.session.{name}={cap}")],
             1,
         );
-        let parent = engine.open(start()).unwrap();
+        let parent = engine.open(start()).await.unwrap();
         let (left, right) = tokio::join!(
             engine.spawn_child(&parent, SystemIdGen.next_id(), "left"),
             engine.spawn_child(&parent, SystemIdGen.next_id(), "right")
@@ -500,8 +511,8 @@ async fn concurrent_children_cannot_both_spend_the_last_family_allowance() {
         assert_eq!(a.unwrap().status, verona_core::api::ChildStatus::Stopped);
         assert_eq!(b.unwrap().status, verona_core::api::ChildStatus::Stopped);
         assert_eq!(p.canonical_requests().len(), 1, "{name}");
-        let a = left.handle().reader().state().unwrap();
-        let b = right.handle().reader().state().unwrap();
+        let a = replayed(left.handle()).await;
+        let b = replayed(right.handle()).await;
         assert_eq!(
             a.invocations.records().count() + b.invocations.records().count(),
             1
@@ -543,14 +554,14 @@ async fn inherited_child_limits_clip_each_child_and_replay_aggregate_cost_at_fro
     );
     let (parent_id, first_result) = {
         let engine = configured_budget(&f, p, &flags, 1);
-        let parent = engine.open(start()).unwrap();
+        let parent = engine.open(start()).await.unwrap();
         let child = engine.spawn_child(&parent, task, "first").await.unwrap();
         let result = child.join().await.unwrap();
         assert_eq!(result.status, verona_core::api::ChildStatus::Stopped);
         assert_eq!(result.text, "old price");
         assert!(result.reason.as_ref().unwrap().contains("session/tokens"));
         assert_eq!(
-            child.handle().reader().state().unwrap().controls.budgets["session/tokens"].limit,
+            replayed(child.handle()).await.controls.budgets["session/tokens"].limit,
             Some(3)
         );
         (parent.id(), result)
@@ -569,6 +580,7 @@ async fn inherited_child_limits_clip_each_child_and_replay_aggregate_cost_at_fro
             "again",
             Command::ResumeSession { session: parent_id },
         ))
+        .await
         .unwrap();
     let first = engine.spawn_child(&parent, task, "first").await.unwrap();
     assert_eq!(first.join().await.unwrap(), first_result);
@@ -584,7 +596,7 @@ async fn inherited_child_limits_clip_each_child_and_replay_aggregate_cost_at_fro
     };
     assert_eq!(reason.spent, Some(123));
     assert_eq!(
-        parent.reader().state().unwrap().controls.budgets["session/cost_microusd"].spent,
+        replayed(&parent).await.controls.budgets["session/cost_microusd"].spent,
         123
     );
     assert_eq!(p.canonical_requests().len(), 1);
@@ -605,7 +617,7 @@ async fn child_elapsed_allowance_cancels_a_model_wait_before_its_parent_deadline
         ],
         1,
     );
-    let parent = engine.open(start()).unwrap();
+    let parent = engine.open(start()).await.unwrap();
     let child = engine
         .spawn_child(&parent, SystemIdGen.next_id(), "slow task")
         .await
@@ -620,7 +632,7 @@ async fn child_elapsed_allowance_cancels_a_model_wait_before_its_parent_deadline
             .contains("elapsed_ms reached its limit of 60000")
     );
     assert_eq!(
-        child.handle().reader().state().unwrap().controls.budgets["session/elapsed_ms"].spent,
+        replayed(child.handle()).await.controls.budgets["session/elapsed_ms"].spent,
         60000
     );
 }
@@ -636,7 +648,7 @@ async fn separate_engines_reopen_children_and_spend_the_last_ancestor_iteration_
                 .turn(Turn::new().text("second")),
         );
         let engine = configured_budget(&f, p, &flags, 1);
-        let root = engine.open(start()).unwrap();
+        let root = engine.open(start()).await.unwrap();
         let a = engine
             .spawn_child(&root, SystemIdGen.next_id(), "first task")
             .await
@@ -654,16 +666,17 @@ async fn separate_engines_reopen_children_and_spend_the_last_ancestor_iteration_
     );
     let first_engine = configured_budget(&f, p.clone(), &flags, 1);
     let second_engine = configured_budget(&f, p.clone(), &flags, 1);
-    let resume = |engine: &Engine, session: SessionId| {
+    let resume = async |engine: &Engine, session: SessionId| {
         engine
             .open(ClientCommand::new(
                 "reopen",
                 Command::ResumeSession { session },
             ))
+            .await
             .unwrap()
     };
-    let a = resume(&first_engine, a);
-    let b = resume(&second_engine, b);
+    let a = resume(&first_engine, a).await;
+    let b = resume(&second_engine, b).await;
     let (first, second) = tokio::join!(a.submit(message(&a)), b.submit(message(&b)));
     first.unwrap();
     second.unwrap();
@@ -688,7 +701,7 @@ async fn siblings_with_independent_allowances_can_dispatch_concurrently() {
             .turn(Turn::new().text("fast")),
     );
     let engine = configured_budget(&f, p.clone(), &["budgets.child.iterations=3"], 1);
-    let root = engine.open(start()).unwrap();
+    let root = engine.open(start()).await.unwrap();
     let first = engine
         .spawn_child(&root, SystemIdGen.next_id(), "slow")
         .await
@@ -701,17 +714,7 @@ async fn siblings_with_independent_allowances_can_dispatch_concurrently() {
         .await
         .unwrap();
     assert_eq!(second.join().await.unwrap().text, "fast");
-    assert_eq!(
-        first
-            .handle()
-            .reader()
-            .state()
-            .unwrap()
-            .outbox
-            .messages()
-            .count(),
-        0
-    );
+    assert_eq!(replayed(first.handle()).await.outbox.messages().count(), 0);
     assert_eq!(first.join().await.unwrap().text, "slow");
 }
 
@@ -724,7 +727,7 @@ async fn grandchildren_are_billed_once_at_every_ancestor() {
             .turn(Turn::new().usage(counts(3, 1)).text("second")),
     );
     let engine = configured_budget(&f, p.clone(), &["budgets.session.tokens=7"], 1);
-    let root = engine.open(start()).unwrap();
+    let root = engine.open(start()).await.unwrap();
     let child = engine
         .spawn_child(&root, SystemIdGen.next_id(), "first")
         .await
@@ -735,7 +738,7 @@ async fn grandchildren_are_billed_once_at_every_ancestor() {
         .await
         .unwrap();
     gc.join().await.unwrap();
-    let state = gc.handle().reader().state().unwrap();
+    let state = replayed(gc.handle()).await;
     let count = |id| state.controls.budgets[&format!("ancestor/{id}/session/tokens")].spent;
     assert_eq!(state.controls.budgets["session/tokens"].spent, 4);
     assert_eq!(count(child.handle().id()), 7);
@@ -768,9 +771,9 @@ async fn pin_child_model(parent: &SessionHandle, role: &str, model: &str) {
         .expect("set child model override");
 }
 
-fn child_resolutions(handle: &SessionHandle) -> Vec<(String, String)> {
+async fn child_resolutions(handle: &SessionHandle) -> Vec<(String, String)> {
     let reader = handle.reader();
-    let state = reader.state().expect("replay child session state");
+    let state = replayed(handle).await;
     state
         .invocations
         .records()
@@ -805,7 +808,7 @@ async fn children_freeze_their_role_and_parent_pins_across_retries_and_restart()
     let (parent_id, child_id) = {
         let p = ScriptedProvider::new(Script::new().turn(Turn::new().text("done")));
         let engine = f.builder_with_provider(p.clone()).build();
-        let parent = engine.open(start()).unwrap();
+        let parent = engine.open(start()).await.unwrap();
         pin_child_model(&parent, "child", "original").await;
         let child = engine
             .spawn_child(&parent, task, "investigate")
@@ -814,7 +817,7 @@ async fn children_freeze_their_role_and_parent_pins_across_retries_and_restart()
         child.join().await.unwrap();
         assert_eq!(p.canonical_requests()[0].model.as_str(), "original");
         assert_eq!(
-            child_resolutions(child.handle()),
+            child_resolutions(child.handle()).await,
             [("child".into(), "original".into())]
         );
         pin_child_model(&parent, "child", "later").await;
@@ -827,6 +830,7 @@ async fn children_freeze_their_role_and_parent_pins_across_retries_and_restart()
             "resume",
             Command::ResumeSession { session: parent_id },
         ))
+        .await
         .unwrap();
     let child = engine
         .spawn_child(&parent, task, "investigate")
@@ -854,7 +858,7 @@ async fn children_freeze_their_role_and_parent_pins_across_retries_and_restart()
         .unwrap();
     child.handle().wait_idle().await.unwrap();
     assert_eq!(
-        child_resolutions(child.handle()),
+        child_resolutions(child.handle()).await,
         vec![("child".into(), "original".into()); 2]
     );
     assert_eq!(p.canonical_requests().len(), 1);
@@ -872,7 +876,7 @@ async fn agent_role_can_replace_one_inherited_pin_or_opt_out_of_inheritance() {
             .turn(Turn::new().text("own preferences")),
     );
     let engine = f.builder_with_provider(p.clone()).build();
-    let parent = engine.open(start()).unwrap();
+    let parent = engine.open(start()).await.unwrap();
     pin_child_model(&parent, "reviewer", "parent-review-model").await;
     for (model, inherit, expected) in [
         (None, true, "parent-review-model"),
@@ -894,17 +898,20 @@ async fn agent_role_can_replace_one_inherited_pin_or_opt_out_of_inheritance() {
             .unwrap();
         child.join().await.unwrap();
         let reader = child.handle().reader();
-        let settings = reader.settings_at(reader.head().unwrap()).unwrap();
-        assert_eq!(settings.role, "reviewer");
+        let settings = reader
+            .offload(|reader| reader.settings_at(reader.head()?))
+            .await
+            .unwrap();
+        assert_eq!(settings.role().as_str(), "reviewer");
         assert_eq!(
             settings
-                .overrides
+                .overrides()
                 .get("reviewer")
                 .map(|pin| pin.model.as_str()),
             inherit.then_some(expected)
         );
         assert_eq!(
-            child_resolutions(child.handle()),
+            child_resolutions(child.handle()).await,
             [("reviewer".into(), expected.into())]
         );
         assert_eq!(

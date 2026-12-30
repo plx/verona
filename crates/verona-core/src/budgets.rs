@@ -14,6 +14,7 @@ use std::{
     fmt,
 };
 use verona_catalog::{model::Catalog, usage::UsageTotals};
+use verona_config::schema::BUDGETS;
 use verona_model::{
     apply::{AnyEvent, Payload},
     control::ControlChange,
@@ -23,6 +24,7 @@ use verona_model::{
     refs::{ActorRef, Timestamp},
 };
 use verona_prompt::notices::Notice;
+use verona_types::{BilledTokens, MicroUsd, Millis};
 
 use crate::{
     api,
@@ -38,11 +40,11 @@ use crate::{
 #[serde(default, deny_unknown_fields)]
 pub struct Quota {
     /// Total input (including cache reads and writes) plus generated output tokens.
-    pub tokens: Option<u64>,
+    pub tokens: Option<BilledTokens>,
     /// Estimated provider token cost in millionths of one USD.
-    pub cost_microusd: Option<u64>,
+    pub cost_microusd: Option<MicroUsd>,
     /// Wall-clock milliseconds since the session or scope was created.
-    pub elapsed_ms: Option<u64>,
+    pub elapsed_ms: Option<Millis>,
     /// Distinct model invocations, including fallbacks. HTTP retries belong to one invocation.
     pub iterations: Option<u64>,
 }
@@ -55,7 +57,7 @@ impl Quota {
     /// Applies the lower of each specified ceiling. An omitted value imposes no additional restriction.
     #[must_use]
     pub(crate) fn tightened(self, other: Self) -> Self {
-        fn lower(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+        fn lower<T: Ord + Copy>(a: Option<T>, b: Option<T>) -> Option<T> {
             match (a, b) {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 _ => a.or(b),
@@ -95,22 +97,15 @@ impl Limits {
     }
 
     fn quota(&self, scope: Option<ScopeId>) -> Quota {
+        let Some(id) = scope else { return self.session };
+        let Some(overrides) = self.scopes.get(&id) else {
+            return self.scope;
+        };
         Quota {
-            tokens: self.limit(scope, Metric::Tokens),
-            cost_microusd: self.limit(scope, Metric::CostMicrousd),
-            elapsed_ms: self.limit(scope, Metric::ElapsedMs),
-            iterations: self.limit(scope, Metric::Iterations),
-        }
-    }
-
-    fn limit(&self, scope: Option<ScopeId>, metric: Metric) -> Option<u64> {
-        match scope {
-            None => metric.limit(&self.session),
-            Some(id) => self
-                .scopes
-                .get(&id)
-                .and_then(|q| metric.limit(q))
-                .or_else(|| metric.limit(&self.scope)),
+            tokens: overrides.tokens.or(self.scope.tokens),
+            cost_microusd: overrides.cost_microusd.or(self.scope.cost_microusd),
+            elapsed_ms: overrides.elapsed_ms.or(self.scope.elapsed_ms),
+            iterations: overrides.iterations.or(self.scope.iterations),
         }
     }
 }
@@ -143,11 +138,12 @@ impl Metric {
             Self::Iterations => "iterations",
         }
     }
-    const fn limit(self, quota: &Quota) -> Option<u64> {
+    /// The limit `quota` sets on this metric. Cost counts in [`MicroUsd`].
+    fn limit(self, quota: &Quota) -> Option<u64> {
         match self {
-            Self::Tokens => quota.tokens,
-            Self::CostMicrousd => quota.cost_microusd,
-            Self::ElapsedMs => quota.elapsed_ms,
+            Self::Tokens => quota.tokens.map(BilledTokens::get),
+            Self::CostMicrousd => quota.cost_microusd.map(MicroUsd::get),
+            Self::ElapsedMs => quota.elapsed_ms.map(Millis::get),
             Self::Iterations => quota.iterations,
         }
     }
@@ -200,15 +196,6 @@ fn accounting_key(owner: Option<SessionId>, scope: Option<ScopeId>, metric: Metr
     }
 }
 
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "catalog cost is a nonnegative USD estimate rounded down to whole microdollars"
-)]
-fn microusd(usd: f64) -> u64 {
-    (usd * 1_000_000.0).floor() as u64
-}
-
 fn key(scope: Option<ScopeId>, metric: Metric) -> String {
     scope.map_or_else(
         || format!("session/{}", metric.name()),
@@ -224,14 +211,14 @@ struct Spend {
 }
 
 impl Spend {
-    fn tokens(&self) -> Option<u64> {
+    fn tokens(&self) -> Option<BilledTokens> {
         let u = &self.usage;
         let total = u
             .input_tokens
             .saturating_add(u.output_tokens)
             .saturating_add(u.cache_read_tokens)
             .saturating_add(u.cache_write_tokens);
-        (!self.unknown_tokens).then(|| u64::try_from(total).unwrap_or(u64::MAX))
+        (!self.unknown_tokens).then(|| BilledTokens::new(u64::try_from(total).unwrap_or(u64::MAX)))
     }
 }
 
@@ -253,15 +240,16 @@ impl Meter {
         if self.config_version == Some(version) {
             return Ok(());
         }
-        let limits = Limits::parse(session.settings()?.ambient.get("budgets"))?;
+        let limits = Limits::parse(session.settings()?.ambient.get(BUDGETS.name))?;
         // A refresh that removes a ceiling also clears its control in archived scopes.
         let mut removed = vec![];
         for scope in
             std::iter::once(None).chain(session.state().scopes.scopes().map(|sc| Some(sc.id())))
         {
+            let quota = limits.quota(scope);
             for metric in Metric::ALL {
                 let name = key(scope, metric);
-                if limits.limit(scope, metric).is_none()
+                if metric.limit(&quota).is_none()
                     && session
                         .state()
                         .controls
@@ -554,5 +542,96 @@ impl AgentLoop {
             self.session.commit(drafts)?;
         }
         Ok(stop)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recorded_usage_quota_preserves_toml_and_frozen_json() {
+        let toml = "tokens = 4294967296\niterations = 3\n";
+        let json = r#"{"tokens":4294967296,"cost_microusd":null,"elapsed_ms":null,"iterations":3}"#;
+        let quota: Quota = toml::from_str(toml).unwrap();
+        assert_eq!(quota.tokens, Some(BilledTokens::new(4_294_967_296)));
+        assert_eq!(toml::to_string(&quota).unwrap(), toml);
+        assert_eq!(serde_json::from_str::<Quota>(json).unwrap(), quota);
+        assert_eq!(serde_json::to_string(&quota).unwrap(), json);
+    }
+
+    #[test]
+    fn elapsed_budget_keeps_the_recorded_json_and_host_toml() {
+        let json = r#"{"tokens":null,"cost_microusd":null,"elapsed_ms":18446744073709551615,"iterations":null}"#;
+        let max: Quota = serde_json::from_str(json).unwrap();
+        assert_eq!(Metric::ElapsedMs.limit(&max), Some(u64::MAX));
+        assert_eq!(serde_json::to_string(&max).unwrap(), json);
+        assert!(serde_json::from_str::<Quota>(r#"{"elapsed_ms":18446744073709551616}"#).is_err());
+
+        // The host loads settings through toml::Value, whose integers are signed.
+        for (toml, expected) in [
+            ("", None),
+            ("elapsed_ms = 0\n", Some(0)),
+            (
+                "elapsed_ms = 9223372036854775807\n",
+                Some(i64::MAX.unsigned_abs()),
+            ),
+        ] {
+            let value: toml::Value = toml::from_str(toml).unwrap();
+            let quota: Quota = value.try_into().unwrap();
+            assert_eq!(Metric::ElapsedMs.limit(&quota), expected);
+            assert_eq!(toml::to_string(&quota).unwrap(), toml);
+        }
+        assert!(toml::from_str::<toml::Value>("elapsed_ms = 9223372036854775808").is_err());
+        assert!(toml::from_str::<Quota>("elapsed_ms = -1").is_err());
+    }
+
+    #[test]
+    fn elapsed_budget_tightens_an_inherited_session_limit() {
+        let limits: Limits =
+            toml::from_str("[session]\nelapsed_ms = 120000\n[child]\nelapsed_ms = 60000\n")
+                .unwrap();
+        let inherited = limits.session.tightened(limits.child);
+        assert_eq!(Metric::ElapsedMs.limit(&inherited), Some(60_000));
+        assert_eq!(inherited.tightened(limits.session), inherited);
+        assert_eq!(inherited.tightened(Quota::default()), inherited);
+        let zero: Quota = toml::from_str("elapsed_ms = 0").unwrap();
+        assert_eq!(inherited.tightened(zero), zero);
+    }
+
+    #[test]
+    fn scope_limits_inherit_each_metric_and_keep_explicit_zero() {
+        use verona_model::id::{IdGen, SequentialIdGen};
+
+        let id = SequentialIdGen::new().next_id();
+        let scope = Quota {
+            tokens: Some(BilledTokens::new(700)),
+            elapsed_ms: Millis::new(45_000),
+            iterations: Some(4),
+            ..Quota::default()
+        };
+        let mut limits = Limits {
+            scope,
+            ..Limits::default()
+        };
+        assert_eq!(limits.quota(None), Quota::default());
+        assert_eq!(limits.quota(Some(id)), scope);
+        limits.scopes.entry(id).or_default().tokens = Some(BilledTokens::ZERO);
+        let quota = limits.quota(Some(id));
+        assert_eq!(quota.tokens, Some(BilledTokens::ZERO));
+        assert_eq!(Metric::ElapsedMs.limit(&quota), Some(45_000));
+        assert_eq!(quota.iterations, Some(4));
+        limits.scopes.entry(id).or_default().elapsed_ms = Millis::new(0);
+        assert_eq!(Metric::ElapsedMs.limit(&limits.quota(Some(id))), Some(0));
+    }
+
+    #[test]
+    fn cumulative_usage_saturates_at_the_budget_boundary_and_preserves_unknowns() {
+        let mut spend = Spend::default();
+        spend.usage.input_tokens = u128::from(u64::MAX);
+        spend.usage.cache_read_tokens = 1;
+        assert_eq!(spend.tokens(), Some(BilledTokens::new(u64::MAX)));
+        spend.unknown_tokens = true;
+        assert_eq!(spend.tokens(), None);
     }
 }

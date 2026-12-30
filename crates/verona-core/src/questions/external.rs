@@ -9,6 +9,7 @@ use super::{Answer, AnswerCheck, AnswerSource, Broker, Host, Question, QuestionH
 use crate::session::{EventDraft, Session};
 use async_trait::async_trait;
 use std::{sync::Arc, time::Duration};
+use verona_config::schema::ASK_USER;
 use verona_model::{
     apply::Payload,
     event::Attribution,
@@ -18,12 +19,12 @@ use verona_model::{
 };
 use verona_permissions::{
     matcher::{Matcher, ToolInfo},
-    mode::Mode,
     rule::Effect,
 };
 use verona_protocol::event::{ErrorInfo, ErrorKind};
 use verona_telemetry::init::Redact;
 use verona_tools::result::ToolError;
+use verona_types::{BuiltinTool, PermissionMode};
 
 #[derive(Debug)]
 pub(crate) struct External {
@@ -33,7 +34,7 @@ pub(crate) struct External {
     pub(crate) server: String,
     pub(crate) tool: String,
     pub(crate) permissions: Arc<Matcher>,
-    pub(crate) mode: Mode,
+    pub(crate) mode: PermissionMode,
     pub(crate) control_revision: Option<EventRef>,
 }
 
@@ -114,12 +115,14 @@ impl External {
             .chain(&visible.options)
             .any(|text| self.host.secrets.redact(text).as_ref() != text)
         {
-            return Err(failed("MCP question contains a protected value"));
+            return Err(ToolError::failed("MCP question contains a protected value"));
         }
         let args = serde_json::to_value(&visible).map_err(failed)?;
-        let info = ToolInfo::new(verona_tools_session::ask_user::NAME).read_only();
+        let info = ToolInfo::new(BuiltinTool::AskUser.name()).read_only();
         if self.permissions.decide(&info, &args, self.mode).effect != Effect::Allow {
-            return Err(failed("ask_user is not allowed for this MCP form"));
+            return Err(ToolError::failed(
+                "ask_user is not allowed for this MCP form",
+            ));
         }
         Question::parse(args)
     }
@@ -128,7 +131,7 @@ impl External {
         let parent = self.parent;
         let cause = self.cause;
         let revision = self.control_revision;
-        let broker = self.host.broker.clone();
+        let broker = Arc::clone(&self.host.broker);
         self.host
             .writer
             .with_writer(move |session| {
@@ -138,7 +141,7 @@ impl External {
                         .settings()
                         .map_err(failed)?
                         .ambient
-                        .get("ask_user")
+                        .get(ASK_USER.name)
                         .cloned(),
                 )?;
                 let id = session.next_id();
@@ -170,7 +173,7 @@ impl External {
                 let requested = session.commit(vec![event]).map_err(failed)?[0];
                 let waiting = Waiting { id, requested };
                 broker.awaiting().insert(parent, waiting);
-                Ok((waiting, Duration::from_millis(settings.timeout_ms)))
+                Ok((waiting, settings.timeout_ms.duration()))
             })
             .await
             .map_err(failed)?
@@ -181,7 +184,7 @@ impl External {
 impl QuestionHost for External {
     async fn ask(
         &self,
-        operation: &str,
+        operation: OperationId,
         question: &Question,
     ) -> Result<(Answer, AnswerSource), ToolError> {
         self.ask_checked(operation, question, Arc::new(|_| Ok(())))
@@ -190,31 +193,37 @@ impl QuestionHost for External {
 
     async fn ask_checked(
         &self,
-        operation: &str,
+        operation: OperationId,
         question: &Question,
         check: AnswerCheck,
     ) -> Result<(Answer, AnswerSource), ToolError> {
         let parent = self.parent;
-        if operation != parent.to_string() || !self.host.broker.interactive() {
-            return Err(failed("MCP input needs an attached question client"));
+        if operation != parent || !self.host.broker.interactive() {
+            return Err(ToolError::failed(
+                "MCP input needs an attached question client",
+            ));
         }
         let question = self.visible(question)?;
         let (waiting, deadline) = self.request().await?;
-        let secrets = self.host.secrets.clone();
+        let secrets = Arc::clone(&self.host.secrets);
         let safe: AnswerCheck = Arc::new(move |answer| {
             if let Answer::Text { text } = answer
                 && secrets.redact(text).as_ref() != text
             {
-                return Err(failed("MCP answer contains a protected value"));
+                return Err(ToolError::failed("MCP answer contains a protected value"));
             }
             check(answer)
         });
         let (_registration, reply) = self.host.broker.register(waiting.id, question, Some(safe));
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a timeout's error says only that it passed, and a reply fails only when its question is withdrawn"
+        )]
         let submission = tokio::time::timeout(deadline, reply)
             .await
             .map_err(|_| ToolError::timeout(deadline))?
             .map_err(|_| ToolError::Cancelled)?;
-        let broker = self.host.broker.clone();
+        let broker = Arc::clone(&self.host.broker);
         let revision = self.control_revision;
         // Record the command receipt before releasing the answer. Neither
         // server-provided text nor private form values are user messages.
@@ -241,6 +250,10 @@ impl QuestionHost for External {
             })
             .await
             .map_err(failed)?;
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the send fails only when nobody waits for the answer any more, and the error is returned below"
+        )]
         let _ = submission.committed.send(
             committed
                 .as_ref()

@@ -3,6 +3,8 @@
 //! Part of the Verona coding-agent harness. See `AGENTS.md` at the repository
 //! root for the dependency-direction rule this crate follows.
 
+#[cfg(test)]
+mod admission;
 pub mod answer;
 pub mod backend;
 pub mod eval;

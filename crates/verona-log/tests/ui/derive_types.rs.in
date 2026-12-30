@@ -1,0 +1,88 @@
+//! Fields and wrappers must check the same transitions as explicit requests (#1060).
+use __FACADE__::{Context, CorrelationInput, CorrelationWriter, Loggable, RenderResult, render_as};
+
+#[derive(Debug)]
+struct Unapproved;
+
+#[derive(Loggable)]
+#[loggable(sensitive)]
+struct Classified {
+    value: String,
+}
+
+type Alias = Classified;
+
+impl __FACADE__::Placeholder for Classified {
+    const PLACEHOLDER: &'static str = "<classified>";
+}
+
+#[derive(Loggable)] struct Raw { #[loggable(sensitive)] value: Unapproved } //~ E0277 approved logging representation
+#[derive(Loggable)] struct NoReason { #[loggable(public)] value: String } //~ E0277 does not permit
+#[derive(Loggable)] struct Strategy { #[loggable(placeholder)] value: Alias } //~ E0277 does not permit
+#[derive(Loggable)] struct Demote { #[loggable(private, reason = "Forbidden")] value: Alias } //~ E0277 does not permit
+#[derive(Loggable)] #[loggable(placeholder)] struct NoPlaceholder; //~ E0277 NoPlaceholder: Placeholder
+#[derive(Loggable)] struct Opaque(Unapproved); //~ E0277 approved logging representation
+#[derive(Loggable)] #[loggable(public)] struct Missing(String); //~ E0277 does not permit
+#[derive(Loggable)] #[loggable(public, reason = "Forbidden")] struct Publish(Alias); //~ E0277 does not permit
+#[derive(Loggable)] #[loggable(private, reason = "Forbidden")] struct Reveal<'a>(&'a Alias); //~ E0277 does not permit
+
+#[derive(Loggable)]
+struct Wrapped<T>(T);
+
+fn disabled<T: Loggable>(item: T) {
+    if false {
+        let wrapped = Wrapped(item);
+        let _ = render_as!(Context::strict(), sensitive!(wrapped));
+        let _ = render_as!(Context::strict(), public!(wrapped, "Missing bound")); //~ E0277 does not permit
+    }
+}
+
+#[derive(Loggable)] #[loggable(sensitive, correlate, reason = "Forbidden")] struct Reencode(Alias); //~ E0277 cannot introduce this logging strategy
+impl CorrelationInput for Reencode { //~ E0277 cannot introduce this logging strategy
+    const DOMAIN: &'static str = "reencode/v1";
+
+    fn encode(&self, out: &mut CorrelationWriter<'_>) -> RenderResult {
+        out.component(self.0.value.as_bytes())
+    }
+}
+
+#[derive(Loggable)]
+struct Fresh(Alias);
+impl CorrelationInput for Fresh { //~ E0277 this transparent policy inherits its encoder
+    const DOMAIN: &'static str = "fresh/v1";
+
+    fn encode(&self, out: &mut CorrelationWriter<'_>) -> RenderResult {
+        out.component(self.0.value.as_bytes())
+    }
+}
+
+#[derive(Loggable)]
+#[loggable(sensitive)]
+struct Hidden(String);
+
+#[derive(Loggable)]
+struct Distinct(Alias);
+impl __FACADE__::Placeholder for Distinct { //~ E0277 inherits its placeholder
+    const PLACEHOLDER: &'static str = "<different>";
+}
+
+#[derive(Loggable)]
+#[loggable(placeholder, reason = "Reveal only the category")]
+struct Covered(Hidden);
+impl __FACADE__::Placeholder for Covered {
+    const PLACEHOLDER: &'static str = "<covered>";
+}
+impl CorrelationInput for Covered { //~ E0277 this transparent policy inherits its encoder
+    const DOMAIN: &'static str = "covered/v1";
+
+    fn encode(&self, out: &mut CorrelationWriter<'_>) -> RenderResult {
+        out.component(self.0.0.as_bytes())
+    }
+}
+
+fn main() {
+    let hidden = Wrapped(Hidden(String::new()));
+    let _ = render_as!(Context::strict(), public!(hidden, "Forbidden")); //~ E0277 does not permit
+    let x = Fresh(Classified { value: String::new() });
+    let _ = render_as!(Context::strict(), fallback!(x, correlate, "Forbidden")); //~ E0277 does not permit
+}

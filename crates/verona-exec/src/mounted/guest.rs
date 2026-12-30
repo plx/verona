@@ -1,11 +1,9 @@
 //! Own a runtime guest until confirmed teardown, even on cancellation (#189).
 
-use std::{
-    future,
-    time::{Duration, Instant},
-};
+use std::{future, time::Duration};
 
 use tokio::sync::oneshot::{self, error::TryRecvError};
+use tokio::time::Instant;
 
 use super::{backend, command::Commands};
 use crate::{
@@ -13,11 +11,16 @@ use crate::{
     output::{CaptureMode, CapturedOutput, CapturedStreams},
     process::{self, CommandSpec, Outcome, ProcessExit, ProcessOutput},
 };
+use verona_types::error::ErrorChain;
 
 pub(super) async fn run(commands: Commands, cancel: CancelSignal<'_>) -> EnvResult<ProcessOutput> {
     // The caller can abandon the future at any await. The owner keeps running
     // on the runtime and treats a dropped sender just like cancellation.
     let (stop, stopped) = oneshot::channel();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the owner has to finish the guest's teardown after its caller is dropped"
+    )]
     let mut owner = tokio::spawn(lifecycle(commands, stopped));
     let joined = tokio::select! {
         result = &mut owner => result,
@@ -61,7 +64,7 @@ async fn lifecycle(
     if !remove(&commands).await {
         let failure = match &result {
             Ok(_) => "guest removal failed".to_owned(),
-            Err(err) => format!("{err}, guest removal unconfirmed"),
+            Err(err) => format!("{}, guest removal unconfirmed", ErrorChain::new(err)),
         };
         return Err(backend(format!("{failure} ({})", commands.name)));
     }
@@ -114,6 +117,10 @@ async fn execute(
         }
     }
     Ok(process::run(command, async {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a dropped sender stops the command too"
+        )]
         let _ = stopped.await;
     })
     .await?)

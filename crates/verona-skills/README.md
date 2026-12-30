@@ -2,7 +2,14 @@
 
 A skill is a directory containing a `SKILL.md` manifest. Its YAML frontmatter requires a name that matches the directory and a nonempty description. Verona supports the optional license, compatibility, metadata and allowed-tools fields. The parser preserves the Markdown following the YAML delimiter. Paths and tool names in a manifest are data until a host chooses to use them. [Agent Skills specification](https://agentskills.io/specification)
 
-Use `discover::standard_roots` for Verona, Codex and Claude layouts. It examines `.verona/skills`, `.agents/skills`, `.claude/skills` and `.codex/skills` from the working directory up to the project root, followed by the Verona user configuration's `skills` directory and the compatible directories under the user's home. To supply a host-selected set of locations or a different order, pass explicit `Root` values to `discover`.
+## Discovery order
+
+Pass an ordered slice of `Root` values and a [discovery gate](../../docs/configuration.md#which-skills-commands-and-agent-profiles-load) to `discover::discover`. The first eligible, valid manifest for each name wins when the host captures a snapshot. The [CLI](../verona-cli/src/skills.rs) combines native roots with [`SearchPlan::harness_layouts`](../verona-instructions/src/layouts.rs) in this order.
+
+1. Starting in the working directory and moving up to the project root, search each directory's `.verona/skills`, `.agents/skills`, `.codex/skills` and `.claude/skills`. A closer directory wins even over a native skill in a parent.
+2. Search `skills` under Verona's user configuration directory, then `~/.codex/skills`, `~/.claude/skills` and `~/.agents/skills`.
+
+Absolute `CODEX_HOME` and `CLAUDE_CONFIG_DIR` values replace the corresponding user directories. The [compatibility switches](../../docs/configuration.md#other-harness-layouts) skip disabled sources at both levels. Verona's native roots remain enabled.
 
 Each immediate package directory is checked for `SKILL.md`, with `skill.md` accepted as a fallback. Discovery returns every distinct valid manifest in search order, including separate packages that share a name. Each problem identifies the path and the failing constraint. Symlinked packages must resolve inside the boundary of their search root. The normal project boundary is the repository, so packages can share instructions from a common project directory.
 
@@ -11,6 +18,55 @@ Each immediate package directory is checked for `SKILL.md`, with `skill.md` acce
 `Snapshot::capture` records each available source and its immutable manual reference. It identifies earlier winners, shadowed sources and lines omitted by a byte limit. The model-visible index sorts selected names and includes complete descriptions. A line that will exceed the budget can be skipped while later, shorter lines still fit. The SDK accepts a byte limit with `RequestPreamble::index_skills`. Headless sessions use 8,192 bytes, including the heading and newlines.
 
 The epoch's stored preamble includes `skill_catalog_ref` and the selected metadata. Read the corresponding invocation's `request_ref` for the exact transmitted listing. Each manual retains the original source even after the manifest is edited or removed. [Agent Skills catalog and progressive disclosure](https://agentskills.io/client-implementation/adding-skills-support)
+
+## Literal manuals
+
+`RequestPreamble::imported_manual` returns the winning skill's original
+source location, listing decision and manual reference. The reference
+selects the complete captured `SKILL.md` as one literal fragment, including
+its front matter. Its `allowed-tools` line alone grants no permission.
+
+Hosts can also register a native `MANUAL.md` from a
+[captured package](../../docs/configuration.md#native-package-discovery).
+With no front matter the whole body is the manual. The optional header
+accepts a short name, a one-line description and an ordered section list.
+Declare each section file as an asset in `package.yaml`.
+
+```markdown
+---
+name: guide
+description: Choose a range or a matching window.
+sections:
+  - key: windows
+    description: How overlapping windows merge.
+    source: sections/windows.md
+---
+Example command /review {{ path }}
+```
+
+Use `FrozenPackages::manual` for a public label or `manual_dependency`
+for a command or tool's own reference. Registration validates the entire
+manual. `select(None)` returns the body and all sections in author order.
+Selecting a key returns only its section. A repeated key or file, missing
+asset, blank body, invalid UTF-8 or unsupported header field fails registration.
+The example command and braces above remain literal. Neither a section nor
+the body accepts arguments. Recording the fragments loads no tools.
+
+A host can bind public manuals to aliases when it freezes the package
+selection. An eligible model can then use `load_skill` with
+`{"manual":"reader","section":"selection"}`. Omit `section` for the whole
+manual. The engine lists complete lines within the space left in the
+capability listing budget. A known alias that did not fit still works.
+A child without `load_skill` receives no listing. Registration limits
+the total body bytes across distinct manuals to the package capture
+limit of 32 MiB, counting shared section files in each manual that uses them.
+
+The engine resolves each alias to the same immutable fragment references
+on every use. It appends missing fragments together and checks the selected
+path and the previous request's source map for coverage. Folding removes
+local loads. Command openings record all required references for retry
+and compaction, including inherited fragments. Each visible body appears
+once. Loading literal guidance grants no permissions and activates no tool.
 
 ## Activation and bundled files
 

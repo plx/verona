@@ -7,15 +7,14 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures::StreamExt;
 use http::{Method, header};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use url::{Host, Url};
-use verona_permissions::domain::destination;
+use url::Url;
+use verona_permissions::domain::{destination, valid_host, valid_url_text};
 use verona_provider::{
-    http::{HttpClient, HttpConfig},
-    request::{CanonicalRequest, ReasoningEffort, ToolSpec},
+    http::{BodyError, HttpClient, HttpConfig, HttpError},
+    request::{CanonicalRequest, ToolSpec},
 };
 use verona_tools::{
     context::ToolContext,
@@ -23,30 +22,71 @@ use verona_tools::{
     result::{ToolError, ToolResult},
     tool::Tool,
 };
+use verona_types::{
+    ANTHROPIC_ADAPTER, ANTHROPIC_NAMESPACE, AdapterId, Blake3Digest, BuiltinTool, ByteSize,
+    HttpEndpoint, InvalidEndpoint, ModelId, ModelIdParts, OPENAI_ADAPTER, OPENAI_NAMESPACE,
+    ReasoningEffort,
+    endpoint::{EndpointPolicy, PlainHttp, TlsOrLoopback},
+    error::ErrorChain,
+};
 
-/// The shared name for native and harness web search.
-pub const WEB_SEARCH: &str = "web_search";
 const TIMEOUT: Duration = Duration::from_secs(15);
-const MAX_QUERY: usize = 512;
-const MAX_BODY: usize = 1024 * 1024;
+const MAX_QUERY_CHARS: usize = 512;
+const MAX_BODY_BYTES: usize = 1024 * 1024;
 const MAX_RESULTS: usize = 8;
 
+/// A `SearXNG` endpoint also obeys the web tools' text and host rules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SearchEndpoint;
+
+impl EndpointPolicy for SearchEndpoint {
+    const HTTP: PlainHttp = TlsOrLoopback::HTTP;
+
+    fn check_text(input: &str) -> Result<(), InvalidEndpoint> {
+        valid_url_text(input)
+            .then_some(())
+            .ok_or(InvalidEndpoint::WebText)
+    }
+
+    fn check(url: &Url) -> Result<(), InvalidEndpoint> {
+        url.host_str()
+            .is_some_and(valid_host)
+            .then_some(())
+            .ok_or(InvalidEndpoint::WebHost)
+    }
+}
+
 /// Host settings. Neither interface is enabled by default.
-#[derive(Default, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     /// Permit a supported provider to perform searches during inference.
     pub hosted: bool,
     /// A `SearXNG` search endpoint with JSON output enabled.
-    pub searxng_url: Option<String>,
+    pub searxng_url: Option<HttpEndpoint<SearchEndpoint>>,
 }
 
-impl std::fmt::Debug for Settings {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Settings")
-            .field("hosted", &self.hosted)
-            .field("fallback", &self.searxng_url.is_some())
-            .finish()
+/// BLAKE3 of the parsed fallback URL's `Url::as_str` bytes. Epochs have
+/// always stored the 32 bytes as an array of integers (#1001).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(from = "[u8; 32]", into = "[u8; 32]")]
+struct SearchEndpointDigest(Blake3Digest);
+
+impl SearchEndpointDigest {
+    fn of(url: &HttpEndpoint<SearchEndpoint>) -> Self {
+        Self(Blake3Digest::of(url.as_str().as_bytes()))
+    }
+}
+
+impl From<[u8; 32]> for SearchEndpointDigest {
+    fn from(bytes: [u8; 32]) -> Self {
+        Self(Blake3Digest::from_bytes(bytes))
+    }
+}
+
+impl From<SearchEndpointDigest> for [u8; 32] {
+    fn from(endpoint: SearchEndpointDigest) -> Self {
+        *endpoint.0.as_bytes()
     }
 }
 
@@ -55,7 +95,7 @@ impl std::fmt::Debug for Settings {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Registration {
     hosted: bool,
-    endpoint: Option<[u8; 32]>,
+    endpoint: Option<SearchEndpointDigest>,
 }
 
 impl Registration {
@@ -68,12 +108,12 @@ impl Registration {
     /// Select only from a declaration that survived the session's tool
     /// restrictions. The caller checks the effective policy before permitting
     /// provider-side execution, which cannot pause for a per-call approval.
-    pub fn select(self, request: &mut CanonicalRequest, provider: &str, permitted: bool) {
+    pub fn select(self, request: &mut CanonicalRequest, adapter: &AdapterId, permitted: bool) {
         let native = (self.hosted && permitted)
-            .then(|| hosted_tool(provider, request))
+            .then(|| hosted_tool(adapter, request))
             .flatten();
         request.preamble.tools.retain_mut(|tool| {
-            if tool.spec.name() != WEB_SEARCH {
+            if tool.spec.name() != BuiltinTool::WebSearch.name() {
                 return true;
             }
             if let Some(spec) = &native {
@@ -86,48 +126,63 @@ impl Registration {
     }
 }
 
-fn hosted_tool(provider: &str, request: &CanonicalRequest) -> Option<ToolSpec> {
-    let model = request.model.as_str();
-    let definition = match provider {
+fn hosted_tool(adapter: &AdapterId, request: &CanonicalRequest) -> Option<ToolSpec> {
+    let model = &request.model;
+    let (provider, definition) = if adapter == &*ANTHROPIC_ADAPTER && claude_search(model) {
         // Use basic search. The dynamic-filtering version would also enable
         // provider-side code execution.
-        "anthropic" if claude_search(model) => {
-            json!({"type":"web_search_20250305","name":WEB_SEARCH,"max_uses":3})
-        }
-        "openai" if responses_search(model, request.reasoning.and_then(|r| r.effort)) => {
-            json!({"type":"web_search"})
-        }
-        _ => return None,
+        (
+            ANTHROPIC_NAMESPACE.clone(),
+            json!({"type":"web_search_20250305","name":BuiltinTool::WebSearch.name(),"max_uses":3}),
+        )
+    } else if adapter == &*OPENAI_ADAPTER
+        && responses_search(model.as_str(), request.reasoning.and_then(|r| r.effort))
+    {
+        (OPENAI_NAMESPACE.clone(), json!({"type":"web_search"}))
+    } else {
+        return None;
     };
     Some(ToolSpec::Native {
-        provider: provider.to_owned(),
-        name: WEB_SEARCH.to_owned(),
+        provider,
+        name: BuiltinTool::WebSearch.name().to_owned(),
         definition,
     })
 }
 
-fn claude_search(model: &str) -> bool {
-    let base = model
-        .rsplit_once('-')
-        .filter(|(_, suffix)| suffix.len() == 8 && suffix.bytes().all(|b| b.is_ascii_digit()))
-        .map_or(model, |(base, _)| base);
+/// Whether the Claude API offers its web search to `model`. Only a listed
+/// base id counts, alone or with a `-YYYYMMDD` date. An id with a prefix, an
+/// `@` version or `-latest` is refused.
+fn claude_search(model: &ModelId) -> bool {
+    let id = ModelIdParts::parse(model.as_str());
+    let dated = id
+        .claude()
+        .and_then(|claude| claude.date())
+        .is_some_and(|date| id.suffix().strip_prefix('-') == Some(date));
+    if id.name() != model.as_str() || !(id.suffix().is_empty() || dated) {
+        return false;
+    }
     matches!(
-        base,
-        "claude-opus-4"
-            | "claude-opus-4-1"
-            | "claude-opus-4-5"
+        id.base(),
+        "claude-opus-4-5"
             | "claude-opus-4-6"
             | "claude-opus-4-7"
             | "claude-opus-4-8"
             | "claude-opus-5"
             | "claude-opus-5-5"
-            | "claude-sonnet-4"
-            | "claude-sonnet-4-5"
+            | "claude-opus-5-6"
             | "claude-sonnet-4-6"
             | "claude-sonnet-5"
             | "claude-sonnet-5-5"
+            | "claude-sonnet-5-6"
             | "claude-haiku-4-5"
             | "claude-haiku-5-5"
+            | "claude-fable-5"
+            | "claude-fable-5-1"
+            | "claude-fable-5-2"
+            | "claude-mythos-preview"
+            | "claude-mythos-5"
+            | "claude-mythos-5-1"
+            | "claude-mythos-5-2"
     )
 }
 
@@ -160,45 +215,32 @@ fn responses_search(model: &str, effort: Option<ReasoningEffort>) -> bool {
 
 /// The local search implementation. A hosted-only registration is a
 /// placeholder and never sends a local request.
+#[derive(Debug)]
 pub struct WebSearch {
     registration: Registration,
-    fallback: Option<(Url, HttpClient)>,
-}
-
-impl std::fmt::Debug for WebSearch {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WebSearch")
-            .field("registration", &self.registration)
-            .finish_non_exhaustive()
-    }
+    fallback: Option<(HttpEndpoint<SearchEndpoint>, HttpClient)>,
 }
 
 impl WebSearch {
-    /// Validate the host's settings and return a tool only when enabled.
+    /// Return a tool only when the host enabled it.
     ///
     /// # Errors
     ///
-    /// Returns an error for invalid endpoints or transport configuration.
+    /// Returns an error for invalid transport configuration.
     pub fn configured(settings: Settings) -> Result<Option<Self>, ToolError> {
         Self::build(settings, HttpConfig::default())
     }
 
     fn build(settings: Settings, mut config: HttpConfig) -> Result<Option<Self>, ToolError> {
-        let fallback = if let Some(raw) = settings.searxng_url {
-            let url = destination(&json!({"url":raw})).filter(|url| {
-                let loopback = match url.host() {
-                    Some(Host::Ipv4(ip)) => ip.is_loopback(),
-                    Some(Host::Ipv6(ip)) => ip.is_loopback(),
-                    _ => false,
-                };
-                (url.scheme() == "https" || loopback)
-                    && url.query().is_none() && !raw.contains('#')
-            }).ok_or_else(|| ToolError::invalid_arguments(
-                "web_search.searxng_url needs HTTPS or a loopback IP and no credentials, query or fragment.",
-            ))?;
+        let fallback = if let Some(url) = settings.searxng_url {
             config.max_error_body_bytes = 0;
-            let client = HttpClient::single_request(config)
-                .map_err(|_| ToolError::failed("Could not configure web search transport."))?;
+            // An HttpError can hold a proxy's URL, but `configured` sets no proxy.
+            let client = HttpClient::single_request(config).map_err(|error| {
+                ToolError::failed(format!(
+                    "Could not configure web search transport: {}",
+                    ErrorChain::new(&error)
+                ))
+            })?;
             Some((url, client))
         } else if settings.hosted {
             None
@@ -209,7 +251,7 @@ impl WebSearch {
             hosted: settings.hosted,
             endpoint: fallback
                 .as_ref()
-                .map(|(url, _)| *blake3::hash(url.as_str().as_bytes()).as_bytes()),
+                .map(|(url, _)| SearchEndpointDigest::of(url)),
         };
         Ok(Some(Self {
             registration,
@@ -228,7 +270,7 @@ impl WebSearch {
             .fallback
             .as_ref()
             .ok_or_else(|| ToolError::permission_denied("No local search API configured."))?;
-        let mut url = base.clone();
+        let mut url = base.as_url().clone();
         url.query_pairs_mut()
             .append_pair("q", query)
             .append_pair("format", "json");
@@ -236,25 +278,38 @@ impl WebSearch {
             .request(Method::GET, url)
             .header(header::ACCEPT, "application/json")
             .header(header::ACCEPT_ENCODING, "identity");
-        let response = client.send(request).await.map_err(|e| match e.status() {
-            Some(code) => ToolError::failed(format!("Search API returned HTTP {}.", code.as_u16())),
-            None => ToolError::failed("Could not reach the search API."),
-        })?;
-        let mut body = Vec::new();
-        let mut stream = response.into_byte_stream();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|_| ToolError::failed("Search response was interrupted."))?;
-            if chunk.len() > MAX_BODY - body.len() {
-                return Err(ToolError::failed("Search response exceeds 1 MiB."));
-            }
-            body.extend_from_slice(&chunk);
-        }
+        let response = client
+            .send(request)
+            .await
+            .map_err(|e| match (&e, e.status()) {
+                (HttpError::Proxy(refused), _) => {
+                    ToolError::failed(format!("Web search sent no request: {refused}."))
+                }
+                (_, Some(code)) => {
+                    ToolError::failed(format!("Search API returned HTTP {}.", code.as_u16()))
+                }
+                (_, None) => ToolError::failed("Could not reach the search API."),
+            })?;
+        let body = response
+            .bytes_limited(MAX_BODY_BYTES)
+            .await
+            .map_err(|error| match error {
+                BodyError::TooLarge { .. } => ToolError::failed(format!(
+                    "Search response exceeds {}.",
+                    ByteSize::from_len(MAX_BODY_BYTES)
+                )),
+                BodyError::Read(_) => ToolError::failed("Search response was interrupted."),
+            })?;
         results(&body)
     }
 }
 
 fn results(body: &[u8]) -> Result<ToolResult, ToolError> {
     let invalid = || ToolError::failed("Expected SearXNG JSON results.");
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "serde's error can quote the response"
+    )]
     let response: Value = serde_json::from_slice(body).map_err(|_| invalid())?;
     let mut results = Vec::new();
     for item in response["results"].as_array().ok_or_else(invalid)? {
@@ -290,7 +345,7 @@ fn results(body: &[u8]) -> Result<ToolResult, ToolError> {
 #[async_trait]
 impl Tool for WebSearch {
     fn name(&self) -> &'static str {
-        WEB_SEARCH
+        BuiltinTool::WebSearch.name()
     }
 
     fn description(&self) -> &'static str {
@@ -300,7 +355,7 @@ impl Tool for WebSearch {
     fn input_schema(&self) -> Value {
         json!({
             "type":"object",
-            "properties":{"query":{"type":"string","minLength":1,"maxLength":MAX_QUERY}},
+            "properties":{"query":{"type":"string","minLength":1,"maxLength":MAX_QUERY_CHARS}},
             "required":["query"],
             "additionalProperties":false
         })
@@ -317,16 +372,21 @@ impl Tool for WebSearch {
         ctx.check_cancelled()?;
         let query = args["query"].as_str().filter(|q| {
             args.as_object().is_some_and(|a| a.len() == 1)
-                && !q.trim().is_empty() && q.chars().count() <= MAX_QUERY
+                && !q.trim().is_empty() && q.chars().count() <= MAX_QUERY_CHARS
                 && !q.chars().any(char::is_control)
-        }).ok_or_else(|| ToolError::invalid_arguments(
-            "Expected only a nonempty query of up to 512 characters without control characters.",
-        ))?;
+        }).ok_or_else(|| ToolError::invalid_arguments(format!(
+            "Expected only a nonempty query of up to {MAX_QUERY_CHARS} characters without control characters.",
+        )))?;
         tokio::select! {
             biased;
             () = ctx.cancellation().cancelled() => Err(ToolError::Cancelled),
             result = tokio::time::timeout(TIMEOUT, self.search(query)) => {
-                result.map_err(|_| ToolError::timeout(TIMEOUT))?
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "a timeout's error says only that it passed, which this error says with its length"
+                )]
+                let found = result.map_err(|_| ToolError::timeout(TIMEOUT))?;
+                found
             }
         }
     }

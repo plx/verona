@@ -1,0 +1,96 @@
+//! No prelude, a renamed facade, and no implicit bounds on the whole input (#1060).
+#![deny(elided_lifetimes_in_paths)]
+
+use ::__FACADE__::{Context, Loggable, RenderResult, Visible, render};
+use ::std::{convert::From, io::Cursor, string::String, vec::Vec};
+
+// Common parameter names must not turn into constant patterns in generated code.
+const FIRST: u32 = 2;
+const SECOND: u32 = 7;
+use self::FIRST as slot;
+use self::SECOND as value;
+
+struct Foreign;
+
+trait Source {
+    type Item;
+}
+
+impl Source for Foreign {
+    type Item = u32;
+}
+
+#[derive(Loggable)]
+struct Report<'a, T: Source, const N: usize> {
+    counts: [T::Item; N],
+    #[loggable(skip)]
+    _ignored: &'a T,
+}
+
+#[derive(::__FACADE__::Loggable)]
+#[loggable(public, reason = "Only reviewed synthetic transport labels reach this branch")]
+struct Label(String);
+
+// Neither the private inner type nor a generated witness may leak into
+// this public type's associated policy.
+#[derive(Loggable)]
+pub struct PublicLabel(Label);
+
+#[derive(Loggable)]
+pub struct BorrowedLabel<'a: 'b, 'b>(&'a &'b Label);
+
+#[derive(Loggable)]
+#[loggable(placeholder, reason = "Only the label category is disclosed")]
+pub struct Marked(Label);
+
+impl ::__FACADE__::Placeholder for Marked {
+    const PLACEHOLDER: &'static str = "<label>";
+}
+
+pub trait Extension {
+    fn write_visible(self, out: &mut Visible<'_>) -> RenderResult;
+}
+
+impl<T> Extension for T {
+    fn write_visible(self, _: &mut Visible<'_>) -> RenderResult {
+        ::std::panic!("caller extension shadowed an approved writer")
+    }
+}
+
+::__FACADE__::log_view! {
+    pub struct Summary<'a>(&'a Cursor<Vec<u8>>);
+    fields(__verona_out) {
+        r#type = __verona_out.position(),
+        length = private!(__verona_out.get_ref().len()),
+    }
+}
+
+#[derive(Loggable)]
+#[loggable(public, reason = "Only labels with a reviewed proof")]
+struct Open<T>(T);
+
+fn reviewed<T: Loggable>(item: T) -> String
+where
+    T::Policy: ::__FACADE__::policy::Permits<T, ::__FACADE__::policy::Request<
+        ::__FACADE__::policy::Public, ::__FACADE__::policy::Keep, ::__FACADE__::policy::WithReason>>,
+{
+    render(&Context::strict(), &Open(item))
+}
+
+pub fn check() {
+    ::std::assert_eq!(reviewed("tcp"), "tcp");
+    let ctx = Context::strict();
+    let report = Report { counts: [slot, value], _ignored: &Foreign };
+    ::std::assert_eq!(render(&ctx, &report), "Report { counts: [2, 7] }");
+    let label = PublicLabel(Label(String::from("tcp")));
+    ::std::assert_eq!(render(&ctx, &label), "tcp");
+    ::std::assert_eq!(render(&ctx, &BorrowedLabel(&&label.0)), "tcp");
+    let marked = Marked(label.0);
+    ::std::assert_eq!(render(&ctx, &marked), "tcp");
+    ::std::assert_eq!(::__FACADE__::render_as!(ctx, private!(marked)), "<label>");
+    let bytes = Cursor::new(::std::vec![15, 49, 7]);
+    ::std::assert_eq!(
+        render(&ctx, &Summary::new(&bytes)),
+        "Summary { type: 0, length: [REDACTED] }"
+    );
+}

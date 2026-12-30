@@ -1,15 +1,19 @@
 //! Host language-server definitions, file detection and executable discovery (#182).
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::Value;
 use thiserror::Error;
-use verona_config::load::{Config, ConfigError};
+use verona_config::{
+    load::{Config, ConfigError},
+    schema::LSP,
+};
 
 /// A server command and the file extensions handled by each LSP language ID.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Definition {
     /// Absolute executable path or program name on the host search path.
@@ -27,12 +31,29 @@ pub struct Definition {
     pub install: Vec<String>,
 }
 
+/// Leaves out `settings` and the arguments, which can hold a token.
+impl fmt::Debug for Definition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Definition")
+            .field("command", &self.command)
+            .field("languages", &self.languages)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Section {
     servers: BTreeMap<String, Definition>,
     diagnostics: crate::diagnostics::Settings,
     tools: bool,
+}
+
+impl Section {
+    /// Reads `[lsp]`, or its defaults when no layer sets it.
+    fn read(config: &Config) -> Result<Self, ConfigError> {
+        Ok(config.section(&LSP)?.unwrap_or_default())
+    }
 }
 
 /// Invalid configuration, an unavailable program or a failed installation.
@@ -49,34 +70,33 @@ pub enum RegistryError {
     Missing(PathBuf),
 }
 
-/// Validated definitions indexed by file extension.
+/// Validated definitions indexed by file extension, and the directories
+/// searched for a server program named without a path.
 #[derive(Clone, Debug)]
 pub struct Registry {
     pub(crate) secret_env: verona_credentials::environment::SecretEnvironment,
     pub(crate) definitions: BTreeMap<String, Definition>,
-    /// Host policy for diagnostic feedback after an edit.
-    pub diagnostics: crate::diagnostics::Settings,
-    /// Explicit host opt-in for the symbol query tool. Project server
-    /// definitions cannot turn this on, even in a trusted checkout.
-    pub tools: bool,
+    /// Where a program named without a path is looked up. Empty unless the
+    /// host supplies it with [`Registry::with_search_path`].
+    pub(crate) search_path: Vec<PathBuf>,
+    pub(crate) diagnostics: crate::diagnostics::Settings,
+    pub(crate) tools: bool,
     extensions: BTreeMap<String, (String, String)>,
 }
 
 impl Registry {
     /// Load built-ins and host definitions. An explicitly trusted checkout may
-    /// also supply server definitions. Installation requires manager opt-in.
+    /// also supply server definitions and `[lsp.diagnostics]`. Installation
+    /// requires manager opt-in.
     ///
     /// # Errors
-    /// Reports invalid host configuration or overlapping file extensions.
+    /// Reports invalid host configuration or overlapping file extensions. The
+    /// error names the key and where it is set.
     pub fn from_config(config: &Config) -> Result<Self, RegistryError> {
         let host = config.host_settings()?;
-        let credentials = host
-            .section::<verona_credentials::resolve::CredentialsConfig>("credentials")?
-            .unwrap_or_default();
-        let custom = config
-            .execution_settings()?
-            .section::<Section>("lsp")?
-            .unwrap_or_default();
+        let execution = config.execution_settings()?;
+        // First, so that an error in `[credentials]` does not hide one here.
+        let custom = Section::read(&execution)?;
         let mut definitions = BTreeMap::new();
         for (server, languages) in [
             ("rust-analyzer", vec![("rust", vec!["rs"])]),
@@ -105,9 +125,18 @@ impl Registry {
             );
         }
         definitions.extend(custom.servers);
-        let mut registry = Self::new(definitions)?;
-        registry.tools = host.section::<Section>("lsp")?.is_some_and(|s| s.tools);
+        let mut registry = Self::new(definitions).map_err(|error| match error {
+            RegistryError::Invalid(_) => execution
+                .invalid(LSP.key(["servers"]), error.to_string())
+                .quoting_value()
+                .into(),
+            error => error,
+        })?;
+        registry.tools = Section::read(&host)?.tools;
         registry.diagnostics = custom.diagnostics;
+        let credentials = host
+            .get_section::<verona_credentials::resolve::CredentialsConfig>()?
+            .unwrap_or_default();
         registry.secret_env =
             verona_credentials::environment::SecretEnvironment::from_config(&credentials);
         Ok(registry)
@@ -156,10 +185,43 @@ impl Registry {
         Ok(Self {
             secret_env: verona_credentials::environment::SecretEnvironment::default(),
             definitions,
+            search_path: Vec::new(),
             diagnostics: crate::diagnostics::Settings::default(),
             tools: false,
             extensions,
         })
+    }
+
+    /// Look up server programs and installers named without a path in
+    /// `dirs`, in order: normally the host's `PATH`, which this crate does
+    /// not read itself. Relative directories are skipped, so the project
+    /// directory never supplies a binary. With no search path, only commands
+    /// given as absolute paths are found.
+    #[must_use]
+    pub fn with_search_path(mut self, dirs: impl IntoIterator<Item = PathBuf>) -> Self {
+        self.search_path = dirs.into_iter().collect();
+        self
+    }
+
+    /// Diagnostic feedback after an edit, from `[lsp.diagnostics]` in the
+    /// execution settings, so a trusted checkout can set it.
+    #[must_use]
+    pub fn diagnostics(&self) -> crate::diagnostics::Settings {
+        self.diagnostics
+    }
+
+    /// Replace the settings for diagnostic feedback after an edit.
+    #[must_use]
+    pub fn with_diagnostics(mut self, diagnostics: crate::diagnostics::Settings) -> Self {
+        self.diagnostics = diagnostics;
+        self
+    }
+
+    /// Explicit host opt-in for the symbol query tool. Project server
+    /// definitions cannot turn this on, even in a trusted checkout.
+    #[must_use]
+    pub fn tools(&self) -> bool {
+        self.tools
     }
 
     /// Detect the server name and LSP language ID for a file.
@@ -178,8 +240,9 @@ fn program_path(path: &Path) -> bool {
             && path.components().count() == 1
 }
 
-/// Resolve a program against absolute host PATH entries. Explicit paths must
-/// also be absolute, keeping the project directory out of binary discovery.
+/// Resolve a program against the absolute entries of the host's search path.
+/// Explicit paths must also be absolute, keeping the project directory out of
+/// binary discovery.
 pub(crate) fn locate(program: &Path, search: &[PathBuf]) -> Option<PathBuf> {
     let candidates = if program.is_absolute() {
         vec![program.to_owned()]
@@ -214,8 +277,4 @@ fn executable(path: &Path) -> bool {
 #[cfg(not(unix))]
 fn executable(path: &Path) -> bool {
     path.is_file()
-}
-
-pub(crate) fn search_path() -> Vec<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect()
 }

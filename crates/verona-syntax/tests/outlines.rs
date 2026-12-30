@@ -3,7 +3,6 @@ use verona_syntax::outline::{Language, Outline};
 
 #[cfg(any(feature = "rust", feature = "python"))]
 use proptest::prelude::*;
-#[cfg(any(feature = "rust", feature = "python"))]
 use std::num::NonZeroUsize;
 
 #[test]
@@ -17,7 +16,7 @@ fn features_control_grammar_availability() {
                 assert!(enabled);
                 assert_eq!(outline.symbols(), []);
                 assert_eq!(
-                    outline.chunks(std::num::NonZeroUsize::MIN),
+                    outline.chunks(NonZeroUsize::MIN),
                     Vec::<std::ops::Range<usize>>::new()
                 );
             }

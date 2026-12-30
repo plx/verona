@@ -1,5 +1,11 @@
 //! Differential acceptance corpus for the Agent Skills reference validator (#208).
 
+#![cfg(test)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the corpus runs the reference validator that VERONA_SKILLS_REF names"
+)]
+
 use std::{fs, path::Path, process::Command};
 use tempfile::tempdir;
 use verona_skills::skill::Skill;

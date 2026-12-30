@@ -18,6 +18,7 @@ use verona_model::id::{EntryId, NoteId, OperationId, ProtocolGroupId, Seq};
 use verona_model::operation::OperationState;
 use verona_model::outcome::{Elided, Projection, Rung};
 use verona_model::refs::{ActorRef, EntryRef, EventRef, NoteRef, SourceRef};
+use verona_types::error::ErrorChain;
 
 impl ScopeCall<'_> {
     pub(super) fn trace(
@@ -42,7 +43,7 @@ impl ScopeCall<'_> {
                     ..
                 } if !groups.is_empty() => mat
                     .opening_answer(represented_attempt_id)
-                    .map_err(|e| DraftError::Refuse(e.to_string()))?
+                    .map_err(|e| DraftError::Refuse(ErrorChain::new(&e).to_string()))?
                     .map(|(_, group)| group),
                 _ => protocol_group(entry),
             };
@@ -75,29 +76,27 @@ impl ScopeCall<'_> {
             .collect();
         if let Some(first) = chosen.first() {
             let items = sequence::materialize(&chosen, first.base.epoch_id, &mat).map_err(
-                |(entry, error)| DraftError::Refuse(format!("trace entry {entry}: {error}")),
+                |(entry, error)| {
+                    let error = ErrorChain::new(&error);
+                    DraftError::Refuse(format!("trace entry {entry}: {error}"))
+                },
             )?;
             for item in items.into_iter().flatten() {
                 render_fallback(&item.request.item, &mut text);
             }
         }
-        let stated_facts = notes(
-            s,
-            &self.call.arguments["stated_notes"],
-            &operations,
-            &mut text,
-        )?;
+        let facts = notes(s, &self.call.arguments["stated_notes"], &operations)?;
         let elided = Elided {
             entries: (range.len() - selected_entries.len()) as u64,
             failed_operations: omitted_failures.len() as u64,
         };
-        text.push(elision_text(elided));
+        text.push(footer(facts.iter().map(|(_, line)| line.as_str()), elided));
         Ok(Projection {
             id: s.next_id(),
             rung: Rung::TRACE,
             content_ref: Some(s.put_json(&Item::text(Role::User, text.join("\n")))?),
             selected_entries,
-            stated_facts,
+            stated_facts: facts.into_iter().map(|(reference, _)| reference).collect(),
             elided,
             authored_by: actor.clone(),
             first_hand: true,
@@ -106,11 +105,16 @@ impl ScopeCall<'_> {
     }
 }
 
-pub(super) fn elision_text(elided: Elided) -> String {
-    format!(
+pub(super) fn footer<'a>(facts: impl IntoIterator<Item = &'a str>, elided: Elided) -> String {
+    let mut lines: Vec<_> = facts
+        .into_iter()
+        .map(|text| format!("Stated fact: {text}"))
+        .collect();
+    lines.push(format!(
         "Trace omitted {} entries and {} failed operations.",
         elided.entries, elided.failed_operations
-    )
+    ));
+    lines.join("\n")
 }
 
 fn selected_groups(
@@ -199,8 +203,7 @@ fn notes(
     s: &Session,
     requested: &Value,
     operations: &BTreeSet<OperationId>,
-    text: &mut Vec<String>,
-) -> Result<Vec<NoteRef>, DraftError> {
+) -> Result<Vec<(NoteRef, String)>, DraftError> {
     let mut wanted = BTreeSet::new();
     for value in requested
         .as_array()
@@ -208,6 +211,10 @@ fn notes(
         .flatten()
         .filter_map(Value::as_str)
     {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the id's error repeats the text, which the message has"
+        )]
         wanted.insert(
             value
                 .parse::<NoteId>()
@@ -239,12 +246,18 @@ fn notes(
             && let Payload::NoteRecorded(note) = event.data
             && wanted.remove(&note.id)
         {
-            let line: String = read_object(s, note.text_ref)?;
-            text.push(format!("Stated fact: {line}"));
-            facts.push(NoteRef {
+            let line =
+                super::records::note_text(s.store(), s.state(), &note).map_err(|source| {
+                    DraftError::Engine(Box::new(crate::r#loop::LoopError::TraceNote {
+                        note: note.id,
+                        source,
+                    }))
+                })?;
+            let reference = NoteRef {
                 session_id: s.id(),
                 note_id: note.id,
-            });
+            };
+            facts.push((reference, line));
         }
     }
     if let Some(missing) = wanted.first() {

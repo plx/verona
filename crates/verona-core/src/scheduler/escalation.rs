@@ -1,7 +1,7 @@
 //! Retry one confined shell operation on a live, explicit answer (#240).
 
 use serde::Serialize;
-use verona_exec::shell_tool::{ConfinedShell, SHELL_TOOL_NAME};
+use verona_exec::shell_tool::ConfinedShell;
 use verona_model::{
     control::{GrantEndReason, GrantEnded},
     id::GrantId,
@@ -9,11 +9,12 @@ use verona_model::{
 use verona_sandbox::escalation::{WriteGrant, likely_denial};
 use verona_telemetry::init::Redact;
 use verona_tools::context::EnvironmentHandle;
+use verona_types::BuiltinTool;
 
 use super::{
-    ActorRef, AgentLoop, ApprovalOutcome, ApprovalRequest, Authorization, End, EventDraft,
-    EventRef, ExecutionResult, Grant, GrantScope, InvocationId, LoopError, OperationId, Payload,
-    Pending, ResultContext, Spiller, ToolContent, ToolContext, Value,
+    ActorRef, AgentLoop, ApprovalOutcome, ApprovalRequest, ArgumentCheck, Authorization, End,
+    EventDraft, EventRef, ExecutionResult, Grant, GrantScope, InvocationId, LoopError, OperationId,
+    Payload, Pending, Refusal, ResultContext, Spiller, ToolContent, ToolContext, Value,
 };
 use crate::session::Session;
 
@@ -73,12 +74,12 @@ impl AgentLoop {
         let ([op], [outcome]) = (pending, results) else {
             return Ok(None);
         };
-        if op.call.name != SHELL_TOOL_NAME
+        if op.call.name.as_str() != BuiltinTool::Shell.name()
             || op.call.arguments.get("egress").is_some()
             || op.denied.is_some()
             || op.retry.is_some()
             || !denied_by_os(outcome)
-            || !self.has_frozen_builtin(SHELL_TOOL_NAME)
+            || !self.has_frozen_builtin(BuiltinTool::Shell.name())
         {
             return Ok(None);
         }
@@ -96,7 +97,7 @@ impl AgentLoop {
         let Some(answer) = self.review_retry(op, invocation, id, grant).await else {
             return Ok(None);
         };
-        let Some(binding) = sandbox.approved_retry(original, mode, &id.to_string(), &answer) else {
+        let Some(binding) = sandbox.approved_retry(original, mode, id, &answer) else {
             if !answer.source.is_fallback() {
                 outcome
                     .0
@@ -114,7 +115,7 @@ impl AgentLoop {
 
         // Keep the original failure final. Only the replacement has a
         // provider result, linked to the receipts for both operations.
-        let spill = self.visible_result(spiller, SHELL_TOOL_NAME, outcome.0.clone())?;
+        let spill = self.visible_result(spiller, BuiltinTool::Shell.name(), outcome.0.clone())?;
         let failed = self.settle(
             op,
             None,
@@ -128,8 +129,7 @@ impl AgentLoop {
         op.id = id;
         op.attribution.operation_id = Some(id);
         op.approval = Some(answer);
-        op.context =
-            ToolContext::new(id.to_string()).with_environment(EnvironmentHandle::new(binding));
+        op.context = ToolContext::new(id).with_environment(EnvironmentHandle::new(binding));
         op.at = self.record_authorization(
             op.call,
             id,
@@ -141,22 +141,31 @@ impl AgentLoop {
                 approval: op.approval.as_ref(),
                 denial: None,
                 control_revision: op.control_revision,
+                argument_repairs: op.arguments.as_ref().map_or(&[], ArgumentCheck::repairs),
+                argument_validation_skipped: op.arguments.as_ref().and_then(ArgumentCheck::skipped),
             },
         )?;
 
         let interrupted = self.check_before_dispatch(std::slice::from_mut(op), invocation)?;
         if !self.retry_current(op) {
-            op.denied = Some("Session controls changed before sandbox retry.".into());
+            op.denied = Some(Refusal::permission(
+                "Session controls changed before sandbox retry.",
+            ));
         }
         if !interrupted && op.denied.is_none() {
             self.grant_retry(op, original, grant)?;
             self.start_operations(std::slice::from_mut(op))?;
         }
-        *outcome = self
+        #[expect(
+            clippy::expect_used,
+            reason = "execute_batch returns one result for each pending operation, and there is one"
+        )]
+        let result = self
             .execute_batch(std::slice::from_mut(op), invocation, interrupted)
             .await?
             .pop()
             .expect("one shell outcome");
+        *outcome = result;
         outcome.0.content.push(ToolContent::text(
             "The first command failed under confinement and may have made partial changes.",
         ));
@@ -185,8 +194,8 @@ impl AgentLoop {
         let command = secrets.redact(args["command"].as_str()?);
         let cwd = secrets.redact(args.get("cwd").and_then(Value::as_str).unwrap_or("."));
         let request = ApprovalRequest {
-            id: id.to_string().into(),
-            tool: SHELL_TOOL_NAME.into(),
+            id: id.into(),
+            tool: BuiltinTool::Shell.name().into(),
             summary: format!(
                 "Retry the whole shell command once with read/write access to {:?}? \
                  The first run may have made partial changes. Command {command:?}, workspace-relative cwd {cwd:?}.",

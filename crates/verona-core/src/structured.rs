@@ -2,6 +2,8 @@
 //!
 //! Install an [`OutputContract`] on [`LoopConfig`](crate::loop::LoopConfig). A completed
 //! turn returns its validated JSON value through [`RunOutcome`](crate::loop::RunOutcome).
+//! An engine starts its child sessions with that configuration too. To leave them out, use
+//! [`EngineBuilder::output_contract`](crate::api::EngineBuilder::output_contract).
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -16,13 +18,17 @@ use verona_model::{
     refs::{ActorRef, EventRef, SourceRef},
     transition::{Append, NewEntry, append},
 };
-use verona_provider::{event::DecodedResponse, request::SystemBlock};
+use verona_provider::{
+    event::DecodedResponse,
+    request::{PreambleSource, SystemBlock},
+};
 use verona_tools::{schema::SchemaError, validate::CompiledSchema};
 
 use crate::{
     r#loop::{AgentLoop, LoopError},
     session::EventDraft,
 };
+use verona_types::error::ErrorChain;
 
 /// A final response must be a single JSON value satisfying the original schema.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,7 +60,7 @@ impl OutputContract {
 
     pub(crate) fn instruction(&self) -> SystemBlock {
         SystemBlock::new(
-            "preamble:output-contract",
+            PreambleSource::Block("output-contract"),
             format!(
                 "Your final response must be one JSON value matching this JSON Schema. Return only JSON. Use tools normally before the final response.\n{}",
                 self.schema
@@ -67,7 +73,7 @@ impl OutputContract {
 #[derive(Debug, thiserror::Error)]
 pub enum OutputError {
     /// The requested JSON Schema could not be compiled.
-    #[error("invalid output schema: {0}")]
+    #[error("invalid output schema")]
     Schema(#[from] SchemaError),
     /// The response was malformed or failed a schema constraint.
     #[error("final response does not satisfy the output contract: {0}")]
@@ -111,7 +117,10 @@ impl AgentLoop {
         let session = &mut self.session;
         let content = Item::text(
             Role::User,
-            format!("{error}\nReturn a corrected final JSON value matching the output schema."),
+            format!(
+                "{}\nReturn a corrected final JSON value matching the output schema.",
+                ErrorChain::new(error)
+            ),
         );
         let id = session.next_id();
         let transition = append(

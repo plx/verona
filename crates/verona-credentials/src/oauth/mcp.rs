@@ -23,14 +23,31 @@ mod tests;
 
 pub use registration::ClientMetadata;
 
+use std::sync::Arc;
+
 use serde::Deserialize;
 use url::Url;
+use verona_types::secret::Secret;
+use verona_types::{
+    HttpEndpoint,
+    endpoint::OAuthUrl,
+    time::{Clock, SystemClock},
+};
 
 use super::{OAuthAccount, OAuthClient, OAuthError, http};
-use crate::{
-    keychain::{CredentialStore, StoreError},
-    secret::ApiKey,
-};
+use crate::keychain::{CredentialName, CredentialStore, StoreError};
+
+// Issuers and resource indicators are grant identifiers. Unlike the
+// request endpoints, their HTTP spelling must stay an IP literal.
+fn identifier(raw: &str) -> Result<Url, McpError> {
+    let url = HttpEndpoint::<OAuthUrl>::new(raw)
+        .map_err(OAuthError::from)?
+        .into_url();
+    if url.scheme() == "http" && url.domain().is_some() {
+        return Err(McpError::Identifier);
+    }
+    Ok(url)
+}
 
 /// The authorization server and audience of one MCP grant.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,12 +62,12 @@ impl Target {
     /// # Errors
     /// Rejects insecure or malformed endpoints, fragments, userinfo and issuer queries.
     pub fn new(issuer: &str, resource: &str) -> Result<Self, McpError> {
-        if http::endpoint(issuer)?.query().is_some() {
+        if identifier(issuer)?.query().is_some() {
             return Err(McpError::Issuer);
         }
         Ok(Self {
             issuer: issuer.to_owned(),
-            resource: http::endpoint(resource)?.to_string(),
+            resource: identifier(resource)?.into(),
         })
     }
 
@@ -69,22 +86,33 @@ impl Target {
 
 /// The client-registration and authorization fields from discovered server metadata.
 /// Discovery and verification of the document against the selected issuer belong to the host.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct ServerMetadata {
     /// RFC 8414 issuer identifier, compared as an exact string.
     pub issuer: String,
     /// PKCE authorization endpoint advertised by this issuer.
-    pub authorization_endpoint: String,
+    pub authorization_endpoint: HttpEndpoint<OAuthUrl>,
     /// Code exchange and refresh endpoint advertised by this issuer.
-    pub token_endpoint: String,
+    pub token_endpoint: HttpEndpoint<OAuthUrl>,
     /// Whether the server accepts HTTPS Client ID Metadata Document URLs.
     #[serde(default)]
     pub client_id_metadata_document_supported: bool,
     /// Whether the authorization response must carry the issuer per RFC 9207.
     #[serde(default)]
     pub authorization_response_iss_parameter_supported: bool,
-    /// Optional RFC 7591 registration endpoint used by older issuers.
+    /// Optional RFC 7591 endpoint. Check only when dynamic registration
+    /// is needed, so a disabled fallback cannot block a registered client.
     pub registration_endpoint: Option<String>,
+}
+
+impl std::fmt::Debug for ServerMetadata {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The issuer and optional registration URL are still raw strings.
+        f.debug_struct("ServerMetadata")
+            .field("authorization_endpoint", &self.authorization_endpoint)
+            .field("token_endpoint", &self.token_endpoint)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Issuer, registration, storage or OAuth errors. Messages exclude token and response bodies.
@@ -99,6 +127,9 @@ pub enum McpError {
     /// The discovered authorization server does not match the selected issuer.
     #[error("MCP authorization server issuer is invalid or does not match the selected issuer")]
     Issuer,
+    /// Plain HTTP grant identifiers require an explicit loopback address.
+    #[error("MCP grant identifiers require HTTPS or a loopback IP literal")]
+    Identifier,
     /// The client metadata document URL or name was unsuitable.
     #[error("MCP client metadata needs a name and an HTTPS document URL with a path")]
     Metadata,
@@ -115,6 +146,7 @@ pub enum McpError {
 pub struct TokenStore {
     grants: CredentialStore,
     registrations: CredentialStore,
+    clock: Arc<dyn Clock>,
 }
 
 impl TokenStore {
@@ -124,13 +156,23 @@ impl TokenStore {
         Self {
             grants: store.native_vault("mcp-grants"),
             registrations: store.native_vault("mcp-clients"),
+            clock: Arc::new(SystemClock),
         }
+    }
+
+    /// Decides whether a grant is fresh, and stamps new grants, by the time
+    /// `clock` reads instead of the system's ([`OAuthAccount::with_clock`]).
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     fn account(&self, target: &Target) -> OAuthAccount {
         OAuthAccount {
             store: self.grants.clone(),
             name: key("verona.mcp.grant.v1", &target.issuer, &target.resource),
+            clock: Arc::clone(&self.clock),
         }
     }
 
@@ -138,7 +180,7 @@ impl TokenStore {
     ///
     /// # Errors
     /// Reports a failed refresh or access to native storage.
-    pub fn access_token(&self, target: &Target) -> Result<Option<ApiKey>, McpError> {
+    pub fn access_token(&self, target: &Target) -> Result<Option<Secret>, McpError> {
         Ok(self.account(target).access_token()?)
     }
 
@@ -162,28 +204,15 @@ impl TokenStore {
         Ok(self.account(target).remove()?)
     }
 
-    /// Obtains the client identifier and signs in to this resource with browser PKCE.
-    /// A present callback issuer is checked before exchanging the authorization code.
-    /// The host presents the browser URL on a blocking worker as for ordinary OAuth.
+    /// Obtains the client identifier and signs in to this resource with browser PKCE
+    /// while a host request remains active. A present callback issuer is checked before
+    /// exchanging the authorization code. The host presents the browser URL on a
+    /// blocking worker as for ordinary OAuth. Cancelling the request stops the loopback
+    /// listener and prevents a later callback from replacing the stored grant.
     ///
     /// # Errors
-    /// Reports issuer mismatches, registration, authorization or native storage failures.
-    pub fn sign_in(
-        &self,
-        target: &Target,
-        server: &ServerMetadata,
-        metadata: &ClientMetadata,
-        scopes: &[String],
-        present: impl FnOnce(&Url) -> Result<(), OAuthError>,
-    ) -> Result<(), McpError> {
-        self.sign_in_while(target, server, metadata, scopes, || true, present)
-    }
-
-    /// Signs in while a host request remains active. Cancelling the request stops the
-    /// loopback listener and prevents a later callback from replacing the stored grant.
-    ///
-    /// # Errors
-    /// Returns a cancellation, authorization or storage error.
+    /// Reports cancellation, issuer mismatches, registration, authorization or native
+    /// storage failures.
     pub fn sign_in_while(
         &self,
         target: &Target,
@@ -199,10 +228,8 @@ impl TokenStore {
         if server.issuer != target.issuer {
             return Err(McpError::Issuer);
         }
-        http::endpoint(&server.authorization_endpoint)?;
-        http::endpoint(&server.token_endpoint)?;
         let id = metadata.client_id(&self.registrations, server)?;
-        let mut client = OAuthClient::new(id, &server.token_endpoint)?;
+        let mut client = OAuthClient::new(id, server.token_endpoint.clone())?;
         client.resource = Some(target.resource.clone());
         client.response_issuer = Some((
             target.issuer.clone(),
@@ -211,18 +238,20 @@ impl TokenStore {
         client.scopes = scopes.to_vec();
         Ok(client.sign_in_browser_while(
             &self.account(target),
-            &server.authorization_endpoint,
+            server.authorization_endpoint.clone(),
             active,
             present,
         )?)
     }
 }
 
-fn key(domain: &'static str, issuer: &str, subject: &str) -> String {
+/// The credential name for an issuer and a subject: a BLAKE3 hash keyed by
+/// `domain`, written as 64 hex digits.
+fn key(domain: &'static str, issuer: &str, subject: &str) -> CredentialName {
     let mut digest = blake3::Hasher::new_derive_key(domain);
     // Frame the tuple so adjacent issuer and resource bytes cannot overlap.
     digest.update(&(issuer.len() as u64).to_be_bytes());
     digest.update(issuer.as_bytes());
     digest.update(subject.as_bytes());
-    digest.finalize().to_hex().to_string()
+    CredentialName::from_hash(&digest.finalize())
 }

@@ -34,6 +34,21 @@ fn post() -> wiremock::MockBuilder {
         .and(header("authorization", "Bearer fixture-only"))
 }
 
+#[tokio::test]
+async fn reserves_the_uncapped_output_allowance() {
+    crate::admission::check(
+        &QuotaScope::new("openrouter"),
+        Some("fixture-only"),
+        1024,
+        async |server, http, body| {
+            let mut client = fixture(server);
+            client.http = http;
+            drop(client.send(body).await);
+        },
+    )
+    .await;
+}
+
 fn inputs() -> (DecisionState, [DecisionQuestion; 2]) {
     let state = DecisionState::builder()
         .max_chars(15)
@@ -91,7 +106,7 @@ async fn sends_one_ordered_batch_and_reports_elapsed_time_and_charge_once() {
     let backend: &dyn DecisionBackend = &client;
     assert_eq!(backend.name(), format!("openrouter/{MODEL}"));
     let result = backend.answer(&state, &questions).await.unwrap();
-    assert_eq!(result.usage.cost_usd, Some(7.56e-6));
+    assert_eq!(result.usage.cost_usd.map(Usd::get), Some(7.56e-6));
     assert!(result.usage.latency >= delay);
     let [choice, binary] = result.answers.as_slice() else {
         panic!("incomplete batch")
@@ -132,7 +147,10 @@ async fn a_timeout_escalates_through_the_normal_consultation_path() {
                 .set_delay(Duration::from_secs(3))
                 .set_body_json(response(json!({"q0":{"type":"noul","noul":1}}))),
         )
-        .expect(1)
+        // The timeout also covers building and sending the request. On a
+        // loaded machine it can pass before the server reads the request, so
+        // none may arrive. A second one would be a retry.
+        .expect(..=1)
         .mount(&server)
         .await;
     let (state, questions) = inputs();
@@ -312,7 +330,8 @@ fn only_the_host_can_enable_jev_or_supply_its_credentials() {
     .unwrap();
     let mut config = Config::from_layers(Schema::builtin(), vec![project.clone()]).unwrap();
     config.set_workspace_trusted(true);
-    let resolver = CredentialResolver::with_env(CredentialsConfig::default(), BTreeMap::new());
+    let resolver =
+        CredentialResolver::with_env(CredentialsConfig::default(), BTreeMap::new(), None);
     assert!(
         JevBackend::from_config(&config, &resolver)
             .unwrap()
@@ -333,12 +352,16 @@ fn only_the_host_can_enable_jev_or_supply_its_credentials() {
     )
     .unwrap();
     let config = Config::from_layers(Schema::builtin(), vec![host, project]).unwrap();
-    assert!(matches!(
-        JevBackend::from_config(&config, &resolver),
-        Err(JevError::Credential)
-    ));
+    let missing = JevBackend::from_config(&config, &resolver).unwrap_err();
+    assert!(matches!(missing, JevError::Credential(_)), "{missing:?}");
+    let shown = ErrorChain::new(&missing).to_string();
+    assert!(
+        shown.starts_with("OpenRouter credential unavailable: ")
+            && shown.contains("OPENROUTER_API_KEY"),
+        "{shown}"
+    );
     let env = BTreeMap::from([("OPENROUTER_API_KEY".to_owned(), "fixture-only".to_owned())]);
-    let resolver = CredentialResolver::with_env(CredentialsConfig::default(), env);
+    let resolver = CredentialResolver::with_env(CredentialsConfig::default(), env, None);
     let client = JevBackend::from_config(&config, &resolver)
         .unwrap()
         .unwrap();
@@ -352,15 +375,42 @@ fn only_the_host_can_enable_jev_or_supply_its_credentials() {
             .is_none()
     );
     for timeout_ms in [0, 60_001] {
-        assert!(matches!(
-            JevBackend::new(JevConfig { timeout_ms }, "fixture-only".into()),
-            Err(JevError::Timeout)
-        ));
+        let host = LayerData::from_toml(
+            Layer::User,
+            "user.toml",
+            &format!("[decision.jev]\ntimeout_ms={timeout_ms}"),
+        )
+        .unwrap();
+        let config = Config::from_layers(Schema::builtin(), vec![host]).unwrap();
+        let error = JevBackend::from_config(&config, &resolver).unwrap_err();
+        assert!(matches!(error, JevError::Config(_)), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains("expected a whole number of milliseconds from 1 to 60000"),
+            "{error}"
+        );
     }
     assert!(matches!(
         JevBackend::new(JevConfig::default(), "  ".into()),
-        Err(JevError::Credential)
+        Err(JevError::BlankCredential)
     ));
+}
+
+#[tokio::test]
+async fn a_key_that_cannot_be_a_header_is_named_without_its_text() {
+    let mut client =
+        JevBackend::new(JevConfig::default(), "first\nsecond".into()).expect("build client");
+    client.endpoint = "http://127.0.0.1:1/unused".into();
+    let (state, questions) = inputs();
+    let error = client.answer(&state, &questions).await.unwrap_err();
+    assert_eq!(
+        error,
+        DecisionError::Unavailable {
+            message: "could not build Jev request: builder error: failed to parse header value"
+                .into()
+        }
+    );
 }
 
 proptest! {

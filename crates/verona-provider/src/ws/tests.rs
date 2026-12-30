@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     error::EventSequenceError,
-    event::{ProviderEvent, StopReason},
+    event::StopReason,
     http::{ProxyConfig, USER_AGENT},
 };
 use futures::TryStreamExt;
@@ -45,9 +45,9 @@ async fn bind() -> (TcpListener, Url) {
     (listener, Url::parse(&url).expect("fixture URL"))
 }
 
-async fn pair() -> (WsResponse, WebSocketStream<TcpStream>, CancelToken) {
+async fn pair() -> (WsResponse, WebSocketStream<TcpStream>, CancellationToken) {
     let (listener, url) = bind().await;
-    let cancel = CancelToken::new();
+    let cancel = CancellationToken::new();
     let mut headers = HeaderMap::new();
     headers.insert("x-fixture", "yes".parse().expect("fixture header"));
     let client = client();
@@ -76,7 +76,7 @@ async fn pair() -> (WsResponse, WebSocketStream<TcpStream>, CancelToken) {
     };
     let (response, peer) = tokio::join!(send, accept);
     let response = response.expect("send");
-    assert_eq!(response.request_id(), Some("fixture"));
+    assert_eq!(response.request_id(), Some(&"fixture".into()));
     (response, peer, cancel)
 }
 
@@ -146,7 +146,12 @@ proptest! {
 async fn timeout_includes_upgrade_and_first_application_data() {
     let (listener, url) = bind().await;
     let client = client();
-    let send = client.send(url, HeaderMap::new(), PAYLOAD.into(), CancelToken::new());
+    let send = client.send(
+        url,
+        HeaderMap::new(),
+        PAYLOAD.into(),
+        CancellationToken::new(),
+    );
     let hold = async {
         let (peer, _) = listener.accept().await.expect("peer");
         pause();
@@ -169,7 +174,7 @@ async fn timeout_includes_upgrade_and_first_application_data() {
         next.await,
         Some(Err(network(
             "first WebSocket message timed out",
-            Some("fixture")
+            Some(&"fixture".into())
         )))
     );
     assert!(events.next().await.is_none());
@@ -199,7 +204,10 @@ async fn idle_timeout_restarts_after_data_and_terminates_once() {
     advance(Duration::from_secs(2)).await;
     assert_eq!(
         next.await,
-        Some(Err(network("WebSocket stream stalled", Some("fixture"))))
+        Some(Err(network(
+            "WebSocket stream stalled",
+            Some(&"fixture".into())
+        )))
     );
     assert!(events.next().await.is_none());
 }
@@ -207,7 +215,7 @@ async fn idle_timeout_restarts_after_data_and_terminates_once() {
 #[tokio::test]
 async fn cancellation_stops_pending_upgrade_or_receive_without_retry() {
     let (listener, url) = bind().await;
-    let cancel = CancelToken::new();
+    let cancel = CancellationToken::new();
     let client = client();
     let send = client.send(
         url.clone(),
@@ -239,10 +247,93 @@ async fn cancellation_stops_pending_upgrade_or_receive_without_retry() {
     assert!(events.next().await.is_none());
 }
 
+/// The error of a request to `url` that never gets a response.
+async fn refused(url: Url) -> ProviderError {
+    client()
+        .send(
+            url,
+            HeaderMap::new(),
+            PAYLOAD.into(),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("no connection")
+}
+
+#[tokio::test]
+async fn a_failed_connection_keeps_its_cause_and_leaves_out_the_url() {
+    let (listener, mut url) = bind().await;
+    drop(listener);
+    url.set_query(Some("key=private"));
+    let error = refused(url).await;
+    assert!(matches!(error, ProviderError::Network { .. }));
+    assert!(error.is_retryable());
+    let text = error.to_string();
+    assert!(
+        text.starts_with("network error: WebSocket connection failed: "),
+        "{text}"
+    );
+    let refusal = std::io::Error::from(std::io::ErrorKind::ConnectionRefused).to_string();
+    assert!(
+        text.to_lowercase().contains(&refusal.to_lowercase()),
+        "{text}"
+    );
+    assert!(
+        !format!("{error:?} {text}").contains("private"),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_connection_lost_without_a_close_frame_keeps_its_cause() {
+    let (response, peer, _) = pair().await;
+    drop(peer);
+    let error = response
+        .into_events()
+        .try_next()
+        .await
+        .expect_err("the peer is gone");
+    let detail = error.detail().expect("a detail");
+    assert_eq!(detail.request_id, Some("fixture".into()));
+    let cause = detail
+        .message
+        .strip_prefix("WebSocket read failed: ")
+        .expect("a cause");
+    assert_eq!(
+        cause,
+        "WebSocket protocol error: Connection reset without closing handshake"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_write_keeps_its_cause() {
+    let (mut response, mut peer, _) = pair().await;
+    peer.close(None).await.expect("close");
+    assert_eq!(response.receive().await, Ok(None));
+    let error = response
+        .connection
+        .send("private".into(), CancellationToken::new())
+        .await
+        .expect_err("the connection is closed");
+    let detail = error.detail().expect("a detail");
+    assert_eq!(detail.request_id, Some("fixture".into()));
+    let cause = detail.message.strip_prefix("WebSocket write failed: ");
+    assert!(cause.is_some_and(|cause| !cause.is_empty()), "{error:?}");
+    assert!(!format!("{error:?}").contains("private"));
+}
+
 async fn reject(reply: &str) -> ProviderError {
+    reject_with(client(), reply).await
+}
+
+async fn reject_with(client: WsClient, reply: &str) -> ProviderError {
     let (listener, url) = bind().await;
-    let client = client();
-    let send = client.send(url, HeaderMap::new(), PAYLOAD.into(), CancelToken::new());
+    let send = client.send(
+        url,
+        HeaderMap::new(),
+        PAYLOAD.into(),
+        CancellationToken::new(),
+    );
     let serve = async {
         let (peer, _) = listener.accept().await.expect("accept");
         let mut reader = BufReader::new(peer);
@@ -275,14 +366,71 @@ async fn invalid_handshake_and_provider_status_do_not_echo_bodies_or_follow_redi
     assert!(matches!(quota, ProviderError::RateLimited { .. }));
     assert_eq!(quota.retry_after(), Some(Duration::from_secs(13)));
     assert_eq!(
-        quota.detail().expect("status").request_id.as_deref(),
-        Some("r1")
+        quota.detail().expect("status").request_id,
+        Some("r1".into())
     );
     assert!(!format!("{quota:?}").contains("private"));
 
     let redirect = reject("HTTP/1.1 307 Temporary Redirect\r\nLocation: /again\r\n\r\n").await;
     assert_eq!(redirect.detail().expect("status").status, Some(307));
     assert!(!redirect.is_retryable());
+}
+
+#[tokio::test]
+async fn a_refused_upgrade_maps_like_any_other_rejected_request() {
+    for (status, header, kind) in [
+        ("403 Forbidden", "X-Should-Retry: true", "auth"),
+        ("408 Request Timeout", "X-Test: 1", "network"),
+        ("408 Request Timeout", "X-Should-Retry: false", "network"),
+        ("409 Conflict", "X-Test: 1", "server"),
+        ("426 Upgrade Required", "X-Test: 1", "invalid_request"),
+        ("426 Upgrade Required", "X-Should-Retry: true", "overloaded"),
+        (
+            "429 Too Many Requests",
+            "X-Should-Retry: false",
+            "rate_limited",
+        ),
+        ("500 Internal Server Error", "X-Test: 1", "server"),
+        (
+            "500 Internal Server Error",
+            "X-Should-Retry: false",
+            "server",
+        ),
+        ("501 Not Implemented", "X-Test: 1", "invalid_request"),
+        ("503 Service Unavailable", "X-Test: 1", "overloaded"),
+        (
+            "503 Service Unavailable",
+            "X-Should-Retry: false",
+            "overloaded",
+        ),
+    ] {
+        let reply = format!(
+            "HTTP/1.1 {status}\r\n{header}\r\nX-Request-Id: r1\r\nRetry-After: 13\r\nContent-Length: 0\r\n\r\n"
+        );
+        let error = reject(&reply).await;
+        assert_eq!(error.kind(), kind, "{status} {header}");
+        let detail = error.detail().expect("a detail");
+        assert_eq!(detail.status, status[..3].parse().ok());
+        assert_eq!(detail.request_id, Some("r1".into()));
+        let hint = matches!(kind, "rate_limited" | "overloaded").then_some(Duration::from_secs(13));
+        assert_eq!(error.retry_after(), hint, "{status} {header}");
+        let retried =
+            header != "X-Should-Retry: false" && !matches!(kind, "auth" | "invalid_request");
+        assert_eq!(error.is_retryable(), retried, "{status} {header}");
+    }
+}
+
+#[tokio::test]
+async fn a_refused_upgrade_measures_its_retry_after_date_from_the_client_clock() {
+    // Thirty seconds after the client's clock, and long before the system's.
+    let clock = verona_types::time::ManualClock::new(Timestamp::from_unix_secs(784_111_747));
+    let quota = reject_with(
+        client().with_clock(Arc::new(clock)),
+        "HTTP/1.1 429 Too Many Requests\r\nRetry-After: Sun, 06 Nov 1994 08:49:37 GMT\r\nContent-Length: 0\r\n\r\n",
+    )
+    .await;
+    assert!(matches!(quota, ProviderError::RateLimited { .. }));
+    assert_eq!(quota.retry_after(), Some(Duration::from_secs(30)));
 }
 
 #[tokio::test]
@@ -295,7 +443,12 @@ async fn invalid_arguments_fail_before_dispatch() {
     ] {
         let url = Url::parse(address).expect("url");
         let result = client
-            .send(url, HeaderMap::new(), PAYLOAD.into(), CancelToken::new())
+            .send(
+                url,
+                HeaderMap::new(),
+                PAYLOAD.into(),
+                CancellationToken::new(),
+            )
             .await;
         assert!(matches!(result, Err(ProviderError::InvalidRequest(_))));
     }
@@ -315,7 +468,7 @@ async fn invalid_arguments_fail_before_dispatch() {
                 Url::parse("ws://localhost/").expect("url"),
                 headers,
                 PAYLOAD.into(),
-                CancelToken::new(),
+                CancellationToken::new(),
             )
             .await;
         assert!(matches!(result, Err(ProviderError::InvalidRequest(_))));
@@ -340,31 +493,38 @@ async fn oversized_message_is_rejected_before_waiting_for_its_body() {
     let result = timeout(Duration::from_secs(5), events.try_next())
         .await
         .expect("no body required");
-    assert_eq!(
-        result,
-        Err(network("WebSocket read failed", Some("fixture")))
+    let expected = format!(
+        "WebSocket read failed: Space limit exceeded: Message too long: {} > {MAX_MESSAGE_BYTES}",
+        MAX_MESSAGE_BYTES + 1
     );
+    assert_eq!(result, Err(network(expected, Some(&"fixture".into()))));
     assert!(events.next().await.is_none());
 }
 
 #[tokio::test]
 async fn invalid_data_and_abnormal_close_end_the_stream_with_one_error() {
-    for message in [
-        Message::binary(vec![0xff]),
-        Message::Close(Some(CloseFrame {
-            code: CloseCode::Error,
-            reason: "private".into(),
-        })),
+    for (message, expected) in [
+        (
+            Message::binary([b"private", &[0xff][..]].concat()),
+            "non-UTF-8 WebSocket message: UTF-8 encoding error: \
+             invalid utf-8 sequence of 1 bytes from index 7",
+        ),
+        (
+            Message::Close(Some(CloseFrame {
+                code: CloseCode::Error,
+                reason: "private".into(),
+            })),
+            "abnormal WebSocket close",
+        ),
     ] {
         let (response, mut peer, _) = pair().await;
         peer.send(message).await.expect("write");
         let mut events = response.into_events();
         let err = events.try_next().await.expect_err("malformed or closed");
-        assert!(matches!(err, ProviderError::Network(_)));
-        assert_eq!(
-            err.detail().expect("error").request_id.as_deref(),
-            Some("fixture")
-        );
+        assert!(matches!(err, ProviderError::Network { .. }));
+        let detail = err.detail().expect("error");
+        assert_eq!(detail.request_id, Some("fixture".into()));
+        assert_eq!(detail.message, expected);
         assert!(!format!("{err:?}").contains("private"));
         assert!(events.next().await.is_none());
     }
@@ -467,14 +627,14 @@ async fn only_a_successfully_drained_response_can_start_another_turn() {
     let response = idle
         .take()
         .expect("connection")
-        .send("next".into(), CancelToken::new())
+        .send("next".into(), CancellationToken::new())
         .await
         .expect("reuse");
     assert_eq!(
         peer.try_next().await.expect("turn"),
         Some(Message::text("next"))
     );
-    assert_eq!(response.request_id(), Some("fixture"));
+    assert_eq!(response.request_id(), Some(&"fixture".into()));
     peer.send(Message::text("start")).await.expect("start");
     peer.send(Message::text("invalid"))
         .await

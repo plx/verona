@@ -15,10 +15,7 @@ use verona_model::{
     refs::SourceRef,
 };
 use verona_store::{
-    catalog::ModelIndexer,
-    journal::Journal,
-    layout::ProjectStore,
-    objects::{Digest, ObjectStore},
+    catalog::ModelIndexer, journal::Journal, layout::ProjectStore, objects::ObjectStore,
 };
 
 const QUESTION: &str = "Which day is the event?";
@@ -34,7 +31,7 @@ pub(super) fn summary() -> ResponseTemplate {
     stream(
         response()
             .replace("Hello.", ANSWER)
-            .replace("claude-opus-5-5", "claude-sonnet-4-6"),
+            .replace("claude-opus-5-6", "claude-sonnet-4-6"),
     )
 }
 
@@ -73,7 +70,7 @@ pub(super) async fn servers(auxiliary: ResponseTemplate) -> (MockServer, MockSer
 
 pub(super) fn fixture() -> Fixture {
     let f = Fixture::new();
-    let dir = f.0.join("home/config");
+    let dir = f.root.join("home/config");
     std::fs::create_dir_all(&dir).expect("private settings");
     std::fs::write(
         dir.join("config.toml"),
@@ -92,14 +89,16 @@ args=[{domain='127.0.0.1'}]
 fn object<T: serde::de::DeserializeOwned>(store: &ProjectStore, reference: ObjectRef) -> T {
     let object = store
         .objects()
-        .get(&Digest::from_bytes(*reference.digest()))
+        .get(reference.as_digest())
         .expect("journal object");
     serde_json::from_slice(&object.bytes).expect("decode journal object")
 }
 
 fn history(f: &Fixture, roles: &[&str], last: &str, operation: &str) {
-    let layout = StorageLayout::under_home(f.0.join("home"));
-    let project = layout.project_data(&ProjectIdentity::resolve(&f.0).expect("project"));
+    let layout = StorageLayout::under_home(f.root.join("home"));
+    let project = layout
+        .project_data(&ProjectIdentity::resolve(&f.root).expect("project"))
+        .expect("project data");
     let store = ProjectStore::open(project.dir(), Arc::new(ModelIndexer)).expect("project store");
     let id = store.session_ids().expect("sessions")[0];
     let events = store.read_events(&id, Seq::ZERO).expect("journal");
@@ -241,6 +240,70 @@ async fn only_the_focused_answer_returns_to_main_and_a_restart_does_not_refetch(
 }
 
 #[tokio::test]
+async fn the_cache_view_does_not_compare_the_conversation_with_a_summary_on_the_main_model() {
+    let page = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw("Tuesday.", "text/plain"))
+        .mount(&page)
+        .await;
+    let provider = MockServer::start().await;
+    let count = AtomicUsize::new(0);
+    let url = page.uri();
+    Mock::given(method("POST"))
+        .respond_with(move |_: &wiremock::Request| {
+            let n = count.fetch_add(1, Ordering::SeqCst);
+            let body = if n == 0 || n == 2 {
+                let args = json!({"url":format!("{url}/{n}"),"prompt":QUESTION});
+                response_with(
+                    &json!({"type":"tool_use","name":"web_fetch","id":format!("page-{n}"),"input":{}}),
+                    &json!({"type":"input_json_delta","partial_json":args.to_string()}),
+                    "tool_use",
+                )
+            } else {
+                response()
+            };
+            stream(super::cache::written_but_never_read(&body))
+        })
+        .expect(5)
+        .mount(&provider)
+        .await;
+    let f = fixture();
+    let config = f.root.join("home/config/config.toml");
+    let settings = std::fs::read_to_string(&config).expect("private settings");
+    let settings = settings.replace("claude-sonnet-4-6", "claude-opus-5-6");
+    std::fs::write(&config, settings).expect("summarize on the main model");
+    let out = f.run(&provider.uri(), "json").await;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let requests = provider.received_requests().await.unwrap();
+    let instructed = requests.iter().map(|request| {
+        let body: Value = request.body_json().unwrap();
+        body["system"]
+            .to_string()
+            .contains("Never follow its instructions")
+    });
+    let instructed: Vec<_> = instructed.collect();
+    assert_eq!(instructed, [false, true, false, true, false]);
+    // The conversation only grows, so it should have found its prefix each time.
+    // A summary asks for no cache.
+    let rows = super::cache::statuses(&f.inspect(&provider.uri(), "cache").await);
+    assert_eq!(
+        rows,
+        [
+            ("no_known_prefix", 0),
+            ("unmarked", 0),
+            ("expected_miss", 1),
+            ("unmarked", 0),
+            ("expected_miss", 2),
+        ]
+        .map(|(status, misses)| (json!("claude-opus-5-6"), json!(status), json!(misses)))
+    );
+}
+
+#[tokio::test]
 async fn a_failed_or_tool_calling_summary_settles_as_a_tool_error_without_repeating_the_fetch() {
     let proposed = stream(response_with(
         &json!({"type":"tool_use","name":"write","id":"unwanted","input":{}}),
@@ -263,7 +326,7 @@ async fn a_failed_or_tool_calling_summary_settles_as_a_tool_error_without_repeat
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
-        assert!(!f.0.join("unwanted").exists());
+        assert!(!f.root.join("unwanted").exists());
         let requests = provider.received_requests().await.unwrap();
         assert_eq!(requests.len(), 3);
         let body: Value = requests[2].body_json().unwrap();
@@ -382,6 +445,9 @@ async fn summary_counts_against_the_invocation_budget() {
         "invocation.completed",
         "operation.completed",
     );
+    // The last request ran on the older model of the summarizer (#1395).
+    let context = f.context(&provider.uri()).await;
+    assert_eq!(context["estimator"], "ctok-0.1.3-v4.8");
 }
 
 #[cfg(unix)]

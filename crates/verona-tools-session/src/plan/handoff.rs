@@ -1,21 +1,16 @@
 //! Present the current session plan for a one-time permission change (#205).
 
-use std::fmt::Write;
-
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use verona_protocol::command::PermissionMode;
 use verona_tools::{
     context::ToolContext,
     meta::{ConcurrencyClass, ToolMeta},
     result::{ToolError, ToolResult},
     tool::Tool,
 };
+use verona_types::{BuiltinTool, PermissionMode};
 
 use super::{Plan, Status};
-
-/// The built-in operation that requests review of the saved task list.
-pub const NAME: &str = "submit_plan";
 
 /// The only transition a plan approval can request.
 pub const TARGET: PermissionMode = PermissionMode::AcceptEdits;
@@ -39,16 +34,22 @@ pub fn summary(plan: &Plan, args: &Value) -> Result<String, ToolError> {
             "Save a nonempty plan with update_plan before asking for approval.",
         ));
     }
-    let mut text = format!("{EXPLANATION}\nProposed tasks");
-    for item in &plan.items {
-        let status = match item.status {
-            Status::Pending => "pending",
-            Status::InProgress => "in progress",
-            Status::Completed => "completed",
-        };
-        write!(text, "\n[{status}] {:?}", item.text).expect("write to string");
-    }
-    Ok(text)
+    let tasks = plan
+        .items
+        .iter()
+        .map(|item| {
+            let status = match item.status {
+                Status::Pending => "pending",
+                Status::InProgress => "in progress",
+                Status::Completed => "completed",
+            };
+            format!("[{status}] {:?}", item.text)
+        })
+        .collect::<Vec<_>>();
+    Ok(format!(
+        "{EXPLANATION}\nProposed tasks\n{}",
+        tasks.join("\n")
+    ))
 }
 
 /// Request review of the committed plan. The scheduler supplies the reviewed
@@ -60,7 +61,7 @@ pub struct SubmitPlan;
 #[async_trait]
 impl Tool for SubmitPlan {
     fn name(&self) -> &'static str {
-        NAME
+        BuiltinTool::SubmitPlan.name()
     }
 
     fn description(&self) -> &'static str {
@@ -93,6 +94,24 @@ mod tests {
     use super::*;
     use crate::plan::PlanItem;
     use proptest::prelude::*;
+    use verona_tools::context::{EnvironmentHandle, test_operation_id};
+
+    /// The journal keeps this result, and clients read it.
+    #[tokio::test]
+    async fn an_approved_plan_records_the_new_mode_by_its_configuration_name() {
+        let plan =
+            Plan::from_update(json!({"items":[{"text":"real","status":"pending"}]})).unwrap();
+        let ctx =
+            ToolContext::new(test_operation_id(1)).with_environment(EnvironmentHandle::new(plan));
+        let result = SubmitPlan.call(&ctx, json!({})).await.unwrap();
+        assert_eq!(
+            result.structured,
+            Some(json!({
+                "permission_mode": "accept-edits",
+                "plan": {"items": [{"text": "real", "status": "pending"}]},
+            }))
+        );
+    }
 
     #[test]
     fn neither_an_empty_plan_nor_a_model_supplied_replacement_can_be_approved() {

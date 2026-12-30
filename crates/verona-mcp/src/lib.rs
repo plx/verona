@@ -20,7 +20,7 @@
 //! let endpoint = Endpoint::Http("http://127.0.0.1:8080/mcp".parse()?);
 //! let source = Arc::new(McpSource::connect(endpoint, Lifecycle::Auto, Duration::from_secs(30)).await?);
 //! let mut registry = ToolRegistry::new();
-//! registry.attach_source(ToolOrigin::mcp("local"), SourceTrust::Untrusted, source.clone()).await?;
+//! registry.attach_source(ToolOrigin::mcp("local".parse()?), SourceTrust::Untrusted, source.clone()).await?;
 //! // The host can now dispatch the registry's qualified names.
 //! source.shutdown().await;
 //! # Ok(())
@@ -46,7 +46,6 @@ use rmcp::{
 };
 use serde_json::Value;
 use tokio::sync::{Mutex, watch};
-use url::Url;
 use verona_credentials::environment::SecretEnvironment;
 use verona_tools::{
     context::ToolContext,
@@ -54,6 +53,7 @@ use verona_tools::{
     source::{SourceListing, ToolSource},
     tool::ToolDefinition,
 };
+use verona_types::{EnvVarName, HttpEndpoint, MediaType, endpoint::McpServerUrl};
 
 /// A host-approved MCP endpoint. Program arguments pass directly to the child.
 #[derive(Clone)]
@@ -70,11 +70,13 @@ pub enum Endpoint {
         secrets: SecretEnvironment,
     },
     /// Connect to a Streamable HTTP server.
-    Http(Url),
+    Http(HttpEndpoint<McpServerUrl>),
     /// Connect to an approved OAuth-protected Streamable HTTP server.
     AuthorizedHttp(authorization::AuthorizedEndpoint),
 }
 
+// A derived implementation would also print stdio arguments and the path of
+// a URL, which can hold a token.
 impl fmt::Debug for Endpoint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -84,9 +86,9 @@ impl fmt::Debug for Endpoint {
                 .finish_non_exhaustive(),
             Self::AuthorizedHttp(endpoint) => fmt::Debug::fmt(endpoint, f),
             Self::Http(url) => f
-                .debug_tuple("Http")
-                .field(&url.origin().ascii_serialization())
-                .finish(),
+                .debug_struct("Http")
+                .field("origin", &url.as_url().origin().ascii_serialization())
+                .finish_non_exhaustive(),
         }
     }
 }
@@ -122,7 +124,7 @@ struct State {
 /// One restartable connection behind Verona's tool-source interface.
 pub struct McpSource {
     endpoint: Endpoint,
-    child_env: BTreeMap<String, String>,
+    child_env: BTreeMap<EnvVarName, String>,
     mode: Lifecycle,
     timeout: Duration,
     legacy: Arc<legacy::LegacyOptions>,
@@ -164,7 +166,7 @@ impl McpSource {
         endpoint: Endpoint,
         mode: Lifecycle,
         timeout: Duration,
-        child_env: BTreeMap<String, String>,
+        child_env: BTreeMap<EnvVarName, String>,
     ) -> Result<Self, ToolError> {
         Self::open(
             endpoint,
@@ -201,7 +203,7 @@ impl McpSource {
         endpoint: Endpoint,
         mode: Lifecycle,
         timeout: Duration,
-        child_env: BTreeMap<String, String>,
+        child_env: BTreeMap<EnvVarName, String>,
         options: legacy::LegacyOptions,
     ) -> Result<Self, ToolError> {
         let (sender, changes) = watch::channel(());
@@ -275,6 +277,10 @@ impl McpSource {
     }
 
     async fn start(&self, state: &mut State) -> Result<(), ToolError> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a timeout's error says only that it passed, which Timeout says with its length"
+        )]
         let connection = tokio::time::timeout(
             self.timeout,
             Connection::start(
@@ -282,7 +288,7 @@ impl McpSource {
                 &self.child_env,
                 self.mode,
                 state.changes.clone(),
-                self.legacy.clone(),
+                Arc::clone(&self.legacy),
                 self.timeout,
             ),
         )
@@ -297,7 +303,7 @@ fn stopped() -> ToolError {
     ToolError::failed("MCP source has been shut down")
 }
 
-fn failed(error: impl std::fmt::Display) -> ToolError {
+fn failed(error: impl fmt::Display) -> ToolError {
     ToolError::failed(format!("MCP server: {error}"))
 }
 
@@ -326,6 +332,10 @@ impl ToolSource for McpSource {
         let run = async {
             let peer = self.peer().await?;
             if resources::reserved(name) {
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "a timeout's error says only that it passed, which Timeout says with its length"
+                )]
                 return tokio::time::timeout(self.timeout, resources::call(&peer, ctx, name, args))
                     .await
                     .map_err(|_| ToolError::timeout(self.timeout))?;
@@ -360,7 +370,10 @@ fn tool_result(result: rmcp::model::CallToolResult) -> Result<ToolResult, ToolEr
             .into_iter()
             .map(|block| match block {
                 ContentBlock::Text(text) => Ok(ToolContent::text(text.text)),
-                ContentBlock::Image(image) => Ok(ToolContent::image(image.mime_type, image.data)),
+                ContentBlock::Image(image) => Ok(match MediaType::new(image.mime_type.as_str()) {
+                    Ok(media_type) => ToolContent::image(media_type, image.data),
+                    Err(_) => omitted_image(&image.mime_type),
+                }),
                 other => serde_json::to_string(&other)
                     .map(ToolContent::text)
                     .map_err(failed),
@@ -370,6 +383,15 @@ fn tool_result(result: rmcp::model::CallToolResult) -> Result<ToolResult, ToolEr
     .with_error(result.is_error.unwrap_or(false));
     output.structured = result.structured_content;
     Ok(output)
+}
+
+/// Stands in for an image whose `mimeType` does not validate, so the rest of
+/// the result survives and no recorded image carries a type that matches
+/// nothing. It names the media type and leaves out the data.
+fn omitted_image(mime_type: &str) -> ToolContent {
+    ToolContent::text(format!(
+        "[Image omitted: {mime_type:?} is not a valid media type.]"
+    ))
 }
 
 #[cfg(test)]
@@ -390,7 +412,7 @@ mod tests {
             for (image, data) in segments {
                 if image {
                     wire.push(ContentBlock::image(data.clone(), "image/png"));
-                    expected.push(ToolContent::image("image/png", data));
+                    expected.push(ToolContent::image(MediaType::IMAGE_PNG, data));
                 } else {
                     wire.push(ContentBlock::text(data.clone()));
                     expected.push(ToolContent::text(data));
@@ -405,5 +427,37 @@ mod tests {
             prop_assert_eq!(lower.structured, structured);
             prop_assert_eq!(lower.is_error, is_error);
         }
+    }
+
+    #[test]
+    fn an_image_keeps_a_valid_media_type_as_the_server_wrote_it() {
+        let result =
+            CallToolResult::success(vec![ContentBlock::image("iVBORw0KGgo=", "image/PNG")]);
+        let lowered = tool_result(result).unwrap();
+        let [ToolContent::Image { media_type, data }] = lowered.content.as_slice() else {
+            panic!("expected one image: {:?}", lowered.content);
+        };
+        assert_eq!(media_type.as_str(), "image/PNG");
+        assert!(media_type.is(&MediaType::IMAGE_PNG));
+        assert_eq!(data, "iVBORw0KGgo=");
+    }
+
+    #[test]
+    fn an_image_with_an_invalid_media_type_becomes_a_notice() {
+        let result = CallToolResult::success(vec![
+            ContentBlock::text("before"),
+            ContentBlock::image("iVBORw0KGgo=", "png"),
+            ContentBlock::text("after"),
+        ]);
+        let lowered = tool_result(result).unwrap();
+        assert_eq!(
+            lowered.content,
+            [
+                ToolContent::text("before"),
+                ToolContent::text(r#"[Image omitted: "png" is not a valid media type.]"#),
+                ToolContent::text("after"),
+            ]
+        );
+        assert!(!lowered.is_error);
     }
 }

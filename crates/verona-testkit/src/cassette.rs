@@ -5,8 +5,9 @@
 //! A *cassette* is a JSON file of recorded HTTP exchanges: each request
 //! (method, path and query, headers, body) and its response (status, headers,
 //! and the body as the chunks that arrived, so a streamed response replays as
-//! a stream). Auth headers, API-key query parameters and any secret those
-//! carried are redacted before anything is written.
+//! a stream). The [`Redactor`] masks configured headers and query parameters.
+//! It also checks for echoed values of at least eight bytes and explicitly
+//! registered credentials across response chunks before saving them.
 //!
 //! Recording and replay both run a local HTTP server, and the adapter under
 //! test points its base URL at [`CassetteSession::uri`]. The adapter therefore
@@ -47,6 +48,7 @@
 
 use std::collections::BTreeSet;
 use std::convert::Infallible;
+use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -66,20 +68,22 @@ use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use verona_provider::http::{HttpClient, HttpConfig, HttpError};
+use verona_types::secret::{REDACTED, Scrubber, Secret};
+
+use crate::env;
 
 /// The cassette format version this module reads and writes.
 pub const CASSETTE_VERSION: u32 = 1;
 
-/// The text that replaces every redacted value.
-pub const REDACTED: &str = "[REDACTED]";
-
 /// The environment variable that switches [`CassetteSession`] to recording.
 ///
-/// Any value other than empty, `0`, `false`, `no` or `off` records.
+/// It is read with [`env::flag`]: any value other than empty, `0`, `false`,
+/// `no` or `off` records.
 pub const RECORD_ENV: &str = "VERONA_RECORD";
 
-/// The environment variable CI systems set. When it is set to anything other
-/// than empty, `0`, `false`, `no` or `off`, recording is refused.
+/// The environment variable CI systems set. It is read with [`env::flag`]:
+/// when it is set to anything other than empty, `0`, `false`, `no` or `off`,
+/// recording is refused.
 pub const CI_ENV: &str = "CI";
 
 /// A header the cassette servers add to responses they make up themselves,
@@ -110,10 +114,6 @@ pub const DEFAULT_REDACTED_HEADERS: [&str; 10] = [
 /// Query parameters redacted by [`Redactor::default`].
 pub const DEFAULT_REDACTED_QUERY_PARAMS: [&str; 6] =
     ["key", "api_key", "api-key", "apikey", "access_token", "sig"];
-
-/// Values of redacted headers and query parameters shorter than this are not
-/// also scrubbed from bodies, so a short value cannot redact ordinary text.
-const MIN_LEARNED_SECRET_LEN: usize = 8;
 
 /// Hop-by-hop and transport headers that are neither forwarded nor recorded.
 const SKIPPED_REQUEST_HEADERS: [&str; 10] = [
@@ -267,7 +267,8 @@ pub struct RecordedResponse {
     /// The headers as name and value pairs, names in lower case. Transport
     /// headers such as `content-length` are left out.
     pub headers: Vec<(String, String)>,
-    /// The body, as the chunks that arrived from the upstream.
+    /// One chunk per upstream chunk. A redaction spanning chunks puts
+    /// its marker in the first one and can leave subsequent chunks empty.
     pub chunks: Vec<Body>,
     /// Set when the upstream body failed after these chunks. Replay then
     /// breaks the connection at the same point.
@@ -348,18 +349,20 @@ impl Body {
 
 /// Decides what is removed from a recording.
 ///
-/// Values of redacted headers and query parameters become [`REDACTED`]. Each
-/// such value that is at least eight bytes long, and the token after the
-/// scheme in values such as `Bearer <token>`, is also scrubbed from every
-/// other header, the path, and the bodies of the same exchange, so a key the
-/// upstream echoes back does not leak. Explicit [`Redactor::secret`]s are
-/// scrubbed everywhere. Scrubbing works chunk by chunk, so a secret split
-/// across two response chunks is not caught.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Values of redacted headers and query parameters become [`REDACTED`].
+/// Values and tokens after a scheme such as `Bearer` are also scrubbed
+/// from the path, other headers and bodies of this exchange when they have
+/// at least eight bytes. [`Redactor::secret`] also registers short credentials.
+/// [`verona_types::secret::StreamScrubber`] matches literal and escaped
+/// spellings even across response chunks.
+///
+/// Its `Debug` output names the redacted headers and query parameters but
+/// shows only how many explicit secrets there are, never their values.
+#[derive(Clone)]
 pub struct Redactor {
     headers: BTreeSet<String>,
     query_params: BTreeSet<String>,
-    secrets: Vec<String>,
+    secrets: Scrubber,
 }
 
 impl Default for Redactor {
@@ -375,8 +378,18 @@ impl Default for Redactor {
                 .iter()
                 .map(|name| (*name).to_owned())
                 .collect(),
-            secrets: Vec::new(),
+            secrets: Scrubber::default(),
         }
+    }
+}
+
+impl fmt::Debug for Redactor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Redactor")
+            .field("headers", &self.headers)
+            .field("query_params", &self.query_params)
+            .field("secrets", &self.secrets.len())
+            .finish()
     }
 }
 
@@ -401,13 +414,10 @@ impl Redactor {
         self
     }
 
-    /// Also scrubs `value` wherever it appears. An empty value is ignored.
+    /// Also scrubs `value` wherever it appears. Blank values are ignored.
     #[must_use]
     pub fn secret(mut self, value: impl Into<String>) -> Self {
-        let value = value.into();
-        if !value.is_empty() {
-            self.secrets.push(value);
-        }
+        self.secrets.add_credential(&Secret::new(value));
         self
     }
 
@@ -432,19 +442,18 @@ impl Redactor {
         headers: &HeaderMap,
         body: &[u8],
     ) -> (RecordedRequest, Scrubber) {
-        let mut learned = Vec::new();
+        let mut scrubber = self.secrets.clone();
         for (name, value) in headers {
             if self.redacts_header(name.as_str()) {
-                learn_secret(&mut learned, &String::from_utf8_lossy(value.as_bytes()));
+                learn_secret(&mut scrubber, &String::from_utf8_lossy(value.as_bytes()));
             }
         }
-        let path = self.redact_query(path_and_query, &mut learned);
-        let scrubber = Scrubber::new(&self.secrets, learned);
+        let path = self.redact_query(path_and_query, &mut scrubber);
         let request = RecordedRequest {
             method: method.as_str().to_owned(),
-            path: scrubber.text(&path),
+            path: scrubber.redact(&path).into_owned(),
             headers: self.headers(headers, &SKIPPED_REQUEST_HEADERS, &scrubber),
-            body: Body::from_bytes(&scrubber.bytes(body)),
+            body: Body::from_bytes(&scrubber.redact_bytes(body)),
         };
         (request, scrubber)
     }
@@ -477,14 +486,16 @@ impl Redactor {
                 let value = if self.redacts_header(name.as_str()) {
                     REDACTED.to_owned()
                 } else {
-                    scrubber.text(&String::from_utf8_lossy(value.as_bytes()))
+                    scrubber
+                        .redact(&String::from_utf8_lossy(value.as_bytes()))
+                        .into_owned()
                 };
                 (name.as_str().to_owned(), value)
             })
             .collect()
     }
 
-    fn redact_query(&self, path_and_query: &str, learned: &mut Vec<String>) -> String {
+    fn redact_query(&self, path_and_query: &str, scrubber: &mut Scrubber) -> String {
         let Some((path, query)) = path_and_query.split_once('?') else {
             return path_and_query.to_owned();
         };
@@ -494,8 +505,8 @@ impl Redactor {
                 // Names are compared decoded, so `%61pi_key` is `api_key`, and
                 // both spellings of the value are scrubbed elsewhere.
                 Some((key, value)) if self.redacts_query_param(&percent_decode(key)) => {
-                    learn_secret(learned, value);
-                    learn_secret(learned, &percent_decode(value));
+                    learn_secret(scrubber, value);
+                    learn_secret(scrubber, &percent_decode(value));
                     format!("{key}={REDACTED}")
                 }
                 _ => pair.to_owned(),
@@ -522,7 +533,7 @@ fn percent_decode(input: &str) -> String {
             _ => None,
         };
         if let Some((high, low)) = escaped {
-            output.push(high << 4 | low);
+            output.push((high << 4) | low);
             index += 3;
         } else {
             output.push(if byte == b'+' { b' ' } else { byte });
@@ -534,70 +545,12 @@ fn percent_decode(input: &str) -> String {
 
 /// Remembers a redacted value, and the token after its scheme, so they can
 /// be scrubbed from the rest of the exchange.
-fn learn_secret(learned: &mut Vec<String>, value: &str) {
+fn learn_secret(scrubber: &mut Scrubber, value: &str) {
     let value = value.trim();
-    learned.push(value.to_owned());
+    scrubber.add(value);
     if let Some((_scheme, token)) = value.rsplit_once(' ') {
-        learned.push(token.to_owned());
+        scrubber.add(token);
     }
-}
-
-/// Replaces secrets with [`REDACTED`] in one exchange.
-#[derive(Debug, Clone, Default)]
-struct Scrubber {
-    /// Longest first, so a secret that contains another is replaced whole.
-    secrets: Vec<Vec<u8>>,
-}
-
-impl Scrubber {
-    fn new(explicit: &[String], learned: Vec<String>) -> Self {
-        let mut secrets: Vec<Vec<u8>> = explicit
-            .iter()
-            .filter(|secret| !secret.is_empty())
-            .cloned()
-            .chain(
-                learned
-                    .into_iter()
-                    .filter(|secret| secret.len() >= MIN_LEARNED_SECRET_LEN),
-            )
-            .map(String::into_bytes)
-            .collect();
-        secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
-        secrets.dedup();
-        Self { secrets }
-    }
-
-    fn bytes(&self, input: &[u8]) -> Vec<u8> {
-        let mut output = input.to_vec();
-        for secret in &self.secrets {
-            output = replace_all(&output, secret, REDACTED.as_bytes());
-        }
-        output
-    }
-
-    fn text(&self, input: &str) -> String {
-        // Secrets and the replacement are both UTF-8, so the result is too.
-        String::from_utf8_lossy(&self.bytes(input.as_bytes())).into_owned()
-    }
-}
-
-/// `haystack` with every occurrence of the non-empty `needle` replaced.
-fn replace_all(haystack: &[u8], needle: &[u8], with: &[u8]) -> Vec<u8> {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return haystack.to_vec();
-    }
-    let mut output = Vec::with_capacity(haystack.len());
-    let mut rest = haystack;
-    while !rest.is_empty() {
-        if rest.starts_with(needle) {
-            output.extend_from_slice(with);
-            rest = &rest[needle.len()..];
-        } else {
-            output.push(rest[0]);
-            rest = &rest[1..];
-        }
-    }
-    output
 }
 
 /// How replay matches incoming requests to recorded ones.
@@ -642,21 +595,24 @@ impl Mode {
     /// [`CassetteError::RecordingInCi`] when recording is asked for and
     /// [`CI_ENV`] is set.
     pub fn from_env() -> Result<Self, CassetteError> {
-        Self::resolve(
-            std::env::var(RECORD_ENV).ok().as_deref(),
-            std::env::var(CI_ENV).ok().as_deref(),
-        )
+        Self::from_switches(env::flag(RECORD_ENV), env::flag(CI_ENV))
     }
 
-    /// The mode for the given values of [`RECORD_ENV`] and [`CI_ENV`].
+    /// The mode for the given values of [`RECORD_ENV`] and [`CI_ENV`], `None`
+    /// for a variable that is unset. Each is read as [`env::flag`] reads it.
     ///
     /// # Errors
     ///
     /// [`CassetteError::RecordingInCi`] when `record` and `ci` are both set.
     pub fn resolve(record: Option<&str>, ci: Option<&str>) -> Result<Self, CassetteError> {
-        if !is_set(record) {
+        Self::from_switches(env::is_on(record), env::is_on(ci))
+    }
+
+    /// The mode for the given states of the two switches.
+    fn from_switches(record: bool, ci: bool) -> Result<Self, CassetteError> {
+        if !record {
             Ok(Self::Replay)
-        } else if is_set(ci) {
+        } else if ci {
             Err(CassetteError::RecordingInCi)
         } else {
             Ok(Self::Record)
@@ -664,19 +620,11 @@ impl Mode {
     }
 }
 
-/// Whether a flag variable is set to something other than a "no" value.
-fn is_set(value: Option<&str>) -> bool {
-    value.is_some_and(|value| {
-        let value = value.trim().to_ascii_lowercase();
-        !matches!(value.as_str(), "" | "0" | "false" | "no" | "off")
-    })
-}
-
 /// An error from loading, saving, recording or replaying a cassette.
 #[derive(Debug, thiserror::Error)]
 pub enum CassetteError {
     /// The cassette file could not be read or written.
-    #[error("could not read or write cassette {}: {source}", .path.display())]
+    #[error("could not read or write cassette {}", .path.display())]
     Io {
         /// The cassette file.
         path: PathBuf,
@@ -694,7 +642,7 @@ pub enum CassetteError {
         path: PathBuf,
     },
     /// The cassette is not valid JSON or has the wrong shape.
-    #[error("invalid cassette: {0}")]
+    #[error("invalid cassette")]
     Format(#[from] serde_json::Error),
     /// The cassette has a version this module cannot read.
     #[error("unsupported cassette version {found}; expected {CASSETTE_VERSION}")]
@@ -706,10 +654,10 @@ pub enum CassetteError {
     #[error("refusing to record a cassette in CI; unset {RECORD_ENV} or run outside CI")]
     RecordingInCi,
     /// The local server could not start.
-    #[error("could not start the cassette server: {0}")]
+    #[error("could not start the cassette server")]
     Server(#[source] io::Error),
     /// The client that forwards recorded requests could not be built.
-    #[error("could not build the recording client: {0}")]
+    #[error("could not build the recording client")]
     Client(#[source] HttpError),
     /// Replay saw requests the cassette did not match, or, in strict mode,
     /// left recorded interactions unplayed.
@@ -745,19 +693,29 @@ impl LocalServer {
             .await
             .map_err(CassetteError::Server)?;
         let address = listener.local_addr().map_err(CassetteError::Server)?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "LocalServer holds the handle and aborts the task on drop"
+        )]
         let accept = tokio::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
                     continue;
                 };
                 let handler = Arc::clone(&handler);
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "a connection ends with its client, which sees a failure itself"
+                )]
                 tokio::spawn(async move {
                     let service = service_fn(move |request| {
                         let handler = Arc::clone(&handler);
                         async move { Ok::<_, Infallible>(handler.handle(request).await) }
                     });
-                    // A connection that fails only affects its own client,
-                    // which sees the error itself.
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "a connection that fails only affects its own client, which sees the error itself"
+                    )]
                     let _ = http1::Builder::new()
                         .serve_connection(TokioIo::new(stream), service)
                         .await;
@@ -869,8 +827,8 @@ impl RecordingServer {
         &self.server.uri
     }
 
-    /// What has been recorded so far. A response still streaming has only
-    /// the chunks that have arrived.
+    /// What has been recorded so far. During streaming, this includes only
+    /// chunks already checked for secrets, including matches across chunks.
     #[must_use]
     pub fn cassette(&self) -> Cassette {
         Cassette {
@@ -880,7 +838,8 @@ impl RecordingServer {
     }
 
     /// Stops the server and returns the recording. Read every response to
-    /// its end first, or the recording holds only part of it.
+    /// its end first. EOF and upstream errors flush the checked bytes. If
+    /// the client cancels early, the recording can omit unfinished chunks.
     #[must_use]
     pub fn finish(self) -> Cassette {
         self.cassette()
@@ -935,7 +894,7 @@ impl RecordState {
             Err(message) => {
                 // Record the 502 the client saw, so replay fails the same
                 // way and a retry that followed still lines up.
-                let message = scrubber.text(&message);
+                let message = scrubber.redact(&message).into_owned();
                 lock(&self.interactions)[index].response = RecordedResponse {
                     status: StatusCode::BAD_GATEWAY.as_u16(),
                     headers: vec![(CASSETTE_HEADER.to_owned(), UPSTREAM_ERROR.to_owned())],
@@ -955,25 +914,7 @@ impl RecordState {
         lock(&self.interactions)[index].response =
             self.redactor.response(status, &headers, &scrubber);
 
-        let state = Arc::clone(&self);
-        let chunks = upstream.bytes_stream().map(move |chunk| {
-            let mut interactions = lock(&state.interactions);
-            let recorded = &mut interactions[index].response;
-            match chunk {
-                Ok(chunk) => {
-                    recorded
-                        .chunks
-                        .push(Body::from_bytes(&scrubber.bytes(&chunk)));
-                    Ok(Frame::data(chunk))
-                }
-                Err(error) => {
-                    recorded.error = Some(scrubber.text(&error.to_string()));
-                    Err(BoxError::from(error))
-                }
-            }
-        });
-
-        let mut response = Response::new(StreamBody::new(chunks).boxed_unsync());
+        let mut response = Response::new(self.record_body(index, upstream, scrubber));
         *response.status_mut() = status;
         for (name, value) in &headers {
             if !SKIPPED_RESPONSE_HEADERS.contains(&name.as_str()) {
@@ -981,6 +922,41 @@ impl RecordState {
             }
         }
         Ok(response)
+    }
+
+    // Keep undecided bytes in the forwarding stream, outside the snapshot.
+    // A cancelled stream drops them without publishing them.
+    fn record_body(
+        self: Arc<Self>,
+        index: usize,
+        upstream: reqwest::Response,
+        scrubber: Scrubber,
+    ) -> ResponseBody {
+        let state = Some((upstream, scrubber.into_stream()));
+        let chunks = futures::stream::unfold(state, move |state| {
+            let recorder = Arc::clone(&self);
+            async move {
+                let (mut upstream, mut stream) = state?;
+                let next = upstream.chunk().await;
+                let mut interactions = lock(&recorder.interactions);
+                let response = &mut interactions[index].response;
+                let save = |bytes: &[u8]| response.chunks.push(Body::from_bytes(bytes));
+                match next {
+                    Ok(Some(chunk)) => {
+                        stream.push(&chunk, save);
+                        Some((Ok(Frame::data(chunk)), Some((upstream, stream))))
+                    }
+                    end => {
+                        let scrubber = stream.finish(save);
+                        let error = end.err()?;
+                        response.error = Some(scrubber.redact(&error.to_string()).into_owned());
+                        Some((Err(BoxError::from(error)), None))
+                    }
+                }
+            }
+        });
+
+        StreamBody::new(chunks).boxed_unsync()
     }
 }
 
@@ -1301,7 +1277,7 @@ impl CassetteSession {
                 Ok(Self::Replay(ReplayServer::start(cassette, &config).await?))
             }
             Mode::Record => {
-                if is_set(std::env::var(CI_ENV).ok().as_deref()) {
+                if env::flag(CI_ENV) {
                     return Err(CassetteError::RecordingInCi);
                 }
                 let client =
@@ -1354,6 +1330,9 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
+
+    /// More than any response these tests read.
+    const BODY_LIMIT: usize = 64 * 1024;
 
     const SSE: &str = "event: message_start\ndata: {\"type\":\"message_start\"}\n\n\
                        event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
@@ -1412,12 +1391,6 @@ mod tests {
         }
     }
 
-    fn scratch_path(name: &str) -> PathBuf {
-        std::env::temp_dir()
-            .join(format!("verona-cassette-{}", std::process::id()))
-            .join(name)
-    }
-
     #[tokio::test]
     async fn record_then_replay_round_trip() {
         let upstream = MockServer::start().await;
@@ -1448,8 +1421,8 @@ mod tests {
         )
         .await
         .expect("tape request succeeds");
-        assert_eq!(response.request_id(), Some("req_123"));
-        assert_eq!(response.text().await.expect("body"), SSE);
+        assert_eq!(response.request_id(), Some(&"req_123".into()));
+        assert_eq!(response.text_limited(BODY_LIMIT).await.expect("body"), SSE);
         let tape = recorder.finish();
 
         // The upstream saw exactly one request; replay must not reach it.
@@ -1474,7 +1447,8 @@ mod tests {
         assert_eq!(only.response.body(), SSE.as_bytes());
 
         // Through the file format and back.
-        let path = scratch_path("round-trip/cassette.json");
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("round-trip/cassette.json");
         tape.save(&path).expect("saves");
         let loaded = Cassette::load(&path).expect("loads");
         assert_eq!(loaded, tape);
@@ -1499,7 +1473,7 @@ mod tests {
         .await
         .expect("replayed request succeeds");
         assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.request_id(), Some("req_123"));
+        assert_eq!(response.request_id(), Some(&"req_123".into()));
         assert_eq!(
             response
                 .headers()
@@ -1507,9 +1481,104 @@ mod tests {
                 .map(HeaderValue::as_bytes),
             Some(&b"text/event-stream"[..])
         );
-        assert_eq!(response.text().await.expect("body"), SSE);
+        assert_eq!(response.text_limited(BODY_LIMIT).await.expect("body"), SSE);
         session.finish().expect("every interaction played");
-        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn recorder_forwards_split_credentials_but_never_replays_them() {
+        let mut source = interaction("POST", "/stream", "", "before fixture-");
+        source
+            .response
+            .chunks
+            .extend([Body::from_bytes(b"split-"), Body::from_bytes(b"key after")]);
+        let upstream = ReplayServer::start(cassette(vec![source]), &CassetteConfig::default())
+            .await
+            .expect("mock upstream");
+        let recorder = RecordingServer::start(upstream.uri(), client(), &CassetteConfig::default())
+            .await
+            .expect("recorder");
+        let response = post(
+            &client(),
+            format!("{}/stream", recorder.uri()),
+            &[("x-api-key", "fixture-split-key")],
+            "",
+        )
+        .await
+        .expect("request");
+        assert_eq!(
+            response.bytes_limited(BODY_LIMIT).await.expect("live body"),
+            "before fixture-split-key after"
+        );
+        upstream.finish().expect("upstream finished");
+        let tape = recorder.finish();
+        assert_eq!(
+            tape.interactions[0].response.body(),
+            b"before [REDACTED] after"
+        );
+        let replay = ReplayServer::start(tape, &CassetteConfig::default())
+            .await
+            .expect("start replay");
+        let response = post(&client(), format!("{}/stream", replay.uri()), &[], "")
+            .await
+            .expect("replay request");
+        assert_eq!(
+            response
+                .bytes_limited(BODY_LIMIT)
+                .await
+                .expect("replayed body"),
+            "before [REDACTED] after"
+        );
+        replay.finish().expect("replayed");
+    }
+
+    #[tokio::test]
+    async fn unfinished_recordings_hide_pending_bytes_and_failures_flush_only_clean_chunks() {
+        for cancel in [true, false] {
+            let recorder = RecordingServer::start(
+                "http://unused.invalid",
+                client(),
+                &CassetteConfig::default(),
+            )
+            .await
+            .unwrap();
+            let mut entry = interaction("POST", "/", "", "");
+            entry.response.chunks.clear();
+            lock(&recorder.state.interactions).push(entry);
+            let mut scrubber = Scrubber::default();
+            scrubber.add("fixture-split-key");
+            let chunks = futures::stream::iter([
+                Ok(Bytes::from_static(b"fixture-")),
+                Ok(Bytes::from_static(b"split-key\xff after!")),
+                Err(io::Error::other("fixture-split-key")),
+            ]);
+            let upstream = Response::new(reqwest::Body::wrap_stream(chunks));
+            let mut live = Arc::clone(&recorder.state).record_body(0, upstream.into(), scrubber);
+            let first = live.frame().await.unwrap().unwrap().into_data().unwrap();
+            assert_eq!(first, "fixture-");
+            assert!(!format!("{recorder:?}").contains("fixture-"));
+            assert_eq!(recorder.cassette().interactions[0].response.chunks.len(), 0);
+            if cancel {
+                drop(live);
+                assert_eq!(recorder.finish().interactions[0].response.chunks.len(), 0);
+                continue;
+            }
+            let second = live.frame().await.unwrap().unwrap().into_data().unwrap();
+            assert_eq!(second.as_ref(), b"split-key\xff after!");
+            // The first chunk is safe to publish before the stream ends.
+            let snapshot = recorder.cassette();
+            assert_eq!(
+                snapshot.interactions[0].response.body(),
+                REDACTED.as_bytes()
+            );
+            assert!(!snapshot.to_json().unwrap().contains("fixture-"));
+            assert!(live.frame().await.unwrap().is_err());
+            let tape = recorder.finish();
+            let saved = &tape.interactions[0].response;
+            assert_eq!(saved.body(), b"[REDACTED]\xff after!");
+            assert!(saved.error.is_some());
+            assert!(!tape.to_json().unwrap().contains("fixture-"));
+        }
     }
 
     #[tokio::test]
@@ -1659,7 +1728,10 @@ mod tests {
             let response = post(&client, format!("{}{path}", server.uri()), &[], "")
                 .await
                 .expect("in order");
-            assert_eq!(response.text().await.expect("body"), expected);
+            assert_eq!(
+                response.text_limited(BODY_LIMIT).await.expect("body"),
+                expected
+            );
         }
         assert_eq!(server.played(), 2);
         assert!(
@@ -1699,7 +1771,10 @@ mod tests {
             let response = post(&client, format!("{}{path}", server.uri()), &[], "different")
                 .await
                 .expect("matches loosely");
-            assert_eq!(response.text().await.expect("body"), expected);
+            assert_eq!(
+                response.text_limited(BODY_LIMIT).await.expect("body"),
+                expected
+            );
         }
         // Each interaction plays once.
         post(&client, format!("{}/second", server.uri()), &[], "")
@@ -1733,7 +1808,10 @@ mod tests {
         let response = post(&client, format!("{}/stream", server.uri()), &[], "")
             .await
             .expect("replays");
-        let body = response.bytes().await.expect("whole body");
+        let body = response
+            .bytes_limited(BODY_LIMIT)
+            .await
+            .expect("whole body");
         assert_eq!(&body[..], b"data: 1\n\ndata: 2\n\n\xff\xfe");
 
         let response = post(&client, format!("{}/broken", server.uri()), &[], "")
@@ -1755,9 +1833,10 @@ mod tests {
 
     #[tokio::test]
     async fn replaying_a_missing_cassette_says_how_to_record() {
+        let dir = tempfile::tempdir().expect("temp dir");
         let error = CassetteSession::start_with_mode(
             Mode::Replay,
-            scratch_path("does-not-exist.json"),
+            dir.path().join("does-not-exist.json"),
             "http://unused.invalid",
             CassetteConfig::default(),
         )
@@ -1812,6 +1891,34 @@ mod tests {
     }
 
     #[test]
+    fn cassette_scrubs_escaped_credentials_without_changing_other_bytes_or_markers() {
+        let redactor = Redactor::new()
+            .secret("  ")
+            .secret("RE")
+            .secret("key\u{1}end");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            HeaderValue::from_static("Bearer tok\"1234"),
+        );
+        let (request, _) = redactor.request(
+            &Method::POST,
+            "/?key=token-1234",
+            &headers,
+            b"\xffkey\\u0001end  key\\u{1}end  RE token-1234 tok\\\"1234\xfe",
+        );
+        assert_eq!(
+            request.body.as_bytes(),
+            b"\xff[REDACTED]  [REDACTED]  [REDACTED] [REDACTED] [REDACTED]\xfe",
+        );
+        assert_eq!(request.path, "/?key=[REDACTED]");
+        // Credentials learned from one request stay local to its exchange.
+        let body = b"token-1234 tok\\\"1234";
+        let (next, _) = redactor.request(&Method::POST, "/", &HeaderMap::new(), body);
+        assert_eq!(next.body.as_bytes(), body);
+    }
+
+    #[test]
     fn short_redacted_values_are_not_scrubbed_elsewhere() {
         let mut headers = HeaderMap::new();
         headers.insert("x-api-key", HeaderValue::from_static("abc"));
@@ -1839,6 +1946,36 @@ mod tests {
     }
 
     #[test]
+    fn debug_output_counts_secrets_without_showing_them() {
+        const SECRET: &str = "sk-test-0123456789abcdef";
+        let redactor = Redactor::new().header("X-Custom-Auth").secret(SECRET);
+        let config = CassetteConfig {
+            redactor: redactor.clone(),
+            ..CassetteConfig::default()
+        };
+        for debug in [
+            format!("{redactor:?}"),
+            format!("{redactor:#?}"),
+            format!("{config:?}"),
+            format!("{config:#?}"),
+        ] {
+            assert!(!debug.contains(SECRET), "secret in {debug}");
+            assert!(debug.contains("secrets: 1"), "no count in {debug}");
+            assert!(debug.contains("\"x-custom-auth\""), "no header in {debug}");
+            assert!(debug.contains("\"api_key\""), "no query param in {debug}");
+        }
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            HeaderValue::from_static("Bearer learned-token-0123456789"),
+        );
+        let (_, scrubber) = redactor.request(&Method::POST, "/", &headers, b"");
+        // The explicit secret, the header value and the token after `Bearer`.
+        assert_eq!(format!("{scrubber:?}"), "Scrubber { secrets: 3 }");
+    }
+
+    #[test]
     fn percent_decode_handles_edges() {
         assert_eq!(percent_decode("a%2Fb+c"), "a/b c");
         assert_eq!(percent_decode("%61pi_key"), "api_key");
@@ -1847,6 +1984,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test awaits the slow request"
+    )]
     async fn recording_keeps_request_arrival_order() {
         let upstream = MockServer::start().await;
         Mock::given(path("/slow"))
@@ -1869,7 +2010,12 @@ mod tests {
         let slow = tokio::spawn({
             let client = client.clone();
             let url = format!("{}/slow", recorder.uri());
-            async move { post(&client, url, &[], "").await?.text().await }
+            async move {
+                post(&client, url, &[], "")
+                    .await?
+                    .text_limited(BODY_LIMIT)
+                    .await
+            }
         });
         // Send the fast request only once the slow one has arrived.
         while recorder.cassette().interactions.is_empty() {
@@ -1878,7 +2024,7 @@ mod tests {
         let fast = post(&client, format!("{}/fast", recorder.uri()), &[], "")
             .await
             .expect("fast")
-            .text()
+            .text_limited(BODY_LIMIT)
             .await
             .expect("fast body");
         assert_eq!(fast, "fast");
@@ -1942,12 +2088,5 @@ mod tests {
             Some(UPSTREAM_ERROR.as_bytes())
         );
         server.finish().expect("played");
-    }
-
-    #[test]
-    fn replace_all_handles_edges() {
-        assert_eq!(replace_all(b"aXbX", b"X", b"--"), b"a--b--");
-        assert_eq!(replace_all(b"ab", b"abc", b"-"), b"ab");
-        assert_eq!(replace_all(b"abc", b"", b"-"), b"abc");
     }
 }

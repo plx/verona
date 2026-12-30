@@ -7,7 +7,7 @@ use super::{
 async fn external_edit_is_reported_once_and_a_stale_write_is_refused() {
     let server = MockServer::start().await;
     let fixture = Fixture::new();
-    let file = fixture.0.join("watched.txt");
+    let file = fixture.root.join("watched.txt");
     std::fs::write(&file, "original bytes").expect("file");
     let target = file.clone();
     Mock::given(method("POST"))

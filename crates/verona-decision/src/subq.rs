@@ -7,24 +7,23 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures::StreamExt;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::IgnoredAny};
 use tokio::time::{Instant, sleep, sleep_until};
-use verona_config::load::Config;
-use verona_credentials::{
-    resolve::{CredentialResolver, EnvSource},
-    secret::{ApiKey, ExposeSecret},
-};
+use tokio_util::sync::CancellationToken;
+use verona_config::load::{Config, ConfigError};
+use verona_credentials::resolve::{CredentialError, CredentialResolver, EnvSource};
 use verona_provider::{
-    adapter::{CancelToken, Credentials, Secret},
-    http::{HttpClient, HttpConfig, HttpError},
-    ratelimit::TokenBudget,
+    adapter::Credentials,
+    http::{BodyError, HttpClient, HttpConfig, HttpError},
+    ratelimit::{QuotaScope, TokenBudget},
     retry::{RetryPolicy, Retryable},
 };
+use verona_types::secret::{ExposeSecret, Secret};
+use verona_types::{BilledTokens, Millis, ProviderRequestId, Usd, UsdPerMTok};
 
 use crate::{
     backend::{DecisionBackend, DecisionError, DecisionResponse, DecisionUsage},
-    local::DecisionSection,
+    local::host_section,
     question::{DecisionQuestion, DecisionState},
 };
 
@@ -37,12 +36,16 @@ pub const MODEL: &str = "subq-snap-1.3";
 const ENDPOINT: &str = "https://api.subq.ai/v1/systemone";
 const RESPONSE_LIMIT: usize = 4 * 1024 * 1024;
 
+/// The range of [`SubqConfig::timeout_ms`]: 1 to 60,000 ms. `verona
+/// decision-eval --timeout-ms` reads the same type.
+pub type SubqTimeout = Millis<1, 60_000>;
+
 /// Host-owned settings under `[decision.subq]`. The origin and model are fixed.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SubqConfig {
     /// Whole-call deadline including admission, all attempts and backoff (1–60,000 ms).
-    pub timeout_ms: u64,
+    pub timeout_ms: SubqTimeout,
     /// Total attempts including the first (1–3). The default never retries.
     pub max_attempts: u32,
 }
@@ -50,9 +53,21 @@ pub struct SubqConfig {
 impl Default for SubqConfig {
     fn default() -> Self {
         Self {
-            timeout_ms: 15_000,
+            timeout_ms: const { SubqTimeout::new(15_000).expect("15 seconds is in range") },
             max_attempts: 1,
         }
+    }
+}
+
+impl SubqConfig {
+    /// The `[decision.subq]` settings, when a host layer supplies them. This
+    /// resolves no credential, so an offline check can call it too.
+    ///
+    /// # Errors
+    /// Reports an unknown key or a value of the wrong type.
+    pub fn from_config(config: &Config) -> Result<Option<Self>, ConfigError> {
+        let section = host_section::<Self, IgnoredAny>(config)?;
+        Ok(section.and_then(|section| section.subq))
     }
 }
 
@@ -61,16 +76,20 @@ impl Default for SubqConfig {
 pub enum SubqError {
     /// Malformed host settings.
     #[error(transparent)]
-    Config(#[from] verona_config::load::ConfigError),
-    /// Invalid attempt or deadline limits.
-    #[error("expected 1–3 attempts and a 1–60000 ms SubQ deadline")]
+    Config(#[from] ConfigError),
+    /// An attempt limit outside 1–3.
+    #[error("expected 1–3 SubQ attempts")]
     Limits,
-    /// No usable credential was resolved.
+    /// The host supplied a blank key.
+    #[error("the SubQ credential is blank")]
+    BlankCredential,
+    /// The key could not be resolved. The cause can name the path of a key
+    /// file or a helper, which a client must not get.
     #[error("SubQ credential unavailable")]
-    Credential,
+    Credential(#[source] CredentialError),
     /// The HTTP client could not be initialized.
     #[error("could not build the SubQ HTTP client")]
-    Http,
+    Http(#[source] HttpError),
 }
 
 /// A terminal outcome or a failed attempt. Provider error text is never copied.
@@ -124,7 +143,7 @@ pub struct SubqAttempt {
     /// HTTP status if headers arrived.
     pub status: Option<u16>,
     /// Provider correlation ID when supplied.
-    pub request_id: Option<String>,
+    pub request_id: Option<ProviderRequestId>,
     /// Time spent on this attempt including local admission.
     pub elapsed: Duration,
     /// Failure before the next wait, if any.
@@ -167,11 +186,25 @@ pub struct SubqUsage {
 }
 
 impl SubqUsage {
-    /// Estimate at the Dec 2026 reference text price of $0.04 per million
-    /// input tokens. This does not establish the actual charge or promotion.
+    /// The December 2026 reference text price: $0.04 per million input
+    /// tokens.
+    pub const REFERENCE_RATE: UsdPerMTok = UsdPerMTok::new(0.04).expect("a valid rate");
+
+    /// Estimate of the input tokens at [`REFERENCE_RATE`](Self::REFERENCE_RATE).
+    /// This does not establish the actual charge or promotion.
+    ///
+    /// # Panics
+    ///
+    /// Never: a `u32` count at the reference rate is far below `f64::MAX`.
     #[must_use]
-    pub fn estimated_normal_usd(self) -> f64 {
-        f64::from(self.input_tokens) * 0.04 / 1_000_000.0
+    #[expect(
+        clippy::expect_used,
+        reason = "a u32 count at $0.04 per million tokens costs at most about $172, far below f64::MAX"
+    )]
+    pub fn estimated_normal_usd(self) -> Usd {
+        Self::REFERENCE_RATE
+            .cost(BilledTokens::new(self.input_tokens.into()))
+            .expect("a u32 count at the reference rate is finite")
     }
 }
 
@@ -180,7 +213,7 @@ impl SubqUsage {
 pub struct SubqBackend {
     http: HttpClient,
     endpoint: String,
-    key: ApiKey,
+    key: Secret,
     config: SubqConfig,
 }
 
@@ -188,19 +221,20 @@ impl SubqBackend {
     /// Configure a pinned Snap client with a host-resolved key.
     ///
     /// # Errors
-    /// Rejects invalid limits, a blank key or a client initialization failure.
-    pub fn new(config: SubqConfig, key: ApiKey) -> Result<Self, SubqError> {
-        if !(1..=60_000).contains(&config.timeout_ms) || !(1..=3).contains(&config.max_attempts) {
+    /// Rejects an invalid attempt limit, a blank key or a client
+    /// initialization failure.
+    pub fn new(config: SubqConfig, key: Secret) -> Result<Self, SubqError> {
+        if !(1..=3).contains(&config.max_attempts) {
             return Err(SubqError::Limits);
         }
         if key.is_blank() {
-            return Err(SubqError::Credential);
+            return Err(SubqError::BlankCredential);
         }
         let http = HttpClient::single_request(HttpConfig {
             max_error_body_bytes: 0,
             ..HttpConfig::default()
         })
-        .map_err(|_| SubqError::Http)?;
+        .map_err(SubqError::Http)?;
         Ok(Self {
             http,
             endpoint: ENDPOINT.into(),
@@ -216,9 +250,9 @@ impl SubqBackend {
     /// Returns an error if the replay transport cannot be constructed.
     #[cfg(feature = "replay")]
     pub fn for_replay(port: u16) -> Result<Self, SubqError> {
-        let mut client = Self::new(SubqConfig::default(), ApiKey::new("replay-only"))?;
+        let mut client = Self::new(SubqConfig::default(), Secret::new("replay-only"))?;
         (client.http, client.endpoint) =
-            crate::system_one::replay(ENDPOINT, port).map_err(|_| SubqError::Http)?;
+            crate::system_one::replay(ENDPOINT, port).map_err(SubqError::Http)?;
         Ok(client)
     }
 
@@ -231,15 +265,12 @@ impl SubqBackend {
         config: &Config,
         credentials: &CredentialResolver<E>,
     ) -> Result<Option<Self>, SubqError> {
-        let section = config
-            .host_settings()?
-            .section::<DecisionSection<serde::de::IgnoredAny, SubqConfig>>("decision")?;
-        let Some(settings) = section.and_then(|s| s.subq) else {
+        let Some(settings) = SubqConfig::from_config(config)? else {
             return Ok(None);
         };
         let key = credentials
-            .resolve("subq")
-            .map_err(|_| SubqError::Credential)?
+            .resolve(&"subq".into())
+            .map_err(SubqError::Credential)?
             .key;
         Self::new(settings, key).map(Some)
     }
@@ -263,7 +294,7 @@ impl SubqBackend {
         &self,
         state: &DecisionState,
         questions: &[DecisionQuestion],
-        cancel: &CancelToken,
+        cancel: &CancellationToken,
     ) -> SubqObservation {
         let start = Instant::now();
         let mut evidence = SubqObservation {
@@ -280,7 +311,7 @@ impl SubqBackend {
         } else if questions.is_empty() {
             evidence.result = Ok(DecisionResponse::free(vec![]));
         } else if let Ok(body) = Self::request_body(state, questions) {
-            let deadline = start + Duration::from_millis(self.config.timeout_ms);
+            let deadline = start + self.config.timeout_ms.duration();
             evidence.result = self
                 .run(&body, questions, cancel, deadline, &mut evidence)
                 .await;
@@ -296,7 +327,7 @@ impl SubqBackend {
         &self,
         body: &[u8],
         questions: &[DecisionQuestion],
-        cancel: &CancelToken,
+        cancel: &CancellationToken,
         deadline: Instant,
         evidence: &mut SubqObservation,
     ) -> Result<DecisionResponse, SubqFailure> {
@@ -316,8 +347,14 @@ impl SubqBackend {
                 () = cancel.cancelled() => Err(SubqFailure::Cancelled),
                 () = sleep_until(deadline) => Err(SubqFailure::Timeout),
                 result = self.send(body, &mut attempt) => match result {
-                    Ok(bytes) => wire::decode(&bytes, questions, evidence, self.key.expose_secret()),
-                    Err(Failed::Invalid) => Err(SubqFailure::InvalidResponse),
+                    Ok(bytes) => wire::decode(&bytes, questions, evidence, self.key.expose_secret())
+                        .inspect_err(|_| {
+                            schedule.give_up();
+                        }),
+                    Err(Failed::Invalid) => {
+                        schedule.give_up();
+                        Err(SubqFailure::InvalidResponse)
+                    }
                     Err(Failed::Send(error)) => {
                         attempt.status = error.status().map(|s| s.as_u16()).or(attempt.status);
                         if let Some(id) = error.request_id() {
@@ -325,9 +362,14 @@ impl SubqBackend {
                         }
                         let failure = classify(&error);
                         attempt.retry_after = error.retry_after();
-                        if matches!(failure, SubqFailure::RateLimited | SubqFailure::Overloaded |
+                        let decision = if matches!(failure, SubqFailure::RateLimited | SubqFailure::Overloaded |
                             SubqFailure::Http | SubqFailure::Transport | SubqFailure::Timeout)
-                            && let Ok((delay, _)) = schedule.after_failure(&error, false)
+                        {
+                            schedule.after_failure(&error, false)
+                        } else {
+                            Err(schedule.give_up())
+                        };
+                        if let Ok((delay, _)) = decision
                             && delay < deadline.saturating_duration_since(Instant::now())
                         {
                             attempt.retry_in = Some(delay);
@@ -359,8 +401,9 @@ impl SubqBackend {
         }
     }
 
-    fn safe_id(&self, value: &str) -> Option<String> {
-        (value.len() <= 256 && !value.contains(self.key.expose_secret())).then(|| value.to_owned())
+    fn safe_id(&self, id: &ProviderRequestId) -> Option<ProviderRequestId> {
+        let text = id.as_str();
+        (text.len() <= 256 && !text.contains(self.key.expose_secret())).then(|| id.clone())
     }
 
     async fn send(&self, body: &[u8], attempt: &mut SubqAttempt) -> Result<Vec<u8>, Failed> {
@@ -373,33 +416,26 @@ impl SubqBackend {
             .body(body.to_vec())
             .build()
             .map_err(HttpError::Request)?;
-        let budget = TokenBudget {
-            input: u64::try_from(body.len())
-                .unwrap_or(u64::MAX)
-                .div_ceil(verona_tokens::heuristic::DEFAULT_BYTES_PER_TOKEN.get()),
-            output: 0,
-        };
+        let budget = TokenBudget::for_body(body, Some(0));
         let response = self
             .http
             .execute_model(
                 request,
-                "subq",
-                Credentials::ApiKey(Secret::new(key)),
+                QuotaScope::new("subq"),
+                Credentials::ApiKey(self.key.clone()),
                 budget,
             )
             .await?;
         attempt.status = Some(response.status().as_u16());
         attempt.request_id = response.request_id().and_then(|id| self.safe_id(id));
-        let mut stream = response.into_byte_stream();
-        let mut bytes = Vec::new();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk?;
-            if bytes.len() + chunk.len() > RESPONSE_LIMIT {
-                return Err(Failed::Invalid);
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        Ok(bytes)
+        let bytes = response
+            .bytes_limited(RESPONSE_LIMIT)
+            .await
+            .map_err(|error| match error {
+                BodyError::TooLarge { .. } => Failed::Invalid,
+                BodyError::Read(error) => Failed::Send(error),
+            })?;
+        Ok(bytes.into())
     }
 }
 
@@ -445,7 +481,7 @@ impl DecisionBackend for SubqBackend {
         state: &DecisionState,
         questions: &[DecisionQuestion],
     ) -> Result<DecisionResponse, DecisionError> {
-        self.evaluate(state, questions, &CancelToken::new())
+        self.evaluate(state, questions, &CancellationToken::new())
             .await
             .result
             .map_err(|error| {
@@ -456,7 +492,7 @@ impl DecisionBackend for SubqBackend {
                         DecisionError::InvalidResponse { message }
                     }
                     SubqFailure::Timeout => DecisionError::Timeout {
-                        after: Duration::from_millis(self.config.timeout_ms),
+                        after: self.config.timeout_ms.duration(),
                     },
                     _ => DecisionError::Unavailable { message },
                 }

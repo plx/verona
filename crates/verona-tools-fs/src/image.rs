@@ -1,11 +1,6 @@
 //! Bounded image reads and native image results for `read` and `view_image` (#201).
 
-use std::{
-    io::Cursor,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::SystemTime,
-};
+use std::{io::Cursor, path::Path, sync::Arc, time::SystemTime};
 
 use async_trait::async_trait;
 use base64::prelude::{BASE64_STANDARD, Engine as _};
@@ -13,17 +8,19 @@ use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
-use verona_exec::env::{EnvError, Environment};
+use verona_exec::env::{EnvError, Environment, ResolvedPath};
 use verona_tools::{
     context::ToolContext,
-    meta::ToolMeta,
+    meta::{FileAccess, ToolMeta},
     result::{ClientRendering, ToolContent, ToolError, ToolResult},
     tool::Tool,
 };
+use verona_types::{BuiltinTool, ByteSize, MediaType};
 
 use crate::{
     read::ReadTool,
     state::{FileSnapshot, FileStateTracker, ReadRange},
+    visibility::PathVisibility,
 };
 
 pub(crate) const MAX_SOURCE_BYTES: usize = 64 * 1024 * 1024;
@@ -73,8 +70,9 @@ pub(crate) async fn read_bytes(
 ) -> Result<Vec<u8>, ToolError> {
     let too_large = || {
         ToolError::failed(format!(
-            "{} exceeds the 64 MiB image input limit",
-            path.display()
+            "{} exceeds the {} image input limit",
+            env.roots().display(path),
+            ByteSize::from_len(MAX_SOURCE_BYTES)
         ))
     };
     if length > MAX_SOURCE_BYTES as u64 {
@@ -84,22 +82,28 @@ pub(crate) async fn read_bytes(
         Err(EnvError::Unsupported { .. }) => env.read(path).await,
         result => result,
     }
-    .map_err(|e| ToolError::failed(e.to_string()))?;
+    .map_err(|e| ToolError::failed(e.describe(env.roots())))?;
     if bytes.len() > MAX_SOURCE_BYTES {
         return Err(too_large());
     }
     Ok(bytes)
 }
 
+/// Shows the image in `bytes`. `shown` is the display path of `path`, for the
+/// client.
 pub(crate) async fn render(
     ctx: &ToolContext,
-    path: PathBuf,
+    path: ResolvedPath,
+    shown: &str,
     bytes: Vec<u8>,
     modified: Option<SystemTime>,
     tracker: &FileStateTracker,
 ) -> Result<ToolResult, ToolError> {
     if bytes.len() > MAX_SOURCE_BYTES {
-        return Err(ToolError::failed("image exceeds the 64 MiB input limit"));
+        return Err(ToolError::failed(format!(
+            "image exceeds the {} input limit",
+            ByteSize::from_len(MAX_SOURCE_BYTES)
+        )));
     }
     let token = ctx.cancellation().clone();
     let permit = tokio::select! {
@@ -119,9 +123,15 @@ pub(crate) async fn render(
     ctx.check_cancelled()?;
     let (width, height) = preview.displayed;
     let (source_width, source_height) = preview.original;
-    let result = ToolResult::new(vec![ToolContent::image(preview.mime, BASE64_STANDARD.encode(preview.payload))])
-        .with_structured(json!({"path":path,"media_type":preview.mime,"width":width,"height":height,"source_width":source_width,"source_height":source_height}))
-        .with_rendering(ClientRendering::Text {text:format!("{} ({source_width}×{source_height}, shown at {width}×{height})",path.display())});
+    let structured = json!({"path":path.as_path(),"media_type":preview.media_type,"width":width,"height":height,"source_width":source_width,"source_height":source_height});
+    let result = ToolResult::new(vec![ToolContent::image(
+        preview.media_type,
+        BASE64_STANDARD.encode(preview.payload),
+    )])
+    .with_structured(structured)
+    .with_rendering(ClientRendering::Text {
+        text: format!("{shown} ({source_width}×{source_height}, shown at {width}×{height})"),
+    });
     tracker.record_read(&path, snapshot, ReadRange::Full);
     Ok(result)
 }
@@ -129,7 +139,7 @@ pub(crate) async fn render(
 struct Preview {
     original: (u32, u32),
     displayed: (u32, u32),
-    mime: &'static str,
+    media_type: MediaType,
     payload: Vec<u8>,
 }
 
@@ -156,10 +166,10 @@ fn preview(bytes: &[u8], side: u32, max_bytes: usize) -> Result<Preview, ToolErr
     if original.0.max(original.1) > side {
         image = image.thumbnail(side, side);
     }
-    let (output, mime) = if format == ImageFormat::Jpeg {
-        (ImageFormat::Jpeg, "image/jpeg")
+    let (output, media_type) = if format == ImageFormat::Jpeg {
+        (ImageFormat::Jpeg, MediaType::IMAGE_JPEG)
     } else {
-        (ImageFormat::Png, "image/png")
+        (ImageFormat::Png, MediaType::IMAGE_PNG)
     };
     loop {
         let mut data = Cursor::new(Vec::new());
@@ -171,7 +181,7 @@ fn preview(bytes: &[u8], side: u32, max_bytes: usize) -> Result<Preview, ToolErr
             return Ok(Preview {
                 original,
                 displayed: image.dimensions(),
-                mime,
+                media_type,
                 payload,
             });
         }
@@ -196,13 +206,17 @@ pub(crate) fn notebook_preview(
         .bytes()
         .filter(|byte| !byte.is_ascii_whitespace())
         .collect::<Vec<_>>();
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the error adds only the place of the bad character, counted without the line breaks that the file has"
+    )]
     let data = BASE64_STANDARD
         .decode(encoded)
         .map_err(|_| ToolError::failed("invalid notebook image encoding"))?;
     let image = preview(&data, MAX_SIDE, budget.min(MAX_PAYLOAD_BYTES))?;
     let size = image.payload.len();
     Ok((
-        ToolContent::image(image.mime, BASE64_STANDARD.encode(image.payload)),
+        ToolContent::image(image.media_type, BASE64_STANDARD.encode(image.payload)),
         size,
     ))
 }
@@ -225,6 +239,14 @@ impl ViewImageTool {
             read: ReadTool::new(tracker),
         }
     }
+
+    /// Asks this filter which paths are off limits, as
+    /// [`ReadTool::with_visibility`] does.
+    #[must_use]
+    pub fn with_visibility(mut self, visibility: PathVisibility) -> Self {
+        self.read = self.read.with_visibility(visibility);
+        self
+    }
 }
 
 #[derive(Deserialize)]
@@ -236,7 +258,7 @@ struct Args {
 #[async_trait]
 impl Tool for ViewImageTool {
     fn name(&self) -> &'static str {
-        "view_image"
+        BuiltinTool::ViewImage.name()
     }
     fn description(&self) -> &'static str {
         "View a local raster image or screenshot. Large images are resized to fit the model input."
@@ -248,12 +270,15 @@ impl Tool for ViewImageTool {
         Some(output_schema())
     }
     fn meta(&self) -> ToolMeta {
-        ToolMeta::read_only()
+        ToolMeta::read_only().with_files(FileAccess::Read)
     }
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
-        let args: Args = serde_json::from_value(args)
+        let Args { path } = serde_json::from_value(args)
             .map_err(|e| ToolError::invalid_arguments(e.to_string()))?;
-        self.read.view_image(ctx, &args.path).await
+        self.read.view_image(ctx, &path).await
+    }
+    fn missing_path_text(&self, given: &str, _displayed: &str) -> Option<String> {
+        Some(crate::read::missing(given))
     }
 }
 
@@ -284,7 +309,7 @@ mod tests {
             preview(&bitmap(3701, 79), MAX_SIDE, MAX_PAYLOAD_BYTES).expect("resize oversized BMP");
         assert_eq!(result.original, (3701, 79));
         assert_eq!(result.displayed.0, MAX_SIDE);
-        assert_eq!(result.mime, "image/png");
+        assert_eq!(result.media_type, MediaType::IMAGE_PNG);
         assert_eq!(
             image::load_from_memory(&result.payload)
                 .expect("native PNG")
@@ -296,7 +321,7 @@ mod tests {
     #[test]
     fn byte_budget_can_force_further_resizing_and_has_a_floor() {
         let source = bitmap(150, 110);
-        let preview = super::preview(&source, MAX_SIDE, 1024).expect("fit encoded PNG");
+        let preview = preview(&source, MAX_SIDE, 1024).expect("fit encoded PNG");
         assert!(preview.payload.len() <= 1024);
         assert!(preview.displayed.0 < 150);
         assert!(super::preview(&source, MAX_SIDE, 1).is_err());

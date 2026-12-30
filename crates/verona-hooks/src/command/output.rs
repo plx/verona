@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::CommandEvent;
-use crate::Outcome;
+use crate::{HandlerError, Outcome};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -44,16 +44,17 @@ struct Reply {
 }
 
 impl Reply {
-    fn parse(event: CommandEvent, stdout: &str) -> Result<Self, &'static str> {
-        let reply: Self = serde_json::from_str(stdout).map_err(|_| "invalid command hook JSON")?;
+    fn parse(event: CommandEvent, stdout: &str) -> Result<Self, HandlerError> {
+        let reply: Self = serde_json::from_str(stdout)
+            .map_err(|error| HandlerError::CommandReply((&error).into()))?;
         if let Some(specific) = &reply.hook_specific_output {
             if specific.hook_event_name != event {
-                return Err("wrong event in command hook output");
+                return Err(HandlerError::WrongEvent);
             }
             if event != CommandEvent::PreToolUse
                 && (specific.permission_decision.is_some() || specific.updated_input.is_some())
             {
-                return Err("tool decision outside a pre-tool command hook");
+                return Err(HandlerError::ToolDecision);
             }
         }
         Ok(reply)
@@ -80,13 +81,29 @@ impl Reply {
     }
 }
 
+/// Whether a command's trimmed stdout is a JSON reply and not plain text. The
+/// reply can still be invalid.
+pub(super) fn is_json(stdout: &str) -> bool {
+    stdout.starts_with('{') && stdout.ends_with('}')
+}
+
+/// Whether the error output of a command that exited with 2 says that its
+/// interpreter found no script, as `python3 missing.py` does. Claude Code
+/// looks for the same two texts, in any letter case (#1382).
+fn misses_script(stderr: &str) -> bool {
+    let stderr = stderr.to_ascii_lowercase();
+    ["no such file", "can't open"]
+        .iter()
+        .any(|text| stderr.contains(text))
+}
+
 pub(super) fn decode(
     event: CommandEvent,
     code: i32,
     stdout: &str,
     stderr: &str,
-) -> Result<Outcome, &'static str> {
-    let reply = if stdout.starts_with('{') && stdout.ends_with('}') {
+) -> Result<Outcome, HandlerError> {
+    let reply = if is_json(stdout) {
         match Reply::parse(event, stdout) {
             Ok(reply) => reply,
             // Exit 2 is still a refusal even if the JSON was malformed.
@@ -111,9 +128,14 @@ pub(super) fn decode(
     if event == CommandEvent::Stop && reply.proceed == Some(false) {
         return Ok(Outcome::Continue {});
     }
+    // Another turn is a paid request, and the model cannot repair the hook.
+    if event == CommandEvent::Stop && code == 2 && stdout.trim().is_empty() && misses_script(stderr)
+    {
+        return Err(HandlerError::MissingScript);
+    }
     let refusal = reply.refusal();
     if event == CommandEvent::Stop && code != 2 && refusal.is_some_and(|s| s.trim().is_empty()) {
-        return Err("a stop decision needs a continuation reason");
+        return Err(HandlerError::NoReason);
     }
     if code == 2 || refusal.is_some() {
         let reason = refusal
@@ -127,7 +149,7 @@ pub(super) fn decode(
             CommandEvent::PostToolUse | CommandEvent::PostToolUseFailure => {
                 Ok(Outcome::AddContext { text: reason })
             }
-            _ => Err("command hook cannot block an observed event"),
+            _ => Err(HandlerError::Observed),
         };
     }
 

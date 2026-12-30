@@ -4,8 +4,12 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 use serde_json::{Value, json};
+use verona_catalog::model::MediaInputs;
 use verona_content::{
-    block::{ContentBlock, MediaSource, ReasoningBlock, ToolResultBlock},
+    block::{
+        ContentBlock, MediaSource, ReasoningBlock, ServerToolCallBlock, ServerToolResultBlock,
+        ToolResultBlock,
+    },
     item::Role,
 };
 use verona_provider::{
@@ -13,9 +17,11 @@ use verona_provider::{
     error::LowerError,
     request::{CanonicalRequest, Provenance, RequestItem},
 };
+use verona_types::{MediaType, ModelId, ToolCallId};
 
-use super::{Evidence, PROVIDER, unsupported};
+use super::{Evidence, unsupported};
 use crate::gemini::{GENERATED_ID, valid_function};
+use verona_types::GOOGLE_NAMESPACE;
 
 #[derive(Serialize)]
 struct Row {
@@ -23,38 +29,66 @@ struct Row {
     parts: Vec<Value>,
 }
 
-fn media(source: &MediaSource) -> Result<Value, LowerError> {
-    match source {
-        MediaSource::Base64 { media_type, data } => {
-            Ok(json!({"inlineData":{"mimeType":media_type,"data":data}}))
+fn ordinary(
+    block: &ContentBlock,
+    media: Option<MediaInputs>,
+    in_reply: bool,
+) -> Result<Value, LowerError> {
+    let (source, title) = match block {
+        ContentBlock::Text(text) if text.citations.is_empty() => {
+            return Ok(json!({"text":text.text}));
         }
-        _ => Err(unsupported("non-inline Gemini media")),
-    }
-}
-
-fn ordinary(block: &ContentBlock) -> Result<Value, LowerError> {
-    match block {
-        ContentBlock::Text(text) if text.citations.is_empty() => Ok(json!({"text":text.text})),
-        ContentBlock::Image(image) => media(&image.source),
+        ContentBlock::Image(image) => (&image.source, None),
         ContentBlock::Document(doc)
-            if doc.title.is_none() && doc.context.is_none() && !doc.enable_citations =>
+            if doc.context.is_none()
+                && !doc.enable_citations
+                && (doc.title.is_none()
+                    || (media.is_some() && matches!(doc.source, MediaSource::Base64 { .. }))) =>
         {
-            match &doc.source {
-                MediaSource::Text { text, .. } => Ok(json!({"text":text})),
-                source => media(source),
+            if let MediaSource::Text { text, .. } = &doc.source {
+                return Ok(json!({"text":text}));
             }
+            (&doc.source, doc.title.as_deref())
         }
-        _ => Err(unsupported(
-            "unsupported Gemini content block or annotation",
-        )),
+        _ => {
+            return Err(unsupported(
+                "unsupported Gemini content block or annotation",
+            ));
+        }
+    };
+    let MediaSource::Base64 { media_type, data } = source else {
+        return Err(unsupported("non-inline Gemini media"));
+    };
+    let pdf = media_type.is(&MediaType::APPLICATION_PDF);
+    if let Some(inputs) = media {
+        if pdf && !inputs.pdfs {
+            return Err(unsupported("Gemini PDF input for this model"));
+        }
+        if !inputs.images && (matches!(block, ContentBlock::Image(_)) || media_type.is_image()) {
+            return Err(unsupported("Gemini image input for this model"));
+        }
     }
+    let mut part = json!({"inlineData":{"mimeType":media_type,"data":data}});
+    if let Some(title) = title {
+        // Retained tool files carry a name. Only a cataloged, supported
+        // image or PDF in a native function response can carry it here.
+        if !in_reply || !(pdf || media_type.is_image()) {
+            return Err(unsupported("Gemini document title"));
+        }
+        part["inlineData"]["displayName"] = json!(title);
+    }
+    Ok(part)
 }
 
-fn function_response(result: &ToolResultBlock, name: &str) -> Result<Value, LowerError> {
+fn function_response(
+    result: &ToolResultBlock,
+    name: &str,
+    media: Option<MediaInputs>,
+) -> Result<Value, LowerError> {
     let mut text = Vec::new();
     let mut files = Vec::new();
     for block in &result.content {
-        let part = ordinary(block)?;
+        let part = ordinary(block, media, true)?;
         if let Some(value) = part.get("text") {
             text.push(value.clone());
         } else {
@@ -68,7 +102,7 @@ fn function_response(result: &ToolResultBlock, name: &str) -> Result<Value, Lowe
     };
     let key = if result.is_error { "error" } else { "output" };
     let mut response = json!({"name":name,"response":{(key):output}});
-    if !result.call_id.starts_with(GENERATED_ID) {
+    if !result.call_id.as_str().starts_with(GENERATED_ID) {
         response["id"] = json!(result.call_id);
     }
     if !files.is_empty() {
@@ -79,11 +113,12 @@ fn function_response(result: &ToolResultBlock, name: &str) -> Result<Value, Lowe
 
 #[derive(Default)]
 struct History {
+    media: Option<MediaInputs>,
     rows: Vec<Row>,
     // Settlement order may differ from the signed assistant's call order.
     // Each call reserves one slot in the next user row, including when
     // Google omitted an ID and the adapter assigned one locally.
-    pending: BTreeMap<String, (usize, String)>,
+    pending: BTreeMap<ToolCallId, (usize, String)>,
     replies: Vec<Value>,
 }
 
@@ -91,8 +126,8 @@ impl History {
     fn part(&mut self, block: &ContentBlock, role: Role) -> Result<Value, LowerError> {
         match block {
             ContentBlock::ToolCall(call) => {
-                if !valid_function(&call.name)
-                    || call.id.trim().is_empty()
+                if !valid_function(call.name.as_str())
+                    || call.id.as_str().trim().is_empty()
                     || !call.arguments.is_object()
                     || call.caller.is_some()
                     || call.toolset.is_some()
@@ -100,14 +135,15 @@ impl History {
                     return Err(unsupported("invalid Gemini function call"));
                 }
                 self.pending
-                    .insert(call.id.clone(), (self.replies.len(), call.name.clone()));
+                    .insert(call.id.clone(), (self.replies.len(), call.name.to_string()));
                 self.replies.push(Value::Null);
                 Ok(crate::gemini::function_call(call))
             }
             _ if role != Role::Assistant && !self.pending.is_empty() => {
                 Err(unsupported("expected Gemini function results"))
             }
-            _ => ordinary(block),
+            ContentBlock::Text(text) => Ok(json!({"text":text.text})),
+            _ => ordinary(block, self.media, false),
         }
     }
 
@@ -117,7 +153,7 @@ impl History {
             .pending
             .remove(&result.call_id)
             .ok_or_else(|| unsupported("unexpected Gemini function result"))?;
-        self.replies[index] = function_response(result, &name)?;
+        self.replies[index] = function_response(result, &name, self.media)?;
         let row = self.rows.len();
         if self.pending.is_empty() {
             self.rows.push(Row {
@@ -158,7 +194,7 @@ impl History {
         let native = block
             .native
             .as_ref()
-            .filter(|n| n.provider == PROVIDER)
+            .filter(|n| n.provider == *GOOGLE_NAMESPACE)
             .ok_or_else(|| unsupported("unknown Gemini thought metadata"))?;
         let kind = native.value["kind"].as_str().unwrap_or_default();
         if kind == "thought" {
@@ -199,7 +235,7 @@ impl History {
     fn item(
         &mut self,
         item: &RequestItem,
-        model: &str,
+        model: &ModelId,
         evidence: &mut Evidence,
     ) -> Result<(), LowerError> {
         let source = &item.source;
@@ -219,9 +255,21 @@ impl History {
         for (index, block) in item.item.content.iter().enumerate() {
             let at = Some(index);
             if block.binding().is_some_and(|binding| {
-                item.provenance != Provenance::Original || !binding.readable_by(PROVIDER, model)
+                item.provenance != Provenance::Original
+                    || !binding.readable_by(&GOOGLE_NAMESPACE, model)
             }) {
                 evidence.note(source, at, Change::OmittedBound);
+                previous = None;
+                continue;
+            }
+            // The decoder makes no server tool block, so one of Google's own
+            // is refused below.
+            if let ContentBlock::ServerToolCall(ServerToolCallBlock { provider, .. })
+            | ContentBlock::ServerToolResult(ServerToolResultBlock { provider, .. }) = block
+                && *provider != *GOOGLE_NAMESPACE
+            {
+                let omission = Change::other_provider(provider, block.kind());
+                evidence.note(source, at, omission);
                 previous = None;
                 continue;
             }
@@ -257,6 +305,19 @@ impl History {
                 }
                 self.reasoning(thought, previous.take().as_deref())?
             } else {
+                if let ContentBlock::Text(text) = block
+                    && !text.citations.is_empty()
+                {
+                    evidence.note(
+                        source,
+                        at,
+                        Change::Omitted {
+                            reason: "citations with no Gemini form; the text was sent \
+                                     without them"
+                                .into(),
+                        },
+                    );
+                }
                 let part = self.part(block, role)?;
                 let pointer = self.push(role, part);
                 previous = Some(pointer.clone());
@@ -271,10 +332,14 @@ impl History {
 pub(super) fn contents(
     request: &CanonicalRequest,
     evidence: &mut Evidence,
+    media: Option<MediaInputs>,
 ) -> Result<Value, LowerError> {
-    let mut history = History::default();
+    let mut history = History {
+        media,
+        ..History::default()
+    };
     for item in &request.items {
-        history.item(item, request.model.as_str(), evidence)?;
+        history.item(item, &request.model, evidence)?;
     }
     if history.rows.is_empty() || !history.pending.is_empty() {
         return Err(unsupported("empty or incomplete Gemini conversation"));

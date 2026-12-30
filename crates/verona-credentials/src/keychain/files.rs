@@ -13,10 +13,13 @@ use rustix::{
     process::geteuid,
 };
 
-use super::{MAX_CREDENTIAL_BYTES, StoreError, check_name};
+use verona_config::lock::FileLock;
+
+use super::{CredentialName, CredentialNameError, MAX_CREDENTIAL_BYTES, StoreError};
 
 pub(super) struct Directory {
-    fd: File,
+    /// The open directory. Every operation resolves names against it.
+    pub(super) lock: FileLock,
     service: String,
 }
 
@@ -26,6 +29,10 @@ impl Directory {
         Self::open(path)?.ok_or_else(|| io::Error::other("credential directory disappeared"))
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "every credential store operation can block, so async callers run it in spawn_blocking"
+    )]
     pub(super) fn open(path: &Path) -> io::Result<Option<Self>> {
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let fd = match fs::open(path, flags, Mode::empty()) {
@@ -39,10 +46,11 @@ impl Directory {
         }
         // Serialize initial backend selection and atomic file replacements across processes.
         fd.lock()?;
+        let lock = FileLock::new(fd);
         let canonical = path.canonicalize()?;
         let digest = blake3::hash(canonical.as_os_str().as_encoded_bytes());
         Ok(Some(Self {
-            fd,
+            lock,
             service: format!("org.verona.credentials.{digest}"),
         }))
     }
@@ -51,18 +59,23 @@ impl Directory {
         &self.service
     }
 
-    pub(super) fn account_lock(&self, name: &str) -> io::Result<File> {
+    pub(super) fn account_lock(&self, name: &CredentialName) -> io::Result<File> {
         let flags =
             OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-        let name = format!("lock.{}", hex::encode(name));
-        let file = File::from(fs::openat(&self.fd, name, flags, Mode::RUSR | Mode::WUSR)?);
+        let name = format!("lock.{}", hex::encode(name.as_str()));
+        let file = File::from(fs::openat(
+            self.lock.file(),
+            name,
+            flags,
+            Mode::RUSR | Mode::WUSR,
+        )?);
         validate_file(&file)?;
         Ok(file)
     }
 
     pub(super) fn read(&self, name: &str) -> io::Result<Option<String>> {
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-        let file = match fs::openat(&self.fd, name, flags, Mode::empty()) {
+        let file = match fs::openat(self.lock.file(), name, flags, Mode::empty()) {
             Ok(fd) => File::from(fd),
             Err(Errno::NOENT) => return Ok(None),
             Err(err) => return Err(err.into()),
@@ -84,7 +97,7 @@ impl Directory {
         self.remove(STAGING)?;
         let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
         let mut file = File::from(fs::openat(
-            &self.fd,
+            self.lock.file(),
             STAGING,
             flags,
             Mode::RUSR | Mode::WUSR,
@@ -92,19 +105,23 @@ impl Directory {
         let result = (|| -> io::Result<()> {
             file.write_all(bytes)?;
             file.sync_all()?;
-            fs::renameat(&self.fd, STAGING, &self.fd, name)?;
-            self.fd.sync_all()
+            fs::renameat(self.lock.file(), STAGING, self.lock.file(), name)?;
+            self.lock.file().sync_all()
         })();
         if result.is_err() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the failure to write is the one to report, and the next write removes the file first"
+            )]
             let _ = self.remove(STAGING);
         }
         result
     }
 
     pub(super) fn remove(&self, name: &str) -> io::Result<bool> {
-        match fs::unlinkat(&self.fd, name, AtFlags::empty()) {
+        match fs::unlinkat(self.lock.file(), name, AtFlags::empty()) {
             Ok(()) => {
-                self.fd.sync_all()?;
+                self.lock.file().sync_all()?;
                 Ok(true)
             }
             Err(Errno::NOENT) => Ok(false),
@@ -112,15 +129,24 @@ impl Directory {
         }
     }
 
-    pub(super) fn names(&self) -> Result<Vec<String>, StoreError> {
+    /// The names encoded in `key.<hex>` file names. A file name that does
+    /// not decode to a valid [`CredentialName`] is [`StoreError::Name`].
+    pub(super) fn names(&self) -> Result<Vec<CredentialName>, StoreError> {
         let mut names = Vec::new();
-        for entry in fs::Dir::read_from(&self.fd).map_err(io::Error::from)? {
+        for entry in fs::Dir::read_from(self.lock.file()).map_err(io::Error::from)? {
             let entry = entry.map_err(io::Error::from)?;
             if let Some(raw) = entry.file_name().to_bytes().strip_prefix(b"key.") {
-                let bytes = hex::decode(raw).map_err(|_| StoreError::Name)?;
-                let name = String::from_utf8(bytes).map_err(|_| StoreError::Name)?;
-                check_name(&name)?;
-                names.push(name);
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "text that is not hex holds no valid name either, so it fails the same way"
+                )]
+                let bytes = hex::decode(raw).map_err(|_| CredentialNameError)?;
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "bytes that are not UTF-8 are no valid name either, so they fail the same way"
+                )]
+                let name = String::from_utf8(bytes).map_err(|_| CredentialNameError)?;
+                names.push(CredentialName::new(name)?);
             }
         }
         Ok(names)

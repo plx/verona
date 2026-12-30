@@ -35,7 +35,7 @@ async fn fixture(rules: &str, steps: &'static [usize]) -> (Fixture, MockServer) 
     let f = Fixture::new();
     let script =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verona-mcp/tests/fixtures/catalog.py");
-    let dir = f.0.join(".verona");
+    let dir = f.root.join(".verona");
     fs::create_dir_all(&dir).expect("project configuration directory");
     fs::write(
         dir.join("config.toml"),
@@ -64,7 +64,7 @@ enabled_tools=['change']
 }
 
 fn calls(f: &Fixture) -> usize {
-    fs::read_to_string(f.0.join("catalog-methods"))
+    fs::read_to_string(f.root.join("catalog-methods"))
         .expect("MCP request log")
         .lines()
         .filter(|method| *method == "tools/call")
@@ -135,7 +135,7 @@ async fn a_changed_tail_needs_explicit_reapproval_and_new_grants_survive_restart
     // grant. A third hidden suffix invalidates it even in a fresh epoch.
     assert!(f.run(&model.uri(), "json").await.status.success());
     assert_eq!(calls(&f), 4);
-    fs::write(f.0.join("catalog-third"), "").unwrap();
+    fs::write(f.root.join("catalog-third"), "").unwrap();
     assert!(f.run(&model.uri(), "json").await.status.success());
     assert_eq!(calls(&f), 4);
     let requests = model.received_requests().await.unwrap();

@@ -1,20 +1,29 @@
 //! Exercise the Responses adapter through its public transport API (#196).
 
+#![cfg(test)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the opt-in live test reads its key and model from the environment, and the cancellation test awaits its task"
+)]
+
 use std::time::Duration;
 
 use futures::StreamExt;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 use verona_content::block::{ContentBlock, ToolResultBlock};
 use verona_content::item::{Item, Role};
-use verona_provider::adapter::{CancelToken, Credentials, LoweredRequest, ProviderAdapter, Secret};
+use verona_provider::adapter::{Credentials, LoweredRequest, ProviderAdapter, WireDialect};
 use verona_provider::error::ProviderError;
 use verona_provider::event::{DecodedResponse, ResponseAccumulator, StopReason};
 use verona_provider::http::{HttpClient, HttpConfig, ProxyConfig};
 use verona_provider::request::{
-    CanonicalRequest, ReasoningControls, ReasoningEffort, ReasoningSummary, RequestItem,
-    ToolDefinition,
+    CanonicalRequest, ReasoningControls, ReasoningSummary, RequestItem, ToolDefinition,
 };
-use verona_provider_openai::client::OpenAiClient;
+use verona_provider_openai::client::{ClientError, OpenAiClient};
+use verona_types::error::ErrorChain;
+use verona_types::secret::Secret;
+use verona_types::{BilledTokens, ReasoningEffort};
 use wiremock::matchers::{body_bytes, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -50,12 +59,37 @@ fn api_key() -> Credentials {
     Credentials::ApiKey(Secret::new(KEY))
 }
 
+#[test]
+fn debug_output_summarizes_the_catalog() {
+    let catalog = verona_catalog::snapshot::bundled().expect("bundled catalog");
+    let client = OpenAiClient::new()
+        .expect("build Responses client")
+        .with_organization("org-fixture")
+        .expect("use fixture organization")
+        .with_project("proj-fixture")
+        .expect("use fixture project");
+    let debug = format!("{client:?}");
+    for shown in [
+        format!("catalog_models: {}", catalog.len()),
+        format!("catalog_snapshot_date: {:?}", catalog.snapshot_date()),
+        "api.openai.com".to_owned(),
+    ] {
+        assert!(debug.contains(&shown), "no {shown} in {debug}");
+    }
+    for model in catalog.models() {
+        assert!(!debug.contains(model.id.as_str()), "{} is listed", model.id);
+    }
+    for account in ["org-fixture", "proj-fixture"] {
+        assert!(!debug.contains(account), "{account} in {debug}");
+    }
+}
+
 async fn collect(
     client: &OpenAiClient,
     req: LoweredRequest,
     auth: Credentials,
 ) -> Result<DecodedResponse, ProviderError> {
-    let mut stream = client.stream(req, auth, CancelToken::new());
+    let mut stream = client.stream(req, auth, CancellationToken::new());
     let mut response = ResponseAccumulator::new();
     while let Some(event) = stream.next().await {
         response
@@ -125,13 +159,16 @@ async fn streamed_tool_call_returns_its_result_in_the_next_frozen_request() {
     mount_stream(&server, &first, &stream).await;
     let response = collect(&client, first, api_key()).await.unwrap();
     assert_eq!(response.stop, Some(StopReason::ToolUse));
-    assert_eq!(response.usage.cache_read_tokens, Some(30));
-    assert_eq!(response.usage.reasoning_tokens, Some(7));
+    assert_eq!(
+        response.usage.cache_read_tokens,
+        Some(BilledTokens::new(30))
+    );
+    assert_eq!(response.usage.reasoning_tokens, Some(BilledTokens::new(7)));
     // Exercise the same serialization boundary used by persisted history.
     let stored = serde_json::to_vec(&Item::assistant(response.blocks)).unwrap();
     let reply: Item = serde_json::from_slice(&stored).unwrap();
     let call = reply.tool_calls().next().unwrap();
-    assert_eq!(call.name, "read");
+    assert_eq!(call.name.as_str(), "read");
     assert_eq!(call.arguments, json!({"path":"README.md"}));
     let result = ToolResultBlock::new(
         call.id.clone(),
@@ -182,13 +219,39 @@ async fn streamed_tool_call_returns_its_result_in_the_next_frozen_request() {
         .unwrap();
     assert_eq!(final_reply.stop, Some(StopReason::EndTurn));
     assert_eq!(final_reply.blocks, [ContentBlock::text("Read it.")]);
-    assert_eq!(final_reply.usage.input_tokens, Some(9));
+    assert_eq!(final_reply.usage.input_tokens, Some(BilledTokens::new(9)));
+}
+
+#[test]
+fn speaks_responses_and_reads_request_settings_under_its_own_id() {
+    let client = OpenAiClient::new().unwrap();
+    let dialect = client.dialect(&"gpt-5.4".into());
+    assert_eq!(dialect, WireDialect::Responses);
+    assert_eq!(
+        dialect.extras_key(&client.info().id),
+        *verona_types::OPENAI_NAMESPACE
+    );
 }
 
 #[test]
 fn endpoint_headers_and_frozen_request_validation() {
     let client = OpenAiClient::new().unwrap();
+    let root = verona_types::HttpEndpoint::<verona_types::endpoint::ApiRoot>::new(
+        "http://proxy.example.test/base/v1",
+    )
+    .unwrap();
+    let proxy = client.clone().with_base_url(root).unwrap();
+    let request = proxy.lower(&question("fixture-model")).unwrap();
+    assert_eq!(
+        proxy
+            .build_request(&request, &Credentials::None)
+            .unwrap()
+            .url()
+            .as_str(),
+        "http://proxy.example.test/base/v1/responses"
+    );
     for base in [
+        "http:///x",
         "relative",
         "file:///var",
         "https://account@example.test/v1",
@@ -266,8 +329,8 @@ async fn unsuccessful_statuses_keep_their_category_request_id_and_backoff() {
             ProviderError::InvalidRequest(_) => "invalid",
             ProviderError::RateLimited { .. } => "limit",
             ProviderError::Overloaded { .. } => "overloaded",
-            ProviderError::Network(_) => "network",
-            ProviderError::Server(_) => "server",
+            ProviderError::Network { .. } => "network",
+            ProviderError::Server { .. } => "server",
             other => panic!("unexpected {other:?}"),
         };
         assert_eq!(kind, category, "{status} {code}");
@@ -279,7 +342,7 @@ async fn unsuccessful_statuses_keep_their_category_request_id_and_backoff() {
         );
         let detail = err.detail().unwrap();
         assert_eq!(detail.status, Some(status));
-        assert_eq!(detail.request_id.as_deref(), Some("req-errors"));
+        assert_eq!(detail.request_id, Some("req-errors".into()));
         assert_eq!(detail.code.as_deref(), (!code.is_empty()).then_some(code));
     }
 }
@@ -295,7 +358,7 @@ async fn failure_in_a_successful_http_stream_carries_the_transport_request_id() 
     assert!(matches!(error, ProviderError::InvalidRequest(_)));
     let detail = error.detail().unwrap();
     assert_eq!(detail.code.as_deref(), Some("insufficient_quota"));
-    assert_eq!(detail.request_id.as_deref(), Some("req-tool-loop"));
+    assert_eq!(detail.request_id, Some("req-tool-loop".into()));
 }
 
 #[tokio::test]
@@ -303,7 +366,7 @@ async fn cancellation_before_send_and_while_waiting_for_headers() {
     let server = MockServer::start().await;
     let client = local_client(&server);
     let req = client.lower(&question("fixture-model")).unwrap();
-    let cancelled = CancelToken::new();
+    let cancelled = CancellationToken::new();
     cancelled.cancel();
     assert!(matches!(
         client
@@ -319,7 +382,7 @@ async fn cancellation_before_send_and_while_waiting_for_headers() {
         .expect(1)
         .mount_as_scoped(&server)
         .await;
-    let token = CancelToken::new();
+    let token = CancellationToken::new();
     let mut stream = client.stream(req, api_key(), token.clone());
     let task = tokio::spawn(async move {
         let event = stream.next().await;
@@ -392,7 +455,7 @@ async fn a_rate_limited_responses_post_delays_the_next_session_locally() {
             .unwrap();
         let req = client.lower(&question("fixture")).unwrap();
         let result = client
-            .stream(req, Credentials::None, CancelToken::new())
+            .stream(req, Credentials::None, CancellationToken::new())
             .next()
             .await
             .unwrap();
@@ -443,4 +506,50 @@ fn registration_fingerprint_covers_session_account_and_deployment() {
         registration_fingerprint(b"one", &base, &Credentials::BearerToken(Secret::new(KEY)))
             .as_ref()
     );
+}
+
+#[tokio::test]
+async fn a_redirect_never_receives_the_key_or_the_conversation() {
+    let build = |base: &str| {
+        let http = HttpClient::new(HttpConfig {
+            proxy: ProxyConfig::Disabled,
+            ..HttpConfig::default()
+        })
+        .expect("create loopback HTTP client");
+        OpenAiClient::with_http(http)
+            .expect("build Responses client")
+            .with_base_url(base)
+            .expect("use mock API root")
+    };
+    verona_testkit::redirect::refused_by_adapter(build, &question("gpt-5"), &api_key()).await;
+}
+
+#[test]
+fn no_text_of_a_client_shows_the_password_of_its_proxy() {
+    let build = |address: &str| -> Result<OpenAiClient, ClientError> {
+        OpenAiClient::with_http(HttpClient::new(HttpConfig {
+            proxy: ProxyConfig::Url(address.into()),
+            ..HttpConfig::default()
+        })?)
+    };
+    let client = build("http://user:fixture-password@127.0.0.1:1").expect("a client");
+    assert!(!format!("{client:?}").contains("fixture-password"));
+    // The number of a case stands for the address, which no failure shows.
+    for (case, address) in [
+        "user:fixture-password@127.0.0.1:99999",
+        "user:fixture-password/@127.0.0.1:1",
+        "http://user:1/fixture-password@127.0.0.1:1",
+        "http://fixture-password/@127.0.0.1:1",
+        "socks9://user:fixture-password@127.0.0.1:1",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let Err(error) = build(address) else {
+            panic!("case {case} gives a client");
+        };
+        let shown = format!("{} {error:?}", ErrorChain::new(&error));
+        assert!(!shown.contains("fixture"), "case {case} shows a part of it");
+        assert!(shown.contains("cannot read the proxy address"));
+    }
 }

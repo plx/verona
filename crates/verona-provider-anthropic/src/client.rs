@@ -32,6 +32,15 @@
 //! the base URL's path, so a gateway that serves the API under a prefix
 //! works.
 //!
+//! # Model catalog
+//!
+//! Which models accept image and document input, and the request-wide image
+//! and PDF page limit, come from the client's model catalog. A new client
+//! reads the bundled snapshot. [`with_catalog`](AnthropicClient::with_catalog)
+//! replaces it, for example with a session's catalog after `verona models
+//! refresh`, so that capability reports and lowering agree with role
+//! resolution.
+//!
 //! # Usage
 //!
 //! Token counts arrive as [`Usage`](verona_provider::event::ProviderEvent::Usage)
@@ -43,9 +52,10 @@
 //!
 //! ```no_run
 //! use futures::StreamExt;
+//! use tokio_util::sync::CancellationToken;
 //! use verona_content::item::{Item, Role};
 //! use verona_credentials::resolve::{CredentialResolver, CredentialsConfig};
-//! use verona_provider::adapter::{CancelToken, ProviderAdapter};
+//! use verona_provider::adapter::ProviderAdapter;
 //! use verona_provider::event::ResponseAccumulator;
 //! use verona_provider::request::{CanonicalRequest, RequestItem};
 //! use verona_provider_anthropic::client::{AnthropicClient, resolve_credentials};
@@ -58,7 +68,7 @@
 //! request.items.push(RequestItem::new("entry-1", Item::text(Role::User, "Hello.")));
 //! let lowered = client.lower(&request)?;
 //!
-//! let mut events = client.stream(lowered, credentials, CancelToken::new());
+//! let mut events = client.stream(lowered, credentials, CancellationToken::new());
 //! let mut response = ResponseAccumulator::new();
 //! while let Some(event) = events.next().await {
 //!     response.apply(&event?)?;
@@ -71,24 +81,35 @@
 
 mod count;
 
+use std::fmt;
 use std::pin::pin;
+use std::sync::Arc;
 
 use futures::future::{self, Either};
 use futures::stream::{self, StreamExt};
 use http::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::Url;
+use tokio_util::sync::CancellationToken;
+use verona_catalog::model::Catalog;
 use verona_credentials::resolve::{CredentialError, CredentialResolver, EnvSource};
-use verona_credentials::secret::{ApiKey, ExposeSecret};
+use verona_log::{CorrelationInput, CorrelationWriter, Loggable, ModelLabels, RenderResult};
 use verona_provider::adapter::{
-    AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
-    ProviderStream, Secret,
+    AdapterInfo, Capabilities, Credentials, LoweredRequest, ProviderAdapter, ProviderStream,
+    WireDialect,
 };
 use verona_provider::error::{ErrorDetail, LowerError, ProviderError};
-use verona_provider::http::{HttpClient, HttpConfig, HttpError};
-use verona_provider::request::{CanonicalRequest, ModelId};
+use verona_provider::http::{CredentialHeader, HttpClient, HttpConfig, HttpError};
+use verona_provider::ratelimit::{QuotaScope, TokenBudget};
+use verona_provider::request::CanonicalRequest;
+use verona_types::{
+    ANTHROPIC_ADAPTER, AdapterId, HttpEndpoint, InvalidEndpoint, ModelId, ProviderId,
+    endpoint::{ApiRoot, IntoEndpoint},
+    error::ErrorChain,
+    secret::Secret,
+};
 
 use crate::error::map_http_error;
-use crate::lower::{self, MAX_CACHE_BREAKPOINTS, PROVIDER};
+use crate::lower::{self, MAX_CACHE_BREAKPOINTS};
 use crate::stream::StreamDecoder;
 
 /// The Claude API's base URL.
@@ -100,15 +121,42 @@ pub const MESSAGES_PATH: &str = "v1/messages";
 /// The header that carries an API key.
 pub const API_KEY_HEADER: &str = "x-api-key";
 
+/// A log-only view of the upstream ID. The decoder keeps the original.
+#[derive(Loggable)]
+#[loggable(
+    sensitive,
+    correlate,
+    reason = "Join Anthropic responses within this run"
+)]
+struct RequestId<'a>(&'a str);
+
+impl CorrelationInput for RequestId<'_> {
+    const DOMAIN: &'static str = "verona/provider-request/v1";
+
+    fn encode(&self, input: &mut CorrelationWriter<'_>) -> RenderResult {
+        input.component(ProviderId::ANTHROPIC.as_bytes())?;
+        input.component(self.0.as_bytes())
+    }
+}
+
+// Omit the field altogether if there was no upstream ID. Logging the
+// Option would expose its shape and give the tag a different spelling.
+macro_rules! response_event {
+    ($message:tt, $id:expr; $($fields:tt)+) => {
+        if let Some(id) = $id {
+            verona_log::debug!($message; request_id = RequestId(id.as_str()), $($fields)+);
+        } else {
+            verona_log::debug!($message; $($fields)+);
+        }
+    };
+}
+
 /// Why an [`AnthropicClient`] could not be built.
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
     /// The base URL cannot address the Messages endpoint.
-    #[error("invalid Anthropic base URL: {reason}")]
-    InvalidBaseUrl {
-        /// What is wrong with it. Never the URL itself.
-        reason: String,
-    },
+    #[error("invalid Anthropic base URL")]
+    InvalidBaseUrl(#[from] InvalidEndpoint),
     /// The HTTP client could not be built.
     #[error(transparent)]
     Http(#[from] HttpError),
@@ -118,11 +166,31 @@ pub enum ClientError {
 ///
 /// Cloning is cheap and shares the connection pool. The client holds no
 /// credentials, so its `Debug` output has none to show.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AnthropicClient {
     http: HttpClient,
-    base_url: Url,
+    base_url: HttpEndpoint<ApiRoot>,
     messages_url: Url,
+    catalog: Arc<Catalog>,
+}
+
+// Summarize the catalog, whose own `Debug` lists every model (#975).
+impl fmt::Debug for AnthropicClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            http,
+            base_url,
+            messages_url,
+            catalog,
+        } = self;
+        f.debug_struct("AnthropicClient")
+            .field("http", http)
+            .field("base_url", base_url)
+            .field("messages_url", messages_url)
+            .field("catalog_models", &catalog.len())
+            .field("catalog_snapshot_date", &catalog.snapshot_date())
+            .finish_non_exhaustive()
+    }
 }
 
 impl AnthropicClient {
@@ -138,16 +206,37 @@ impl AnthropicClient {
     }
 
     /// A client for [`DEFAULT_BASE_URL`] over `http`, which may be shared
-    /// with other adapters.
+    /// with other adapters. It reads the bundled model catalog.
+    ///
+    /// # Panics
+    ///
+    /// Only if [`DEFAULT_BASE_URL`] stopped being a valid URL that can have a
+    /// path.
     #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "DEFAULT_BASE_URL is a fixed https URL, so it parses and can have a path"
+    )]
     pub fn with_http(http: HttpClient) -> Self {
-        let base_url = Url::parse(DEFAULT_BASE_URL).unwrap_or_else(|_| unreachable!());
-        let messages_url = messages_url(&base_url).unwrap_or_else(|_| unreachable!());
+        let base_url = HttpEndpoint::new(DEFAULT_BASE_URL).expect("DEFAULT_BASE_URL parses");
+        let messages_url = messages_url(&base_url).expect("DEFAULT_BASE_URL can have a path");
         Self {
             http,
             base_url,
             messages_url,
+            catalog: lower::bundled_catalog(),
         }
+    }
+
+    /// Read model capabilities from `catalog` instead of the bundled
+    /// snapshot: which models accept image and document input, and the
+    /// request-wide image and PDF page limit.
+    /// [`capabilities`](ProviderAdapter::capabilities) reports them and
+    /// [`lower`](ProviderAdapter::lower) enforces them.
+    #[must_use]
+    pub fn with_catalog(mut self, catalog: Arc<Catalog>) -> Self {
+        self.catalog = catalog;
+        self
     }
 
     /// Send requests to `base_url` instead, such as a proxy or a mock
@@ -159,22 +248,11 @@ impl AnthropicClient {
     /// `http` or `https` URL with no user name, password, query or fragment.
     /// Credentials belong in [`Credentials`], where they stay out of logs,
     /// not in the URL.
-    pub fn with_base_url(mut self, base_url: &str) -> Result<Self, ClientError> {
-        let invalid = |reason: &str| ClientError::InvalidBaseUrl {
-            reason: reason.to_owned(),
-        };
-        let base_url = Url::parse(base_url).map_err(|error| invalid(&error.to_string()))?;
-        if !matches!(base_url.scheme(), "http" | "https") {
-            return Err(invalid("the scheme must be http or https"));
-        }
-        if !base_url.username().is_empty() || base_url.password().is_some() {
-            return Err(invalid(
-                "it carries credentials; pass them as Credentials instead",
-            ));
-        }
-        if base_url.query().is_some() || base_url.fragment().is_some() {
-            return Err(invalid("it has a query or fragment"));
-        }
+    pub fn with_base_url(
+        mut self,
+        base_url: impl IntoEndpoint<ApiRoot>,
+    ) -> Result<Self, ClientError> {
+        let base_url = base_url.into_endpoint()?;
         self.messages_url = messages_url(&base_url)?;
         self.base_url = base_url;
         Ok(self)
@@ -183,7 +261,7 @@ impl AnthropicClient {
     /// The base URL requests go to.
     #[must_use]
     pub fn base_url(&self) -> &Url {
-        &self.base_url
+        self.base_url.as_url()
     }
 
     /// The Messages endpoint's full URL.
@@ -208,8 +286,8 @@ impl AnthropicClient {
     ///
     /// [`ProviderError::InvalidRequest`], with no status, when `request` was
     /// lowered by another adapter, when its headers are not valid HTTP
-    /// headers or try to carry credentials, or when the credentials are not
-    /// a valid header value. Error messages never include a credential.
+    /// headers or try to carry credentials, or when an API key or bearer token
+    /// is blank or invalid as a header. Errors never include a credential.
     pub fn build_request(
         &self,
         request: &LoweredRequest,
@@ -227,18 +305,23 @@ impl AnthropicClient {
     fn build_post(
         &self,
         url: Url,
-        adapter: &str,
+        adapter: &AdapterId,
         request_headers: &[(String, String)],
         body: bytes::Bytes,
         credentials: &Credentials,
     ) -> Result<reqwest::Request, ProviderError> {
-        if adapter != PROVIDER {
+        if adapter != &*ANTHROPIC_ADAPTER {
             return Err(invalid_request(format!(
-                "the request was lowered by the {adapter} adapter, not {PROVIDER}"
+                "the request was lowered by the {adapter} adapter, not {}",
+                *ANTHROPIC_ADAPTER
             )));
         }
         let mut headers = HeaderMap::new();
         for (name, value) in request_headers {
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "http's error says only that the name is invalid"
+            )]
             let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
                 invalid_request(format!(
                     "lowered header {name:?} is not a valid header name"
@@ -249,6 +332,10 @@ impl AnthropicClient {
                     "lowered header {name} would carry credentials; pass them as Credentials"
                 )));
             }
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "http's error says only that the value is invalid"
+            )]
             let value = HeaderValue::from_str(value).map_err(|_| {
                 invalid_request(format!("lowered header {name} has an invalid value"))
             })?;
@@ -258,11 +345,22 @@ impl AnthropicClient {
         match credentials {
             Credentials::None => {}
             Credentials::ApiKey(key) => {
-                headers.insert(API_KEY_HEADER, sensitive(key.expose(), "the API key")?);
+                let value = CredentialHeader::Raw.build(key).map_err(|error| {
+                    invalid_request(format!(
+                        "the API key is not a valid header value: {}",
+                        ErrorChain::new(&error)
+                    ))
+                })?;
+                headers.insert(API_KEY_HEADER, value);
             }
             Credentials::BearerToken(token) => {
-                let value = format!("Bearer {}", token.expose());
-                headers.insert(AUTHORIZATION, sensitive(&value, "the bearer token")?);
+                let value = CredentialHeader::Bearer.build(token).map_err(|error| {
+                    invalid_request(format!(
+                        "the bearer token is not a valid header value: {}",
+                        ErrorChain::new(&error)
+                    ))
+                })?;
+                headers.insert(AUTHORIZATION, value);
             }
         }
         self.http
@@ -283,12 +381,17 @@ impl ProviderAdapter for AnthropicClient {
         lower::adapter_info()
     }
 
+    fn dialect(&self, _model: &ModelId) -> WireDialect {
+        WireDialect::Messages
+    }
+
     /// What every current Claude model supports through the Messages API:
     /// prompt caching with up to [`MAX_CACHE_BREAKPOINTS`] breakpoints,
     /// reasoning controls, image and document input, and parallel tool
-    /// calls. Image and document support comes from the model catalog.
+    /// calls. Image and document support and the media count limits come
+    /// from the client's model catalog.
     fn capabilities(&self, model: &ModelId) -> Capabilities {
-        let media = lower::media::support(model.as_str());
+        let media = lower::media::support(&self.catalog, model.as_str());
         Capabilities {
             prompt_caching: true,
             max_cache_breakpoints: u32::try_from(MAX_CACHE_BREAKPOINTS).ok(),
@@ -304,10 +407,10 @@ impl ProviderAdapter for AnthropicClient {
         }
     }
 
-    /// Lower with [`lower::lower`], which takes per-model rules from its
-    /// built-in table.
+    /// Lower with [`lower::lower_with_catalog`] and the client's model
+    /// catalog. Other per-model rules come from its built-in table.
     fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {
-        lower::lower(request).map_err(LowerError::from)
+        lower::lower_with_catalog(request, &self.catalog).map_err(LowerError::from)
     }
 
     /// Send `request` and decode the streamed response.
@@ -321,10 +424,10 @@ impl ProviderAdapter for AnthropicClient {
         &self,
         request: LoweredRequest,
         credentials: Credentials,
-        cancel: CancelToken,
+        cancel: CancellationToken,
     ) -> ProviderStream {
         let prepared = self.build_request(&request, &credentials);
-        let budget = verona_provider::ratelimit::TokenBudget::for_request(&request);
+        let budget = TokenBudget::for_request(&request);
         let http = self.http.clone();
         let model = request.model;
         let opening = async move {
@@ -332,26 +435,33 @@ impl ProviderAdapter for AnthropicClient {
             if cancel.is_cancelled() {
                 return Err(ProviderError::Cancelled);
             }
-            tracing::debug!(%model, url = %prepared.url(), "sending Anthropic Messages request");
+            let label =
+                || ModelLabels::new(&ProviderId::new(ProviderId::ANTHROPIC), &model).model();
+            verona_log::debug!("sending Anthropic Messages request";
+                model = label(), operation = public!(MESSAGES_PATH, "Fixed Messages endpoint path"));
             let response = {
-                let send = pin!(http.execute_model(prepared, "anthropic", credentials, budget));
+                let quota = QuotaScope::for_adapter(&ANTHROPIC_ADAPTER);
+                let send = pin!(http.execute_model(prepared, quota, credentials, budget));
                 let cancelled = pin!(cancel.cancelled());
                 match future::select(send, cancelled).await {
                     Either::Left((response, _)) => response,
                     Either::Right(((), _)) => return Err(ProviderError::Cancelled),
                 }
             };
-            let response = response.map_err(|error| {
-                let error = map_http_error(error);
-                tracing::debug!(%model, %error, "Anthropic Messages request failed");
-                error
+            let response = response.map_err(map_http_error).inspect_err(|error| {
+                let detail = error.detail();
+                let id = detail.and_then(|detail| detail.request_id.as_ref());
+                if let Some(status) = detail.and_then(|detail| detail.status) {
+                    response_event!("Anthropic Messages request failed", id; model = label(),
+                        status, kind = public!(error.kind(), "Closed ProviderError variant"));
+                } else {
+                    response_event!("Anthropic Messages request failed", id; model = label(),
+                        kind = public!(error.kind(), "Closed ProviderError variant"));
+                }
             })?;
-            let request_id = response.request_id().map(str::to_owned);
-            tracing::debug!(
-                %model,
-                request_id = request_id.as_deref().unwrap_or_default(),
-                "Anthropic Messages response started"
-            );
+            let request_id = response.request_id().cloned();
+            response_event!("Anthropic Messages response started", request_id.as_ref();
+                model = label(), status = response.status());
             let chunks = response
                 .into_byte_stream()
                 .map(|chunk| chunk.map_err(map_http_error));
@@ -382,40 +492,26 @@ impl ProviderAdapter for AnthropicClient {
 pub fn resolve_credentials<E: EnvSource>(
     resolver: &CredentialResolver<E>,
 ) -> Result<Credentials, CredentialError> {
-    let key = resolver.resolve(PROVIDER)?;
+    let key = resolver.resolve(&ProviderId::new(ProviderId::ANTHROPIC))?;
     if matches!(key.source, verona_credentials::resolve::KeySource::OAuth(_)) {
-        Ok(Credentials::BearerToken(Secret::new(
-            key.key.expose_secret(),
-        )))
+        Ok(Credentials::BearerToken(key.key))
     } else {
-        Ok(api_key_credentials(&key.key))
+        Ok(Credentials::ApiKey(key.key))
     }
 }
 
 /// `key` as API-key [`Credentials`], sent as the `x-api-key` header.
 #[must_use]
-pub fn api_key_credentials(key: &ApiKey) -> Credentials {
-    Credentials::ApiKey(Secret::new(key.expose_secret()))
+pub fn api_key_credentials(key: &Secret) -> Credentials {
+    Credentials::ApiKey(key.clone())
 }
 
 /// The Messages endpoint under `base_url`.
-fn messages_url(base_url: &Url) -> Result<Url, ClientError> {
-    let mut url = base_url.clone();
-    url.path_segments_mut()
-        .map_err(|()| ClientError::InvalidBaseUrl {
-            reason: "it cannot have a path".to_owned(),
-        })?
-        .pop_if_empty()
-        .extend(MESSAGES_PATH.split('/'));
-    Ok(url)
-}
-
-/// A header value holding a secret, marked so `Debug` hides it.
-fn sensitive(value: &str, what: &str) -> Result<HeaderValue, ProviderError> {
-    let mut value = HeaderValue::from_str(value)
-        .map_err(|_| invalid_request(format!("{what} is not a valid header value")))?;
-    value.set_sensitive(true);
-    Ok(value)
+fn messages_url(base_url: &HttpEndpoint<ApiRoot>) -> Result<Url, ClientError> {
+    Ok(base_url
+        .clone()
+        .append(MESSAGES_PATH.split('/'))?
+        .into_url())
 }
 
 /// A request this client refused to send.
@@ -425,6 +521,8 @@ fn invalid_request(message: String) -> ProviderError {
 
 #[cfg(test)]
 mod tests {
+    use verona_types::BilledTokens;
+
     use super::*;
 
     #[test]
@@ -437,9 +535,26 @@ mod tests {
     }
 
     #[test]
+    fn debug_output_summarizes_the_catalog() {
+        let catalog = verona_catalog::snapshot::bundled().expect("bundled catalog");
+        let debug = format!("{:?}", AnthropicClient::new().expect("client builds"));
+        for shown in [
+            format!("catalog_models: {}", catalog.len()),
+            format!("catalog_snapshot_date: {:?}", catalog.snapshot_date()),
+            "api.anthropic.com".to_owned(),
+        ] {
+            assert!(debug.contains(&shown), "no {shown} in {debug}");
+        }
+        for model in catalog.models() {
+            assert!(!debug.contains(model.id.as_str()), "{} is listed", model.id);
+        }
+    }
+
+    #[test]
     fn base_urls_keep_their_path_prefix() {
         let client = AnthropicClient::new().expect("client builds");
         for (base, expected) in [
+            ("http://proxy.test/api", "http://proxy.test/api/v1/messages"),
             ("http://127.0.0.1:8080", "http://127.0.0.1:8080/v1/messages"),
             (
                 "http://127.0.0.1:8080/",
@@ -464,6 +579,8 @@ mod tests {
         let client = AnthropicClient::new().expect("client builds");
         for base in [
             "not a url",
+            "http:///x",
+            "https://",
             "ftp://example.com",
             "mailto:someone@example.com",
             "https://user:hunter2@gateway.example",
@@ -475,7 +592,7 @@ mod tests {
                 .with_base_url(base)
                 .expect_err("refused base URL");
             assert!(
-                matches!(error, ClientError::InvalidBaseUrl { .. }),
+                matches!(error, ClientError::InvalidBaseUrl(_)),
                 "{base}: {error}"
             );
             assert!(!error.to_string().contains("hunter2"), "{error}");
@@ -491,5 +608,108 @@ mod tests {
         assert!(capabilities.reasoning && capabilities.images && capabilities.documents);
         assert!(capabilities.parallel_tool_calls);
         assert_eq!(client.info(), lower::adapter_info());
+        let dialect = client.dialect(&"claude-opus-5-5".into());
+        assert_eq!(dialect, WireDialect::Messages);
+        assert_eq!(
+            dialect.extras_key(&client.info().id),
+            *verona_types::ANTHROPIC_NAMESPACE
+        );
+    }
+
+    #[test]
+    fn a_catalog_that_lists_a_new_model_enables_its_media_input() {
+        use verona_catalog::model::Modality;
+        use verona_content::{block::ContentBlock, item::Item};
+        use verona_provider::request::RequestItem;
+
+        const NEW: &str = "claude-fixture-9";
+        // A 1x1 PNG.
+        const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
+        assert!(
+            lower::bundled_catalog()
+                .get(ProviderId::ANTHROPIC, NEW)
+                .is_none()
+        );
+        // A copy of claude-haiku-4-5, renamed, as a refresh might list it.
+        let catalog = {
+            let bundled = lower::bundled_catalog();
+            let mut model = bundled
+                .get(ProviderId::ANTHROPIC, "claude-haiku-4-5")
+                .expect("bundled model")
+                .clone();
+            model.id = ModelId::new(NEW);
+            model.aliases.clear();
+            model.modalities.input = vec![Modality::Text, Modality::Image, Modality::Pdf];
+            Arc::new(
+                Catalog::new(None, bundled.models().cloned().chain([model]))
+                    .expect("valid catalog"),
+            )
+        };
+        let bundled = AnthropicClient::new().expect("client builds");
+        let refreshed = bundled.clone().with_catalog(catalog);
+
+        let model = ModelId::from(NEW);
+        let before = bundled.capabilities(&model);
+        assert!(!before.images && !before.documents);
+        let after = refreshed.capabilities(&model);
+        assert!(after.images && after.documents);
+        assert_eq!(after.media_limits.map(|limits| limits.images), Some(100));
+        // A dated id falls back to the base id's entry.
+        let dated = refreshed.capabilities(&ModelId::from("claude-fixture-9-20270101"));
+        assert!(dated.images && dated.documents);
+
+        let mut request = CanonicalRequest::new(NEW);
+        request.items.push(RequestItem::new(
+            "user",
+            Item::user(vec![
+                ContentBlock::text("Describe it."),
+                ContentBlock::Image(verona_content::block::ImageBlock {
+                    source: verona_content::block::MediaSource::Base64 {
+                        media_type: verona_types::MediaType::IMAGE_PNG,
+                        data: PNG.into(),
+                    },
+                }),
+            ]),
+        ));
+        let refused = bundled.lower(&request).expect_err("no image input");
+        assert!(
+            refused
+                .to_string()
+                .contains("does not advertise this media input"),
+            "{refused}"
+        );
+        let lowered = refreshed.lower(&request).expect("image input");
+        let body: serde_json::Value = serde_json::from_slice(&lowered.body).expect("JSON body");
+        assert_eq!(
+            body["messages"][0]["content"][1],
+            serde_json::json!({
+                "type": "image",
+                "source": {"type": "base64", "media_type": "image/png", "data": PNG},
+            })
+        );
+    }
+
+    #[test]
+    fn a_catalog_window_of_a_million_tokens_raises_the_media_limits() {
+        let model = ModelId::from("claude-haiku-4-5");
+        let models = lower::bundled_catalog()
+            .models()
+            .cloned()
+            .map(|mut m| {
+                if m.provider.as_str() == ProviderId::ANTHROPIC && m.id.as_str() == model.as_str() {
+                    m.context_window = BilledTokens::new(1_000_000);
+                }
+                m
+            })
+            .collect::<Vec<_>>();
+        let catalog = Arc::new(Catalog::new(None, models).expect("valid catalog"));
+        let bundled = AnthropicClient::new().expect("client builds");
+        let refreshed = bundled.clone().with_catalog(catalog);
+        let limits = |client: &AnthropicClient| {
+            let limits = client.capabilities(&model).media_limits.expect("limits");
+            (limits.images, limits.pdf_pages)
+        };
+        assert_eq!(limits(&bundled), (100, 100));
+        assert_eq!(limits(&refreshed), (600, 600));
     }
 }

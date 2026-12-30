@@ -11,8 +11,9 @@ use std::{
     time::Duration,
 };
 use verona_credentials::environment::SecretEnvironment;
-use verona_mcp::{Endpoint, Lifecycle, McpSource};
-use verona_tools::{registry::validate_namespace, source::ToolSource};
+use verona_mcp::{Endpoint, Lifecycle, McpSource, config::validate_command_line};
+use verona_tools::source::ToolSource;
+use verona_types::{EnvVarName, ToolNamespace};
 
 #[derive(Deserialize)]
 struct Declaration {
@@ -32,17 +33,19 @@ struct Variable {
 struct Stdio {
     command: PathBuf,
     args: Vec<String>,
-    env: BTreeMap<String, String>,
+    env: BTreeMap<EnvVarName, String>,
 }
 
 /// Validated ACP stdio servers for one session. Command lines and environment
 /// values stay in memory and are excluded from diagnostics.
 #[derive(Default, PartialEq, Eq)]
-pub struct McpServers(BTreeMap<String, Stdio>);
+pub struct McpServers(BTreeMap<ToolNamespace, Stdio>);
 
 impl fmt::Debug for McpServers {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_set().entries(self.names()).finish()
+        f.debug_set()
+            .entries(self.names().map(ToolNamespace::as_str))
+            .finish()
     }
 }
 
@@ -57,34 +60,40 @@ impl McpServers {
             if value.get("type").is_some_and(|kind| kind != "stdio") {
                 return Err(invalid("this agent accepts only stdio MCP servers"));
             }
-            // Serde errors can contain the offending value. Do not send those
-            // diagnostics back over the editor connection.
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "serde's error can quote a value of the declaration, such as a secret in `env`, and the reply goes to the editor"
+            )]
             let decl: Declaration = serde_json::from_value(value)
                 .map_err(|_| invalid("invalid MCP server declaration"))?;
-            if validate_namespace(&decl.name).is_err() || servers.contains_key(&decl.name) {
+            // Keep the invalid name out of the reply to the editor.
+            let Ok(name) = ToolNamespace::new(decl.name) else {
+                return Err(invalid("invalid or duplicate MCP server name"));
+            };
+            if servers.contains_key(&name) {
                 return Err(invalid("invalid or duplicate MCP server name"));
             }
             let args = decl.args.unwrap_or_default();
-            if !decl.command.is_absolute()
-                || decl.command.as_os_str().as_encoded_bytes().contains(&0)
-                || args.iter().any(|arg| arg.contains('\0'))
-            {
+            // One reply covers both rules, so it drops the field that the shared
+            // check names. That error holds no value from the declaration.
+            if !decl.command.is_absolute() || validate_command_line(&decl.command, &args).is_err() {
                 return Err(invalid(
                     "MCP servers require an absolute executable path and valid arguments",
                 ));
             }
             let mut env = BTreeMap::new();
             for var in decl.env.unwrap_or_default() {
-                if var.name.is_empty()
-                    || var.name.contains(['=', '\0'])
-                    || var.value.contains('\0')
-                    || env.insert(var.name, var.value).is_some()
-                {
+                // One reply covers every rule, so it drops which one the name
+                // breaks.
+                let valid = EnvVarName::new(var.name).is_ok_and(|name| {
+                    !var.value.contains('\0') && env.insert(name, var.value).is_none()
+                });
+                if !valid {
                     return Err(invalid("invalid or duplicate MCP environment variable"));
                 }
             }
             servers.insert(
-                decl.name,
+                name,
                 Stdio {
                     command: decl.command,
                     args,
@@ -96,8 +105,8 @@ impl McpServers {
     }
 
     /// Server namespaces in deterministic registration order.
-    pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.0.keys().map(String::as_str)
+    pub fn names(&self) -> impl Iterator<Item = &ToolNamespace> {
+        self.0.keys()
     }
 
     /// Start the client's servers after the host has approved the checkout
@@ -110,8 +119,8 @@ impl McpServers {
         cwd: &Path,
         secrets: &SecretEnvironment,
         timeout: Duration,
-    ) -> std::result::Result<BTreeMap<String, Arc<dyn ToolSource>>, ErrorInfo> {
-        let mut sources = BTreeMap::new();
+    ) -> std::result::Result<BTreeMap<ToolNamespace, Arc<dyn ToolSource>>, ErrorInfo> {
+        let mut sources: BTreeMap<ToolNamespace, Arc<dyn ToolSource>> = BTreeMap::new();
         for (name, server) in &self.0 {
             let endpoint = Endpoint::Stdio {
                 program: server.command.clone(),
@@ -119,6 +128,10 @@ impl McpServers {
                 cwd: cwd.to_owned(),
                 secrets: secrets.clone(),
             };
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "the error can hold text of the server, which can repeat a value of `env`, and the reply goes to the editor"
+            )]
             let source =
                 McpSource::with_environment(endpoint, Lifecycle::Auto, timeout, server.env.clone())
                     .await
@@ -128,7 +141,7 @@ impl McpServers {
                             format!("could not start client MCP server {name}"),
                         )
                     })?;
-            sources.insert(name.clone(), Arc::new(source) as Arc<dyn ToolSource>);
+            sources.insert(name.clone(), Arc::new(source));
         }
         Ok(sources)
     }
@@ -146,6 +159,39 @@ mod tests {
             let value = json!({"name":"server","command":"/bin/fixture","env":[{"name":name,"value":"secret"}]});
             prop_assert!(McpServers::parse(vec![value]).is_err());
         }
+    }
+
+    #[test]
+    fn a_nul_in_a_command_line_is_refused_without_quoting_it() {
+        for (command, arg) in [("/bin/SENTINEL\0", "serve"), ("/bin/fixture", "SENTINEL\0")] {
+            let value = json!({"name":"server","command":command,"args":["--stdio",arg]});
+            let err = McpServers::parse(vec![value]).unwrap_err();
+            assert_eq!(
+                serde_json::to_value(err).unwrap(),
+                json!({"code":-32602,"message":"MCP servers require an absolute executable path and valid arguments"})
+            );
+        }
+    }
+
+    #[test]
+    fn each_invalid_variable_gets_one_reply_without_its_name_or_value() {
+        let good = json!({"name":"SENTINEL","value":"SENTINEL"});
+        for variables in [
+            json!([{"name":"","value":"SENTINEL"}]),
+            json!([{"name":"SENTINEL=x","value":"SENTINEL"}]),
+            json!([{"name":"SENTINEL\0","value":"SENTINEL"}]),
+            json!([{"name":"SENTINEL","value":"SENTINEL\0"}]),
+            json!([good, good]),
+        ] {
+            let value = json!({"name":"server","command":"/bin/fixture","env":variables});
+            let err = McpServers::parse(vec![value]).unwrap_err();
+            assert_eq!(
+                serde_json::to_value(err).unwrap(),
+                json!({"code":-32602,"message":"invalid or duplicate MCP environment variable"})
+            );
+        }
+        let value = json!({"name":"server","command":"/bin/fixture","env":[good]});
+        assert!(McpServers::parse(vec![value]).is_ok());
     }
 
     #[test]

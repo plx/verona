@@ -83,7 +83,7 @@ use crate::id::{
     AttemptId, EntryId, IdGen, ObjectRef, PolicyId, ProjectionId, RevisionId, SignalId,
 };
 use crate::operation::OperationDisposition;
-use crate::outcome::{ContractResult, Outcome};
+use crate::outcome::Outcome;
 use crate::proposal::{
     ConsideredAttempt, Released, ResolutionVerdict, Signal, SignalResolution, UnwindStep,
 };
@@ -93,7 +93,7 @@ use crate::scope::{AttemptClosure, ClosureDisposition};
 use crate::state::SessionState;
 use crate::transition::{
     Append, ContextTransition, LifecycleDecision, NewEntry, TransitionDraft, TransitionError,
-    TransitionOperation, append, derive_with_steps,
+    TransitionOperation, append, check_contract, derive_with_steps,
 };
 use crate::tree::{AttemptStack, OpenAttempt, Path, TreeError};
 
@@ -345,10 +345,7 @@ fn check_resolution(
 }
 
 /// The raiser's position on the stack.
-pub(super) fn raiser_position(
-    stack: &AttemptStack,
-    raiser: AttemptId,
-) -> Result<usize, UnwindError> {
+fn raiser_position(stack: &AttemptStack, raiser: AttemptId) -> Result<usize, UnwindError> {
     stack
         .frames()
         .iter()
@@ -371,7 +368,7 @@ fn ancestor_position(
 }
 
 /// Whether the scope of `attempt` hints at the signal's kind.
-pub(super) fn hints_at(state: &SessionState, attempt: AttemptId, signal: &Signal) -> bool {
+fn hints_at(state: &SessionState, attempt: AttemptId, signal: &Signal) -> bool {
     state
         .attempts
         .get(attempt)
@@ -983,15 +980,7 @@ pub(crate) fn check_collapse(
     {
         return Err(UnwindError::OutcomeWithoutSignal(signal_id).into());
     }
-    // Spec 9.4: a draft outcome that does not meet its contract is a
-    // rejected proposal, not a closure.
-    if outcome
-        .contract_check
-        .as_ref()
-        .is_some_and(|check| check.result == ContractResult::Unmet)
-    {
-        return Err(TransitionError::ContractUnmet(outcome.id));
-    }
+    check_contract(outcome)?;
     for closure in &transition.closed {
         let is_outer = closure.attempt_id == outer.attempt_id;
         if closure.outcome_id != is_outer.then_some(outcome.id) {
@@ -1096,7 +1085,6 @@ fn check_steps(expected: &[UnwindStep], found: &[UnwindStep]) -> Result<(), Unwi
 #[cfg(test)]
 mod tests {
     use serde_json::Map;
-    use uuid::Uuid;
 
     use super::*;
     use crate::apply::{AnyEvent, ApplyError, Payload, SCHEMA_VERSION};
@@ -1104,7 +1092,8 @@ mod tests {
     use crate::entry::{ContextEntry, Retention};
     use crate::epoch::{Epoch, EpochReason};
     use crate::event::{JournalEvent, SessionEvent};
-    use crate::id::{Id, OperationId, ProtocolGroupId, Seq, SequentialIdGen, SessionId};
+    use crate::fold::harness::id;
+    use crate::id::{OperationId, ProtocolGroupId, Seq, SequentialIdGen, SessionId};
     use crate::operation::{OperationDispositionKind, OperationOwner, OperationRecord};
     use crate::outcome::{Elided, Projection, Rung};
     use crate::proposal::{
@@ -1113,10 +1102,6 @@ mod tests {
     use crate::refs::Timestamp;
     use crate::scope::{Declaration, Scope, ScopeDraft};
     use crate::transition::{Enter, Succeed, enter, succeed};
-
-    fn id<T: Id>(n: u128) -> T {
-        T::from_uuid(Uuid::from_u128(n))
-    }
 
     fn ses() -> SessionId {
         id(1)
@@ -1200,7 +1185,7 @@ mod tests {
                 session_id: ses(),
                 seq: Seq::new(seq),
                 recorded_at: Timestamp::from_millis(
-                    1_765_400_000_000 + i64::try_from(seq).unwrap(),
+                    1_765_400_000_000_i64.saturating_add_unsigned(seq),
                 ),
                 occurred_at: None,
                 kind: data.kind(),
@@ -1656,6 +1641,34 @@ mod tests {
         assert_eq!(s.replay(), s.state);
     }
 
+    /// A hint is evidence, not a limit: a requested receiver without one
+    /// receives the signal past a nearer ancestor whose scope hints at it.
+    #[test]
+    fn a_requested_receiver_wins_over_a_nearer_hint() {
+        let mut s = Session::new();
+        let task = s.enter("task", &[]);
+        let strategy = s.enter("strategy", &[SignalKind::GOAL_MOOT]);
+        let discovery = s.enter("discovery", &[]);
+
+        let (signal_id, resolution) = s.raise(discovery, SignalKind::GOAL_MOOT, Some(task));
+        assert_eq!(
+            resolution.verdict,
+            ResolutionVerdict::UnwindTo { receiver: task }
+        );
+        assert_eq!(
+            resolution
+                .considered
+                .iter()
+                .map(|c| (c.attempt_id, c.hint_matched, c.chosen))
+                .collect::<Vec<_>>(),
+            vec![(strategy, true, false), (task, false, true)]
+        );
+        let t = unwind(&s.state, s.unwind_command(signal_id), &Rules, &s.ids).unwrap();
+        s.commit_transition(t);
+        assert_eq!(s.stack(), vec![task]);
+        assert_eq!(s.replay(), s.state);
+    }
+
     /// Without a hint or a request, the direct parent receives: a one-level
     /// unwind that closes only the raiser, still with its step.
     #[test]
@@ -1742,6 +1755,49 @@ mod tests {
         assert_eq!(s.replay(), s.state);
     }
 
+    /// A resolution that names no receiver still records the ancestors it
+    /// considered, whether it escalates the signal or resumes the raiser.
+    #[test]
+    fn a_resolution_without_a_receiver_lists_the_ancestors_considered() {
+        let mut s = Session::new();
+        let task = s.enter("task", &[SignalKind::GOAL_MOOT]);
+        let strategy = s.enter("strategy", &[]);
+        let discovery = s.enter("discovery", &[]);
+        let signal = s.signal(discovery, SignalKind::GOAL_MOOT, None);
+        let signal_id = signal.id;
+        s.commit(Payload::SignalRaised(signal)).unwrap();
+
+        let considered = [(strategy, false), (task, true)]
+            .map(|(attempt_id, hint_matched)| ConsideredAttempt {
+                attempt_id,
+                hint_matched,
+                chosen: false,
+                reason_ref: None,
+            })
+            .to_vec();
+        for verdict in [
+            ResolutionVerdict::Escalate,
+            ResolutionVerdict::Resume {
+                guidance_ref: obj("keep going"),
+            },
+        ] {
+            let resolution = SignalResolution {
+                signal_id,
+                resolver: model(),
+                policy_id: policy(),
+                considered: considered.clone(),
+                verdict,
+                defined_by: s.next_at(),
+            };
+            s.commit(Payload::SignalResolved(resolution.clone()))
+                .unwrap();
+            let record = s.state.signals.get(signal_id).unwrap();
+            assert_eq!(record.resolution.as_ref(), Some(&resolution));
+        }
+        assert_eq!(s.stack(), vec![task, strategy, discovery]);
+        assert_eq!(s.replay(), s.state);
+    }
+
     /// The reducer checks a signal and its resolution against the stack.
     #[test]
     fn raises_and_resolutions_are_checked() {
@@ -1822,6 +1878,17 @@ mod tests {
             TransitionError::Unwind(UnwindError::AlreadyResolved(_))
         ));
         assert_eq!(s.replay(), s.state);
+    }
+
+    #[test]
+    fn unwind_checks_the_outermost_outcome_contract() {
+        let mut s = Session::new();
+        let task = s.enter("task", &[]);
+        s.enter("strategy", &[]);
+        let discovery = s.enter("discovery", &[]);
+        let (signal_id, _) = s.raise(discovery, SignalKind::GOAL_MOOT, Some(task));
+        let t = unwind(&s.state, s.unwind_command(signal_id), &Rules, &s.ids).unwrap();
+        crate::transition::assert_contract_results(&s.state, t);
     }
 
     /// A committed unwind that breaks a rule of spec 8.3 is refused by the

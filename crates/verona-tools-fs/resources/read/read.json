@@ -1,0 +1,21 @@
+{
+  "type": "object",
+  "properties": {
+    "path": {
+      "type": "string",
+      "description": "The file to read, relative to the workspace root or absolute."
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "The first line, PDF page or notebook cell to return, counting from 1. Defaults to 1."
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "How many lines, pages or cells to return. The line and cell cap is 2000. The PDF page cap is 100."
+    }
+  },
+  "required": ["path"],
+  "additionalProperties": false
+}

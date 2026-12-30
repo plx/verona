@@ -291,7 +291,7 @@ mod tests {
     use crate::entry::Retention;
     use crate::fold::harness::{Rules, Session, obj, ses};
     use crate::fold::{Fold, fold};
-    use crate::id::{CheckpointId, OperationId};
+    use crate::id::OperationId;
     use crate::message::{MessageReceived, MessageSent};
     use crate::operation::OperationRecord;
     use crate::outcome::Rung;

@@ -6,17 +6,17 @@
 //! keeping earlier items and the epoch preamble byte-for-byte reusable.
 //! During a stream or an unfinished tool round the caller keeps the notice
 //! pending and checks again before preparing another invocation (spec 4.4, 4.6, 14).
-
 //!
 //! ```
-//! use verona_prompt::notices::{FileChange, Notice, notice_registry};
+//! use verona_prompt::notices::{Notice, notice_registry};
 //! use verona_content::item::{Item, Role};
+//! use verona_tools_fs::watch::FileChange;
 //!
 //! let registry = notice_registry()?;
 //! let notice = Notice::FileChanged { path: "src/lib.rs".into(), change: FileChange::Modified };
 //! let history = [Item::text(Role::User, "Review src/lib.rs")];
 //! let ready = notice.at_tail(&registry, false, &history)?.expect("between invocations");
-//! assert_eq!(ready.template.id, "notices/file_changed.md");
+//! assert_eq!(ready.template.id.as_str(), "notices/file_changed.md");
 //! # Ok::<(), verona_prompt::template::TemplateError>(())
 //! ```
 
@@ -71,18 +71,6 @@ pub fn notice_registry() -> Result<TemplateRegistry, TemplateError> {
     TemplateRegistry::from_embedded(NOTICE_TEMPLATES.iter().copied())
 }
 
-/// The observed change to a file. A notice reports the observation without changing the file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FileChange {
-    /// The file was added.
-    Created,
-    /// Its contents changed.
-    Modified,
-    /// The file was removed.
-    Removed,
-}
-
 /// Facts supplied by the harness. Rendering reads no files, environment variables or clocks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -111,7 +99,7 @@ pub enum Notice {
         /// The observed path, preserved as supplied by the caller.
         path: String,
         /// How the file changed.
-        change: FileChange,
+        change: verona_tools_fs::watch::FileChange,
     },
     /// The current date changed during the session.
     DateChanged {

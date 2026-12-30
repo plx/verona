@@ -2,13 +2,14 @@
 
 use super::local::LocalServer;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Value, error::Category, json};
 use verona_content::block::{ContentBlock, ToolCallBlock};
 use verona_provider::{
     error::{ErrorDetail, EventSequenceError, ProviderError},
     event::{Delta, ProviderEvent as Event, StopReason, Usage},
     sse::{SseDecoder, SseEvent},
 };
+use verona_types::{BilledTokens, BlockIndex, ModelId, ProviderRequestId};
 
 #[derive(Deserialize)]
 struct Chunk {
@@ -16,7 +17,6 @@ struct Chunk {
     model: Option<String>,
     choices: Vec<Choice>,
     usage: Option<Counts>,
-    error: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -37,7 +37,9 @@ struct Update {
 
 #[derive(Deserialize)]
 struct Call {
-    index: Option<usize>,
+    /// The call's slot on the wire, a wire index: never a block index.
+    #[serde(rename = "index")]
+    wire_index: Option<usize>,
     id: Option<String>,
     #[serde(rename = "type")]
     kind: Option<String>,
@@ -70,12 +72,14 @@ impl Counts {
         Usage {
             input_tokens: self
                 .prompt_tokens
-                .and_then(|n| n.checked_sub(cached.unwrap_or(0))),
-            output_tokens: self.completion_tokens,
-            cache_read_tokens: cached,
+                .and_then(|n| n.checked_sub(cached.unwrap_or(0)))
+                .map(BilledTokens::new),
+            output_tokens: self.completion_tokens.map(BilledTokens::new),
+            cache_read_tokens: cached.map(BilledTokens::new),
             reasoning_tokens: self
                 .completion_tokens_details
-                .and_then(|v| v.reasoning_tokens),
+                .and_then(|v| v.reasoning_tokens)
+                .map(BilledTokens::new),
             ..Usage::default()
         }
     }
@@ -84,7 +88,7 @@ impl Counts {
 struct Slot {
     id: String,
     name: String,
-    block: usize,
+    block: BlockIndex,
     // Only dialects accepting a plain stop need to verify completeness.
     implicit_stop: Option<String>,
 }
@@ -92,11 +96,12 @@ struct Slot {
 #[derive(Default)]
 pub(super) struct Decoder {
     local: Option<LocalServer>,
-    request_id: Option<String>,
+    request_id: Option<ProviderRequestId>,
     response_id: Option<String>,
     started: bool,
-    next: usize,
-    text: Option<usize>,
+    next: BlockIndex,
+    text: Option<BlockIndex>,
+    /// The tool calls, by wire index.
     calls: Vec<Slot>,
     unindexed: bool,
     refusal: Option<String>,
@@ -105,7 +110,7 @@ pub(super) struct Decoder {
 }
 
 impl Decoder {
-    pub(super) fn new(request_id: Option<String>, local: Option<LocalServer>) -> Self {
+    pub(super) fn new(request_id: Option<ProviderRequestId>, local: Option<LocalServer>) -> Self {
         Self {
             local,
             request_id,
@@ -114,17 +119,37 @@ impl Decoder {
     }
 
     fn invalid(&self, reason: &'static str) -> ProviderError {
-        ProviderError::Server(ErrorDetail {
-            request_id: self.request_id.clone(),
-            ..ErrorDetail::new(reason)
-        })
+        ProviderError::malformed_stream(reason, self.request_id.clone())
     }
 
-    fn block(&mut self, events: &mut Vec<Event>, block: ContentBlock) -> usize {
+    // A data error's text can quote values from the chunk, which can echo
+    // private input. Keep only the error's category and position.
+    fn unparsed(&self, error: &serde_json::Error) -> ProviderError {
+        let category = match error.classify() {
+            Category::Io => "I/O",
+            Category::Syntax => "syntax",
+            Category::Data => "data",
+            Category::Eof => "EOF",
+        };
+        let message = format!(
+            "invalid Chat Completions chunk: {category} error at line {} column {}",
+            error.line(),
+            error.column()
+        );
+        ProviderError::malformed_stream(message, self.request_id.clone())
+    }
+
+    fn block(
+        &mut self,
+        events: &mut Vec<Event>,
+        block: ContentBlock,
+    ) -> Result<BlockIndex, ProviderError> {
         let index = self.next;
-        self.next += 1;
+        self.next = index
+            .checked_next()
+            .ok_or_else(|| self.invalid("too many Chat Completions blocks"))?;
         events.push(Event::BlockStart { index, block });
-        index
+        Ok(index)
     }
 
     fn call(
@@ -136,8 +161,8 @@ impl Decoder {
         let invalid = || self.invalid("invalid Chat Completions function call");
         // Accept only an isolated Ollama call without a slot. Never join
         // two unindexed calls, even if their function names are identical.
-        let slot_index = match call.index {
-            Some(index) if !self.unindexed => index,
+        let wire_index = match call.wire_index {
+            Some(wire_index) if !self.unindexed => wire_index,
             None if self.local == Some(LocalServer::Ollama) && single && self.calls.is_empty() => {
                 if !call
                     .function
@@ -151,7 +176,7 @@ impl Decoder {
             }
             _ => return Err(invalid()),
         };
-        let continuation = slot_index < self.calls.len();
+        let continuation = wire_index < self.calls.len();
         if call.kind.is_some_and(|kind| {
             kind != "function"
                 && !(kind.is_empty() && continuation && self.local == Some(LocalServer::Vllm))
@@ -160,7 +185,7 @@ impl Decoder {
         }
         let id = call.id.filter(|id| self.local.is_none() || !id.is_empty());
         let Function { name, arguments } = call.function;
-        let index = if let Some(slot) = self.calls.get(slot_index) {
+        let index = if let Some(slot) = self.calls.get(wire_index) {
             if id.is_some_and(|id| id != slot.id) || name.is_some_and(|n| n != slot.name) {
                 return Err(invalid());
             }
@@ -169,18 +194,21 @@ impl Decoder {
             // Allocate only in the order of first appearance. A sparse index
             // cannot cause a proportional allocation or silently reorder tools.
             let id = id
-                .or_else(|| self.fallback_id(slot_index))
+                .or_else(|| self.fallback_id(wire_index))
                 .filter(|id| !id.trim().is_empty())
                 .ok_or_else(invalid)?;
             let name = name.filter(|n| !n.trim().is_empty()).ok_or_else(invalid)?;
-            if slot_index != self.calls.len() || self.calls.iter().any(|s| s.id == id) {
+            if wire_index != self.calls.len() || self.calls.iter().any(|s| s.id == id) {
                 return Err(invalid());
             }
-            let block = self.block(events, ToolCallBlock::new(&id, &name, json!({})).into());
+            let block = self.block(
+                events,
+                ToolCallBlock::new(id.as_str(), name.as_str(), json!({})).into(),
+            )?;
             let implicit_stop =
                 matches!(self.local, Some(LocalServer::LmStudio | LocalServer::Vllm))
                     .then(String::new);
-            self.unindexed = call.index.is_none();
+            self.unindexed = call.wire_index.is_none();
             self.calls.push(Slot {
                 id,
                 name,
@@ -192,7 +220,7 @@ impl Decoder {
         // ResponseAccumulator joins these fragments, preserving malformed JSON
         // as text for the scheduler's ordinary invalid-arguments response.
         if let Some(json) = arguments {
-            let pending = &mut self.calls[slot_index].implicit_stop;
+            let pending = &mut self.calls[wire_index].implicit_stop;
             if let Some(args) = pending {
                 if args.len().saturating_add(json.len()) <= 256 * 1024 {
                     args.push_str(&json);
@@ -210,7 +238,7 @@ impl Decoder {
 
     // Older local servers may omit a call ID. Bind it to this response
     // and the explicit slot. Never silently remap a subsequent conflicting ID.
-    fn fallback_id(&self, index: usize) -> Option<String> {
+    fn fallback_id(&self, wire_index: usize) -> Option<String> {
         self.local?;
         let source = self.response_id.as_ref()?;
         if source.is_empty()
@@ -221,7 +249,7 @@ impl Decoder {
         {
             return None;
         }
-        Some(format!("local-{source}-{index}"))
+        Some(format!("local-{source}-{wire_index}"))
     }
 
     fn complete_local_calls(&self) -> bool {
@@ -257,7 +285,7 @@ impl Decoder {
             let index = if let Some(index) = self.text {
                 index
             } else {
-                let index = self.block(events, ContentBlock::text(""));
+                let index = self.block(events, ContentBlock::text(""))?;
                 self.text = Some(index);
                 index
             };
@@ -296,7 +324,9 @@ impl Decoder {
                 }
             };
             self.finish = Some(reason);
-            events.extend((0..self.next).map(|index| Event::BlockStop { index }));
+            events.extend((0..self.next.get()).map(|index| Event::BlockStop {
+                index: BlockIndex::new(index),
+            }));
         }
         Ok(())
     }
@@ -313,18 +343,34 @@ impl SseDecoder for Decoder {
             self.done = true;
             return Ok(vec![Event::Stop { reason }]);
         }
-        let chunk: Chunk = serde_json::from_str(&frame.data)
-            .map_err(|_| self.invalid("invalid Chat Completions chunk"))?;
-        if chunk.error.is_some() || frame.event == "error" {
-            return Err(self.invalid("Chat Completions stream failed"));
+        // An error frame need not have the shape of a chunk, so look for an
+        // error before reading one. `"error": null` is not an error.
+        let value = serde_json::from_str::<Value>(&frame.data);
+        let error = value
+            .as_ref()
+            .ok()
+            .and_then(|value| value.get("error"))
+            .filter(|error| !error.is_null());
+        if error.is_some() || frame.event == "error" {
+            // Without an `error` member, an `error` event's whole payload is
+            // the error. One that is not JSON has nothing to classify.
+            let payload = error.or(value.as_ref().ok()).unwrap_or(&Value::Null);
+            return Err(super::classify(payload, None, self.request_id.clone()));
         }
+        let value = value.map_err(|error| self.unparsed(&error))?;
+        let chunk: Chunk = serde_json::from_value(value).map_err(|error| {
+            // A `Value` has no positions. Read the text again to locate the
+            // failure.
+            let located = serde_json::from_str::<Chunk>(&frame.data).err();
+            self.unparsed(located.as_ref().unwrap_or(&error))
+        })?;
         let mut events = vec![];
         if !self.started {
             self.started = true;
             self.response_id.clone_from(&chunk.id);
             events.push(Event::ResponseStart {
                 response_id: chunk.id,
-                model: chunk.model,
+                model: chunk.model.map(ModelId::from),
             });
         } else if let Some(id) = chunk.id {
             let current = self.response_id.get_or_insert_with(|| id.clone());
@@ -352,14 +398,93 @@ impl SseDecoder for Decoder {
         if self.done {
             Ok(())
         } else {
-            Err(ProviderError::Network(ErrorDetail {
-                request_id: self.request_id.clone(),
-                ..ErrorDetail::new("Chat Completions stream ended before [DONE]")
-            }))
+            Err(ProviderError::Network {
+                detail: ErrorDetail {
+                    request_id: self.request_id.clone(),
+                    ..ErrorDetail::new("Chat Completions stream ended before [DONE]")
+                },
+                should_retry: None,
+            })
         }
     }
 
     fn sequence_error(&self, _: EventSequenceError) -> ProviderError {
         self.invalid("invalid Chat Completions event sequence")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(delta: &Value) -> SseEvent {
+        SseEvent {
+            event: "message".into(),
+            data: json!({"choices": [{"index": 0, "delta": delta, "finish_reason": null}]})
+                .to_string(),
+            id: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_broken_stream_is_malformed_and_a_cut_short_one_is_a_network_error() {
+        let decoder = || Decoder::new(Some("req-1".into()), None);
+        let malformed =
+            |message: &str| ProviderError::malformed_stream(message, Some("req-1".into()));
+        // The stream says it is done before the choice finished.
+        let done = SseEvent {
+            data: "[DONE]".into(),
+            ..frame(&json!({}))
+        };
+        assert_eq!(
+            decoder().decode(&done),
+            Err(malformed("missing Chat Completions finish reason"))
+        );
+        // A chunk of the wrong shape.
+        let wrong = SseEvent {
+            data: "[]".into(),
+            ..frame(&json!({}))
+        };
+        let error = decoder().decode(&wrong).expect_err("not a chunk");
+        let message = error.detail().expect("a detail").message.clone();
+        assert!(message.contains("data error at line 1"), "{message}");
+        assert_eq!(error, malformed(&message));
+
+        assert_eq!(
+            decoder().finish(),
+            Err(ProviderError::Network {
+                detail: ErrorDetail {
+                    request_id: Some("req-1".into()),
+                    ..ErrorDetail::new("Chat Completions stream ended before [DONE]")
+                },
+                should_retry: None
+            })
+        );
+    }
+
+    #[test]
+    fn a_block_past_the_last_block_index_fails_the_stream() {
+        let mut decoder = Decoder::new(None, None);
+        decoder.next = BlockIndex::new(u32::MAX - 1);
+        let events = decoder
+            .decode(&frame(&json!({"role": "assistant", "content": "Hi"})))
+            .expect("a valid chunk");
+        assert!(events.contains(&Event::BlockStart {
+            index: BlockIndex::new(u32::MAX - 1),
+            block: ContentBlock::text(""),
+        }));
+        let call = json!({"tool_calls": [{
+            "index": 0,
+            "id": "t0",
+            "type": "function",
+            "function": {"name": "probe", "arguments": "{}"},
+        }]});
+        let error = decoder
+            .decode(&frame(&call))
+            .expect_err("no block index is left");
+        assert_eq!(
+            error.detail().map(|detail| detail.message.as_str()),
+            Some("too many Chat Completions blocks")
+        );
     }
 }

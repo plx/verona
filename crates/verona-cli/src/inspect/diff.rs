@@ -3,7 +3,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Write,
-    path::Path,
 };
 
 use anyhow::{Context, Result};
@@ -12,12 +11,16 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use verona_model::{
     entry::{ContextEntry, EntryBody},
-    id::{AttemptId, EntryId, InvocationId, RevisionId, SessionId},
+    id::{EntryId, InvocationId, RevisionId, SessionId},
     rebuild::Method,
     state::SessionState,
+    transition::region::CoveredRegion,
 };
+use verona_types::escape::Escaped;
 
-use super::{encoded_body, lookup_invocation, object, replay_through, write_json};
+use super::{
+    ProjectDataPaths, encoded_body, lookup_invocation, object, replay_through, write_json,
+};
 
 #[derive(Debug, Copy, Clone, Subcommand)]
 pub(super) enum Target {
@@ -37,9 +40,8 @@ pub(super) fn show(
     out: &mut impl Write,
     json_output: bool,
     target: Target,
-    project: &Path,
+    project: &ProjectDataPaths,
     sessions: &[SessionId],
-    objects: &Path,
 ) -> Result<()> {
     match target {
         Target::Revisions { before, after } => {
@@ -87,12 +89,12 @@ pub(super) fn show(
             let (new_session, new) = lookup_invocation(project, sessions, after)?;
             let old_fields = serde_json::to_value(&old.input)?;
             let new_fields = serde_json::to_value(&new.input)?;
-            let fields = field_changes(&old_fields, &new_fields);
+            let fields = field_changes(&old_fields, &new_fields)?;
             let request = if old.input.request_ref == new.input.request_ref {
                 None
             } else {
-                let old = object(objects, old.input.request_ref)?;
-                let new = object(objects, new.input.request_ref)?;
+                let old = object(project, old.input.request_ref)?;
+                let new = object(project, new.input.request_ref)?;
                 byte_change(&old.bytes, &new.bytes).map(|(offset, removed, added)| {
                     json!({"offset":offset, "removed":encoded_body(removed), "added":encoded_body(added)})
                 })
@@ -108,8 +110,7 @@ pub(super) fn show(
             }
             writeln!(out, "Invocation input {before} -> {after}")?;
             for change in fields {
-                writeln!(
-                    out,
+                let row = format!(
                     "{}: {} -> {}",
                     change.field,
                     change
@@ -118,14 +119,15 @@ pub(super) fn show(
                     change
                         .after
                         .map_or_else(|| "(absent)".to_owned(), Value::to_string)
-                )?;
+                );
+                writeln!(out, "{}", Escaped::line(row))?;
             }
             if let Some(change) = request {
-                writeln!(
-                    out,
+                let row = format!(
                     "Request at byte {}: {} -> {}",
                     change["offset"], change["removed"], change["added"]
-                )?;
+                );
+                writeln!(out, "{}", Escaped::line(row))?;
             } else {
                 writeln!(out, "Request bytes identical")?;
             }
@@ -160,7 +162,7 @@ impl<'a> RevisionDiff<'a> {
         session: SessionId,
         before: &'a SessionState,
         after: &'a SessionState,
-        methods: &BTreeMap<EntryId, verona_model::rebuild::Method>,
+        methods: &BTreeMap<EntryId, Method>,
     ) -> Result<Self> {
         let old = before
             .context
@@ -212,7 +214,10 @@ impl<'a> RevisionDiff<'a> {
                         ..
                     } = &entry.body
                 {
-                    covered_region(state, *represented_attempt_id)?
+                    match state.covered_region(*represented_attempt_id)? {
+                        CoveredRegion::Fold(entries) => ("fold", entries),
+                        CoveredRegion::Scope(entries) => ("scope_result", entries),
+                    }
                 } else {
                     continue;
                 };
@@ -238,50 +243,6 @@ impl<'a> RevisionDiff<'a> {
     }
 }
 
-// A fold records its exact interval, including when it ended before the head.
-// A forward-declared attempt instead gets its interval from the stack immediately
-// before closure. A scope succession retains the original resume point.
-fn covered_region(state: &SessionState, id: AttemptId) -> Result<(&'static str, Vec<EntryId>)> {
-    let attempt = state
-        .attempts
-        .get(id)
-        .context("scope result has no attempt")?;
-    let tree = state.context.tree().context("missing entry tree")?;
-    let (kind, path, start) = if let Some(range) = &attempt.covers {
-        (
-            "fold",
-            tree.path_to(Some(range.through.entry_id))
-                .context("missing end of fold")?,
-            Some(range.after.entry_id),
-        )
-    } else {
-        let closure = state.context.closure(id).context("missing scope closure")?;
-        let previous = state
-            .context
-            .revisions()
-            .find(|r| r.defined_by == closure.defined_by)
-            .and_then(|r| r.previous_head)
-            .and_then(|r| state.context.revision(r))
-            .context("missing revision before scope closure")?;
-        let path = tree
-            .path_to(previous.head)
-            .context("missing path before scope closure")?;
-        let start = path
-            .stack()?
-            .find(id)
-            .context("missing attempt before closure")?
-            .resume_point;
-        ("scope_result", path, start)
-    };
-    let prefix = path
-        .prefix_through(start)
-        .context("missing start of scope region")?;
-    let entries = path
-        .after(&prefix)
-        .context("scope region is outside its path")?;
-    Ok((kind, entries.into_iter().map(ContextEntry::id).collect()))
-}
-
 #[derive(Serialize)]
 struct FieldChange<'a> {
     field: &'a str,
@@ -291,14 +252,11 @@ struct FieldChange<'a> {
     after: Option<&'a Value>,
 }
 
-fn field_changes<'a>(before: &'a Value, after: &'a Value) -> Vec<FieldChange<'a>> {
-    let before = before
-        .as_object()
-        .expect("InvocationInput serializes as an object");
-    let after = after
-        .as_object()
-        .expect("InvocationInput serializes as an object");
-    before
+fn field_changes<'a>(before: &'a Value, after: &'a Value) -> Result<Vec<FieldChange<'a>>> {
+    let (Some(before), Some(after)) = (before.as_object(), after.as_object()) else {
+        anyhow::bail!("an invocation input did not serialize as a JSON object");
+    };
+    Ok(before
         .keys()
         .chain(after.keys())
         .collect::<BTreeSet<_>>()
@@ -312,7 +270,7 @@ fn field_changes<'a>(before: &'a Value, after: &'a Value) -> Vec<FieldChange<'a>
                 after,
             })
         })
-        .collect()
+        .collect())
 }
 
 // One lossless splice. Byte offsets are valid for binary requests and preserve

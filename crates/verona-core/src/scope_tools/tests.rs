@@ -1,8 +1,14 @@
 //! Normal engine-entry scenarios for the scope tools (#113).
 mod costs;
+mod full_goal;
+mod goals;
+mod handles;
+mod openings;
 mod pressure;
 mod request_cut;
+mod retries;
 mod succeed;
+mod unasked;
 
 use super::*;
 use crate::r#loop::{AgentLoop, LoopConfig, LoopStop};
@@ -22,6 +28,17 @@ use verona_store::journal::SqliteJournal;
 use verona_store::objects::MemoryObjectStore;
 use verona_testkit::scripted::{Matcher, Script, ScriptedProvider, Turn};
 use verona_tools::registry::ToolRegistry;
+use verona_types::secret::Secret;
+
+#[test]
+fn the_guidance_names_only_declared_scope_tools() {
+    assert_eq!(scope_guidance(|_| true), SCOPE_GUIDANCE);
+    assert_eq!(
+        scope_guidance(|name| ["scope_finish", "scope_retry", "scope_fold"].contains(&name)),
+        "Use scope_finish to close the current attempt and tell the parent what it needs to continue. A rejected finish leaves the attempt open so you can revise it. Use scope_retry for another try at the same goal."
+    );
+    assert_eq!(scope_guidance(|name| name == "scope_note"), "");
+}
 
 struct Read;
 #[async_trait]
@@ -109,7 +126,7 @@ fn configured_in(
         .index_manuals(session.store(), manuals)
         .expect("fixture capability index");
     let setup = LoopSetup {
-        adapter: provider.clone(),
+        adapter: Arc::<ScriptedProvider>::clone(&provider),
         credentials: Credentials::None,
         preamble,
         tools: Arc::new(registry),
@@ -716,7 +733,7 @@ async fn interrupt_before_scope_dispatch_or_during_lifecycle_approval_cannot_ope
         }
         let waiting = Arc::new(Waiting::default());
         agent.scheduler.approvals =
-            ApprovalFlow::interactive(ApprovalConfig::default(), waiting.clone());
+            ApprovalFlow::interactive(ApprovalConfig::default(), Arc::<Waiting>::clone(&waiting));
         let steer = agent.steering();
         let (run, ()) = tokio::join!(agent.run(), async {
             waiting.0.notified().await;
@@ -837,6 +854,133 @@ async fn cut_offers_include_labeled_live_checkpoints_and_a_corrected_call() {
 
 #[tokio::test]
 async fn fold_trace_records_the_complete_selected_group_and_elision_counts() {
+    let json_first = Box::pin(record_trace(false)).await;
+    assert_eq!(Box::pin(record_trace(true)).await, json_first);
+}
+
+const FIRST_FACT: &str = "The \"old\" report\nwas stale.";
+const SECOND_FACT: &str = "Check the staging host.";
+
+#[tokio::test]
+async fn trace_note_decoding_requires_its_own_attributed_model_operation() {
+    use crate::api::ApiError;
+    use verona_model::event::Attribution;
+    use verona_types::MediaType;
+
+    let (mut agent, _) = one_turn(Script::new().turn(Turn::new().tool_call(
+        "note",
+        "scope_note",
+        json!({"text": FIRST_FACT}),
+    )));
+    agent.run().await.unwrap();
+    let mut s = agent.into_session();
+    let original = s.state().notes.values().next().unwrap().clone();
+    let op = s.state().operations.for_note(original.id).unwrap();
+    let invocation_id = op.origin_invocation_id;
+    let attribution = Attribution {
+        operation_id: Some(op.id),
+        invocation_id,
+        ..Attribution::default()
+    };
+    let request = op.request_ref;
+    let attempt = Some(s.next_id());
+    let other_request = s.put(&MediaType::TEXT_PLAIN, b"external request").unwrap();
+    let bare_call = s
+        .put_json(&verona_content::block::ToolCallBlock::new(
+            "note",
+            "scope_note",
+            json!({"text": FIRST_FACT}),
+        ))
+        .unwrap();
+    let anchored = unrelated_operation(&mut s, attempt, invocation_id, request);
+    let unrelated = unrelated_operation(&mut s, None, invocation_id, other_request);
+    let lookalike = unrelated_operation(&mut s, None, invocation_id, bare_call);
+    let literal = serde_json::to_string(FIRST_FACT).unwrap();
+    let model = ActorRef::Model { invocation_id };
+    let other = ActorRef::Model {
+        invocation_id: Some(s.next_id()),
+    };
+    for (actor, origin) in [
+        (ActorRef::Harness, attribution.clone()),
+        (other, attribution.clone()),
+        (model.clone(), Attribution::default()),
+        (model.clone(), anchored),
+        (model.clone(), unrelated),
+        (model.clone(), lookalike),
+    ] {
+        let mut copy = original.clone();
+        copy.id = s.next_id();
+        copy.defined_by = s.event_ref(s.next_id());
+        s.commit(vec![
+            EventDraft::new(
+                copy.defined_by.event_id,
+                actor,
+                Payload::NoteRecorded(copy.clone()),
+            )
+            .attributed(origin),
+        ])
+        .unwrap();
+        assert_eq!(
+            records::note_text(s.store(), s.state(), &copy).unwrap(),
+            literal
+        );
+    }
+    let mut corrupt = original;
+    corrupt.id = s.next_id();
+    corrupt.defined_by = s.event_ref(s.next_id());
+    corrupt.text_ref = s.put(&MediaType::TEXT_PLAIN, b"invalid JSON").unwrap();
+    s.commit(vec![
+        EventDraft::new(
+            corrupt.defined_by.event_id,
+            model,
+            Payload::NoteRecorded(corrupt.clone()),
+        )
+        .attributed(attribution),
+    ])
+    .unwrap();
+    let reopened = Session::open(s.env().clone(), s.id()).unwrap();
+    assert!(matches!(
+        records::note_text(reopened.store(), reopened.state(), &corrupt),
+        Err(ApiError::Json(_))
+    ));
+}
+
+fn unrelated_operation(
+    s: &mut Session,
+    attempt: Option<verona_model::id::AttemptId>,
+    invocation_id: Option<verona_model::id::InvocationId>,
+    request: verona_model::id::ObjectRef,
+) -> verona_model::event::Attribution {
+    use verona_model::operation::{OperationRecord, OperationSettled};
+    let operation_id = s.next_id();
+    let record = OperationRecord::requested(operation_id, s.id(), attempt, invocation_id, request);
+    let done = OperationSettled {
+        operation_id,
+        result_ref: Some(s.put_json(&json!({})).unwrap()),
+    };
+    s.commit(vec![
+        EventDraft::new(
+            s.next_id(),
+            ActorRef::Harness,
+            Payload::OperationRequested(record),
+        ),
+        EventDraft::new(
+            s.next_id(),
+            ActorRef::Harness,
+            Payload::OperationCompleted(done),
+        ),
+    ])
+    .unwrap();
+    verona_model::event::Attribution {
+        operation_id: Some(operation_id),
+        invocation_id,
+        attempt_id: attempt,
+        ..Default::default()
+    }
+}
+
+async fn record_trace(text_first: bool) -> verona_model::id::ObjectRef {
+    use verona_types::MediaType;
     let (mut agent, p) = one_turn(Script::new().turn(Turn::new().tool_call(
         "mistake",
         "scope_note",
@@ -853,23 +997,37 @@ async fn fold_trace_records_the_complete_selected_group_and_elision_counts() {
     agent.run().await.unwrap();
     p.push(Turn::new().tool_call("lookup", "lookup", json!({"text":"keep this result"})));
     agent.run().await.unwrap();
-    p.push(Turn::new().tool_call(
-        "note",
-        "scope_note",
-        json!({"text":"The old report was stale."}),
-    ));
+    let bytes = serde_json::to_vec(FIRST_FACT).unwrap();
+    if text_first {
+        agent.session().put(&MediaType::TEXT_PLAIN, &bytes).unwrap();
+    }
+    p.push(
+        Turn::new()
+            .tool_call("note", "scope_note", json!({"text":FIRST_FACT}))
+            .tool_call("second", "scope_note", json!({"text":SECOND_FACT})),
+    );
     agent.run().await.unwrap();
     let s = agent.session();
-    let note = s
+    let put = s.store().put(&MediaType::TEXT_PLAIN, &bytes).unwrap();
+    assert!(!put.created);
+    assert_eq!(
+        put.meta.media_type,
+        if text_first {
+            MediaType::TEXT_PLAIN
+        } else {
+            MediaType::JSON
+        }
+    );
+    let notes: Vec<_> = s
         .env()
         .journal
         .read_events(&s.id(), Seq::ZERO)
         .unwrap()
         .into_iter()
-        .find(|e| e.kind.as_str() == "note.recorded")
-        .unwrap()
-        .data["id"]
-        .clone();
+        .filter(|e| e.kind.as_str() == "note.recorded")
+        .map(|e| e.data["id"].clone())
+        .collect();
+    assert_eq!(notes.len(), 2);
     p.push(Turn::new().tool_call("options", "scope_fold", json!({})));
     let run = agent.run().await.unwrap();
     let receipt = recorded(&agent, run.operations[0]);
@@ -881,36 +1039,14 @@ async fn fold_trace_records_the_complete_selected_group_and_elision_counts() {
     ));
     let bad = agent.run().await.unwrap();
     assert_eq!(recorded(&agent, bad.operations[0])["is_error"], true);
-    p.push(Turn::new().tool_call("choose","scope_fold",json!({"cut":cut,"goal":"Find the report","rung":"trace","trace_calls":["lookup","scope"],"stated_notes":[note]})));
+    p.push(Turn::new().tool_call("choose","scope_fold",json!({"cut":cut,"goal":"Find the report","rung":"trace","trace_calls":["lookup","scope"],"stated_notes":[notes[1], notes[0]]})));
     let run = agent.run().await.unwrap();
     let result = recorded(&agent, run.operations[0]);
     assert_ne!(result["is_error"], true, "{result}");
+    let reference = check_folded_trace(agent.session());
     let s = agent.session();
-    let EntryBody::ScopeResult {
-        outcome_id,
-        projection_id,
-        ..
-    } = s.state().context.head().unwrap().head().unwrap().body
-    else {
-        panic!("expected fold result")
-    };
-    let trace = s
-        .state()
-        .context
-        .outcome(outcome_id)
-        .unwrap()
-        .projection(&verona_model::outcome::Rung::TRACE)
-        .unwrap();
-    assert_eq!(trace.id, projection_id);
-    assert_eq!(trace.selected_entries.len(), 4);
-    assert_eq!(trace.stated_facts.len(), 1);
-    assert_eq!(trace.elided.failed_operations, 2);
-    let fallback: Item = crate::controls::read_object(s, trace.content_ref.unwrap()).unwrap();
-    let text = serde_json::to_string(&fallback).unwrap();
-    assert!(text.contains("keep this result"));
-    assert!(text.contains("Earlier outcome retained"));
-    assert!(text.contains("The old report was stale."));
-    assert!(text.contains("omitted"));
+    let reopened = Session::open(s.env().clone(), s.id()).unwrap();
+    assert_eq!(check_folded_trace(&reopened), reference);
     p.push(Turn::new().text("Done."));
     agent.run().await.unwrap();
     let requests = p.canonical_requests();
@@ -924,19 +1060,94 @@ async fn fold_trace_records_the_complete_selected_group_and_elision_counts() {
     assert_eq!(
         sent.iter()
             .flat_map(|item| item.item.tool_results())
-            .filter(|result| result.call_id == "scope")
+            .filter(|result| result.call_id.as_str() == "scope")
             .count(),
         1
     );
-    assert_eq!(
-        sent.iter()
-            .flat_map(|item| &item.item.content)
-            .filter(|block| {
-                matches!(block, verona_content::block::ContentBlock::Text(t) if t.text == "The old report was stale.")
-            })
-            .count(),
-        1
-    );
+    for fact in [FIRST_FACT, SECOND_FACT] {
+        assert_eq!(
+            sent.iter()
+                .filter(|item| item.item == Item::text(Role::User, fact))
+                .count(),
+            1
+        );
+    }
+    reference
+}
+
+fn check_folded_trace(s: &Session) -> verona_model::id::ObjectRef {
+    use crate::prepare::{Materialize, ResultLowering, ScopeResultRef};
+    use verona_content::block::ContentBlock;
+    use verona_model::refs::SourceRef;
+    let entry = s.state().context.head().unwrap().head().unwrap();
+    let EntryBody::ScopeResult {
+        represented_attempt_id,
+        outcome_id,
+        projection_id,
+    } = entry.body
+    else {
+        panic!("expected fold result")
+    };
+    let trace = s
+        .state()
+        .context
+        .outcome(outcome_id)
+        .unwrap()
+        .projection(&verona_model::outcome::Rung::TRACE)
+        .unwrap();
+    assert_eq!(trace.id, projection_id);
+    assert_eq!(trace.selected_entries.len(), 4);
+    assert_eq!(trace.stated_facts.len(), 2);
+    assert_eq!(trace.elided.failed_operations, 2);
+    let fallback: Item = crate::controls::read_object(s, trace.content_ref.unwrap()).unwrap();
+    let [ContentBlock::Text(text)] = fallback.content.as_slice() else {
+        panic!("expected a text fallback")
+    };
+    assert!(text.text.contains("keep this result"));
+    assert!(text.text.contains("Earlier outcome retained"));
+    assert!(text.text.ends_with(&format!("\nStated fact: {FIRST_FACT}\nStated fact: {SECOND_FACT}\nTrace omitted {} entries and 2 failed operations.", trace.elided.entries)));
+    let mat = materialize::StoreMaterializer::new(s.store()).with_state(s.state());
+    let ResultLowering::Trace {
+        native,
+        cached: Some(cached),
+    } = mat
+        .scope_result(
+            entry,
+            ScopeResultRef {
+                represented_attempt_id,
+                outcome_id,
+                projection_id,
+            },
+        )
+        .unwrap()
+    else {
+        panic!("expected both trace forms")
+    };
+    assert_eq!(cached.len(), 1);
+    assert_eq!(cached[0].request.item, fallback);
+    let mut sources = Vec::new();
+    for (reference, fact) in trace.stated_facts.iter().zip([FIRST_FACT, SECOND_FACT]) {
+        let note = &s.state().notes[&reference.note_id];
+        let mut expected = vec![
+            SourceRef::Event {
+                event: note.defined_by,
+            },
+            SourceRef::Object {
+                object: note.text_ref,
+            },
+        ];
+        expected.extend(note.source_refs.clone());
+        let matching = native
+            .iter()
+            .filter(|item| item.request.item == Item::text(Role::User, fact))
+            .collect::<Vec<_>>();
+        assert_eq!(matching.len(), 1);
+        assert_eq!(matching[0].sources, expected);
+        sources.extend(expected);
+        assert_eq!(text.text.matches(fact).count(), 1);
+    }
+    assert!(cached[0].sources.ends_with(&sources));
+    trace.content_ref.unwrap()
 }
 
 #[tokio::test]
@@ -1033,10 +1244,10 @@ async fn reopening_a_plan_does_not_recover_a_previously_redacted_label() {
     let secret = "synthetic-plan-credential";
     let (mut agent, _) = one_turn(Script::new().turn(Turn::new().tool_call(
         "save",
-        verona_tools_session::plan::NAME,
+        "update_plan",
         json!({"items":[{"text":format!("review {secret}"),"status":"pending"}]}),
     )));
-    agent.scheduler.secrets.add_credential(secret);
+    agent.scheduler.secrets.add_credential(&Secret::new(secret));
     agent.run().await.unwrap();
     let mut reopened = Session::open(agent.session().env().clone(), agent.session().id()).unwrap();
     assert_eq!(reopened.plan().unwrap().items[0].text, "review [REDACTED]");
@@ -1044,10 +1255,41 @@ async fn reopening_a_plan_does_not_recover_a_previously_redacted_label() {
 
 #[tokio::test]
 async fn the_completed_session_plan_survives_a_rewind_and_reopening_its_journal() {
-    use verona_tools_session::plan::{NAME, Status};
+    let json_first = Box::pin(plan_round_trip(&[])).await;
+    assert_eq!(Box::pin(plan_round_trip(&json_first)).await, json_first);
+}
+
+async fn plan_round_trip(seed: &[Vec<u8>]) -> [Vec<u8>; 3] {
+    use verona_tools_session::plan::Status;
+    use verona_types::MediaType;
     let items = |status| json!({"items":[{"text":"independent plan item","status":status}]});
-    let (mut agent, provider) =
-        one_turn(Script::new().turn(Turn::new().tool_call("create", NAME, items("pending"))));
+    let (mut agent, provider) = one_turn(Script::new().turn(Turn::new().tool_call(
+        "create",
+        "update_plan",
+        items("pending"),
+    )));
+    for bytes in seed {
+        agent.session().put(&MediaType::TEXT_PLAIN, bytes).unwrap();
+    }
+    let capture = |session: &Session, id| {
+        let op = session.state().operations.get(id).unwrap();
+        let bytes = session
+            .store()
+            .get(op.result_ref.unwrap().as_digest())
+            .unwrap()
+            .bytes;
+        let put = session.store().put(&MediaType::TEXT_PLAIN, &bytes).unwrap();
+        assert!(!put.created);
+        assert_eq!(
+            put.meta.media_type,
+            if seed.is_empty() {
+                MediaType::JSON
+            } else {
+                MediaType::TEXT_PLAIN
+            }
+        );
+        bytes
+    };
     agent
         .session_mut()
         .apply_config(
@@ -1058,6 +1300,11 @@ async fn the_completed_session_plan_survives_a_rewind_and_reopening_its_journal(
         )
         .unwrap();
     let first = agent.run().await.unwrap();
+    let created = capture(agent.session(), first.operations[0]);
+    assert_eq!(
+        agent.session_mut().plan().unwrap().items[0].status,
+        Status::Pending
+    );
     let result = recorded(&agent, first.operations[0]);
     assert_eq!(result["structured"], items("pending"));
     assert!(
@@ -1069,23 +1316,57 @@ async fn the_completed_session_plan_survives_a_rewind_and_reopening_its_journal(
 
     provider.push(
         Turn::new()
-            .tool_call("complete", NAME, items("completed"))
-            .tool_call("read-back", NAME, json!({})),
+            .tool_call("complete", "update_plan", items("completed"))
+            .tool_call("read-back", "update_plan", json!({})),
     );
     let second = agent.run().await.unwrap();
     assert_eq!(second.operations.len(), 2);
+    let completed = capture(agent.session(), second.operations[0]);
     assert_eq!(
         recorded(&agent, second.operations[1])["structured"],
         items("completed")
     );
 
-    provider.push(Turn::new().tool_call("invalid", NAME, items("typo")));
+    provider.push(Turn::new().tool_call("invalid", "update_plan", items("typo")));
     let failed = agent.run().await.unwrap();
     assert_eq!(recorded(&agent, failed.operations[0])["is_error"], true);
+    assert_eq!(
+        agent.session_mut().plan().unwrap().items[0].status,
+        Status::Completed
+    );
 
+    rewind_and_read_plan(&mut agent, &provider, items("completed")).await;
+    let mut reopened = Session::open(agent.session().env().clone(), agent.session().id()).unwrap();
+    assert_eq!(reopened.plan().unwrap().items[0].status, Status::Completed);
+    provider.push(Turn::new().tool_call("clear", "update_plan", json!({"items":[]})));
+    let clear = agent.run().await.unwrap();
+    let cleared = capture(agent.session(), clear.operations[0]);
+    reopened.catch_up().unwrap();
+    assert_eq!(reopened.plan().unwrap().items, []);
+    assert_eq!(
+        agent.session_mut().plan().unwrap(),
+        reopened.plan().unwrap()
+    );
+    agent.scheduler.rules.push(
+        Layer::Session,
+        Rule::deny(ToolSelector::name("update_plan")),
+    );
+    provider.push(Turn::new().tool_call("denied", "update_plan", items("pending")));
+    let denied = agent.run().await.unwrap();
+    assert!(
+        recorded(&agent, denied.operations[0])
+            .get("denial")
+            .is_some()
+    );
+    let mut cold = Session::open(reopened.env().clone(), reopened.id()).unwrap();
+    assert_eq!(cold.plan().unwrap().items, []);
+    [created, completed, cleared]
+}
+
+async fn rewind_and_read_plan(agent: &mut AgentLoop, provider: &ScriptedProvider, expected: Value) {
     provider.push(Turn::new().tool_call("offers", "scope_rewind", json!({})));
     let offers = agent.run().await.unwrap();
-    let result = recorded(&agent, offers.operations[0]);
+    let result = recorded(agent, offers.operations[0]);
     let cut = result["structured"]["scope_cut_offers"]
         .as_array()
         .unwrap()
@@ -1099,8 +1380,8 @@ async fn the_completed_session_plan_survives_a_rewind_and_reopening_its_journal(
         json!({"cut":cut,"lessons":"Continue from the task list."}),
     ));
     let rewound = agent.run().await.unwrap();
-    assert_ne!(recorded(&agent, rewound.operations[0])["is_error"], true);
-    provider.push(Turn::new().tool_call("show", NAME, json!({})));
+    assert_ne!(recorded(agent, rewound.operations[0])["is_error"], true);
+    provider.push(Turn::new().tool_call("show", "update_plan", json!({})));
     let read = agent.run().await.unwrap();
     let requests = provider.canonical_requests();
     assert!(
@@ -1108,21 +1389,14 @@ async fn the_completed_session_plan_survives_a_rewind_and_reopening_its_journal(
             .unwrap()
             .contains("independent plan item")
     );
-    let shown = recorded(&agent, read.operations[0]);
-    assert_eq!(shown["structured"], items("completed"));
+    let shown = recorded(agent, read.operations[0]);
+    assert_eq!(shown["structured"], expected);
     assert!(
         shown["rendering"]["text"]
             .as_str()
             .unwrap()
             .contains("[x] independent plan item")
     );
-
-    let mut reopened = Session::open(agent.session().env().clone(), agent.session().id()).unwrap();
-    assert_eq!(reopened.plan().unwrap().items[0].status, Status::Completed);
-    provider.push(Turn::new().tool_call("clear", NAME, json!({"items":[]})));
-    agent.run().await.unwrap();
-    reopened.catch_up().unwrap();
-    assert_eq!(reopened.plan().unwrap().items, []);
 }
 
 // Exercise #243 with the invocation provenance produced by the real note tool.

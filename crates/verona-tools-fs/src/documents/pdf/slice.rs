@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, content::Content, dictionary};
 use verona_tools::result::ToolError;
+use verona_types::ByteSize;
 
-use super::{MAX_DECODED_STREAM, MAX_INPUT};
+use super::{MAX_DECODED_STREAM_BYTES, MAX_INPUT_BYTES};
 
 type Names = BTreeSet<(&'static [u8], Vec<u8>)>;
 type Result<T> = std::result::Result<T, ToolError>;
@@ -290,7 +291,7 @@ impl<'a> Export<'a> {
 }
 
 fn decode(stream: &Stream, remaining: usize) -> Result<Vec<u8>> {
-    let limit = MAX_DECODED_STREAM.min(remaining);
+    let limit = MAX_DECODED_STREAM_BYTES.min(remaining);
     if stream.dict.has(b"Filter") {
         stream
             .decompressed_content_with_limit(limit)
@@ -308,7 +309,7 @@ pub(super) fn pages(source: &Document, selected: &[ObjectId]) -> Result<Vec<u8>>
         output: Document::with_version(source.version.clone()),
         copied: BTreeMap::new(),
         scope_ids: HashMap::new(),
-        bytes_left: MAX_INPUT * 2,
+        bytes_left: MAX_INPUT_BYTES * 2,
     };
     let parent = export.output.new_object_id();
     let mut kids = Vec::new();
@@ -321,7 +322,7 @@ pub(super) fn pages(source: &Document, selected: &[ObjectId]) -> Result<Vec<u8>>
             .unwrap_or(&empty);
         let scope = export.scope(resources);
         let program = source
-            .get_page_content_with_limit(id, MAX_DECODED_STREAM.min(export.bytes_left))
+            .get_page_content_with_limit(id, MAX_DECODED_STREAM_BYTES.min(export.bytes_left))
             .map_err(invalid)?;
         let mut names = Names::new();
         export.drawing_names(&program, &mut names)?;
@@ -343,7 +344,7 @@ pub(super) fn pages(source: &Document, selected: &[ObjectId]) -> Result<Vec<u8>>
         }
         kids.push(Object::Reference(export.output.add_object(page)));
     }
-    let count = i64::try_from(kids.len()).expect("bounded selected pages");
+    let count = i64::try_from(kids.len()).map_err(invalid)?;
     export.output.set_object(
         parent,
         dictionary! {"Type"=>"Pages", "Count"=>count, "Kids"=>kids},
@@ -354,8 +355,11 @@ pub(super) fn pages(source: &Document, selected: &[ObjectId]) -> Result<Vec<u8>>
     export.output.trailer.set("Root", catalog);
     let mut bytes = Vec::new();
     export.output.save_to(&mut bytes).map_err(invalid)?;
-    if bytes.len() > MAX_INPUT {
-        return Err(invalid("32 MiB output limit"));
+    if bytes.len() > MAX_INPUT_BYTES {
+        return Err(invalid(format_args!(
+            "{} output limit",
+            ByteSize::from_len(MAX_INPUT_BYTES)
+        )));
     }
     Ok(bytes)
 }

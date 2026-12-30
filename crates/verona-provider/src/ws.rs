@@ -16,14 +16,15 @@
 //!
 //! ```no_run
 //! use futures::TryStreamExt;
-//! use verona_provider::{adapter::CancelToken, ws::WsClient};
+//! use tokio_util::sync::CancellationToken;
+//! use verona_provider::ws::WsClient;
 //! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
 //! let client = WsClient::new(Default::default())?;
 //! let response = client.send(
 //!     "wss://provider.example/events".parse()?,
 //!     http::HeaderMap::new(),
 //!     r#"{"type":"response.create"}"#.into(),
-//!     CancelToken::new(),
+//!     CancellationToken::new(),
 //! ).await?;
 //! let mut frames = response.into_events();
 //! while let Some(frame) = frames.try_next().await? {
@@ -33,10 +34,7 @@
 //! # Ok(()) }
 //! ```
 
-use std::{
-    fmt,
-    time::{Duration, SystemTime},
-};
+use std::{error::Error, fmt, sync::Arc, time::Duration};
 
 use futures::{
     SinkExt, StreamExt,
@@ -53,14 +51,18 @@ use tokio_tungstenite::{
         protocol::{Role, WebSocketConfig, frame::coding::CloseCode},
     },
 };
+use tokio_util::sync::CancellationToken;
+use verona_types::ProviderRequestId;
+use verona_types::error::{ErrorChain, ForeignError};
+use verona_types::time::{Clock, Timestamp};
 
 use crate::{
-    adapter::{CancelToken, ProviderStream},
+    adapter::ProviderStream,
     error::{ErrorDetail, ProviderError},
     event::{DecodedResponse, ProviderEvent},
     http::{
-        HttpClient, HttpConfig, HttpError, find_request_id, is_retryable_status, parse_retry_after,
-        parse_should_retry,
+        HttpClient, HttpConfig, HttpError, find_request_id, parse_retry_after, parse_should_retry,
+        proxy::ProxyVariableError,
     },
     ratelimit::Reservation,
     sse::{
@@ -86,7 +88,7 @@ impl fmt::Debug for WsClient {
 /// A request already sent, ready for the adapter to consume.
 pub struct WsResponse {
     connection: WsConnection,
-    cancel: CancelToken,
+    cancel: CancellationToken,
     first: Option<Instant>,
     received: bool,
 }
@@ -95,7 +97,7 @@ pub struct WsResponse {
 /// payload must belong to the same deployment and credential scope.
 pub struct WsConnection {
     socket: WebSocketStream<reqwest::Upgraded>,
-    request_id: Option<String>,
+    request_id: Option<ProviderRequestId>,
     first_byte: Option<Duration>,
     idle: Option<Duration>,
 }
@@ -116,11 +118,29 @@ impl fmt::Debug for WsResponse {
 
 type Result<T> = std::result::Result<T, ProviderError>;
 
-fn network(message: &'static str, id: Option<&str>) -> ProviderError {
-    ProviderError::Network(ErrorDetail {
-        request_id: id.map(str::to_owned),
-        ..ErrorDetail::new(message)
-    })
+fn network(message: impl Into<String>, id: Option<&ProviderRequestId>) -> ProviderError {
+    ProviderError::Network {
+        detail: ErrorDetail {
+            request_id: id.cloned(),
+            ..ErrorDetail::new(message)
+        },
+        should_retry: None,
+    }
+}
+
+/// The error for a connection that failed with `cause`. Its message ends with
+/// the text of `cause` and its causes, as the adapters write an `HttpError`,
+/// because an [`ErrorDetail`] has no source (#791).
+///
+/// A caller takes the URL out of a `reqwest` error first. The text of a
+/// `tungstenite` error names a rule, a size or an I/O error, and never what
+/// the peer sent.
+fn failed(
+    message: &'static str,
+    cause: &(dyn Error + 'static),
+    id: Option<&ProviderRequestId>,
+) -> ProviderError {
+    network(format!("{message}: {}", ErrorChain::new(cause)), id)
 }
 
 fn invalid(message: &'static str) -> ProviderError {
@@ -132,9 +152,9 @@ fn deadline(duration: Option<Duration>) -> Option<Instant> {
 }
 
 async fn wait<T>(
-    cancel: &CancelToken,
+    cancel: &CancellationToken,
     until: Option<Instant>,
-    id: Option<&str>,
+    id: Option<&ProviderRequestId>,
     timeout: &'static str,
     task: impl Future<Output = Result<T>>,
 ) -> Result<T> {
@@ -156,10 +176,23 @@ impl WsClient {
     ///
     /// # Errors
     /// Fails if the HTTP client rejects the configuration.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the builder goes straight into HttpClient, which applies the connect timeout, user agent and proxy settings"
+    )]
     pub fn new(config: HttpConfig) -> std::result::Result<Self, HttpError> {
         let http =
             HttpClient::single_request_with(config, reqwest::Client::builder().http1_only())?;
         Ok(Self { http })
+    }
+
+    /// Reads the wall-clock time from `clock` instead of the system's, as
+    /// [`HttpClient::with_clock`] does. A refused upgrade's `retry-after`
+    /// date is measured against it.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.http = self.http.with_clock(clock);
+        self
     }
 
     /// Send one adapter-prepared payload. Pass transport credentials only
@@ -175,7 +208,7 @@ impl WsClient {
         url: Url,
         headers: HeaderMap,
         payload: String,
-        cancel: CancelToken,
+        cancel: CancellationToken,
     ) -> Result<WsResponse> {
         self.send_with_reservation(url, headers, payload, cancel, None)
             .await
@@ -193,7 +226,7 @@ impl WsClient {
         url: Url,
         headers: HeaderMap,
         payload: String,
-        cancel: CancelToken,
+        cancel: CancellationToken,
         reservation: Option<Reservation>,
     ) -> Result<WsResponse> {
         let first = deadline(self.http.config().first_byte_timeout);
@@ -220,7 +253,10 @@ impl WsClient {
         mut url: Url,
         headers: HeaderMap,
         reservation: Option<Reservation>,
-    ) -> Result<(WebSocketStream<reqwest::Upgraded>, Option<String>)> {
+    ) -> Result<(
+        WebSocketStream<reqwest::Upgraded>,
+        Option<ProviderRequestId>,
+    )> {
         let scheme = match url.scheme() {
             "wss" => "https",
             "ws" => "http",
@@ -249,14 +285,20 @@ impl WsClient {
             .header(header::SEC_WEBSOCKET_KEY, &key)
             .send()
             .await
-            .map_err(|_| network("WebSocket connection failed", None))?;
+            .map_err(|error| match ProxyVariableError::find(&error) {
+                Some(refused) => {
+                    ProviderError::InvalidRequest(ErrorDetail::new(refused.to_string()))
+                }
+                None => failed("WebSocket connection failed", &error.without_url(), None),
+            })?;
         let headers = response.headers();
+        let now = self.http.clock().now();
         if let Some(reservation) = reservation {
-            reservation.observe(response.status(), headers);
+            reservation.observe(response.status(), headers, now);
         }
         let request_id = find_request_id(headers, &self.http.config().request_id_headers);
         if response.status() != StatusCode::SWITCHING_PROTOCOLS {
-            return Err(rejected(response.status(), headers, request_id));
+            return Err(rejected(response.status(), headers, request_id, now));
         }
 
         // A 101 alone does not bind this stream to the request. No extensions
@@ -270,16 +312,13 @@ impl WsClient {
             || headers.contains_key(header::SEC_WEBSOCKET_EXTENSIONS)
             || headers.contains_key(header::SEC_WEBSOCKET_PROTOCOL)
         {
-            return Err(network(
-                "invalid WebSocket handshake",
-                request_id.as_deref(),
-            ));
+            return Err(network("invalid WebSocket handshake", request_id.as_ref()));
         }
 
-        let upgraded = response
-            .upgrade()
-            .await
-            .map_err(|_| network("WebSocket upgrade failed", request_id.as_deref()))?;
+        let upgraded = response.upgrade().await.map_err(|error| {
+            let error = error.without_url();
+            failed("WebSocket upgrade failed", &error, request_id.as_ref())
+        })?;
         let config = WebSocketConfig::default()
             .max_frame_size(Some(MAX_MESSAGE_BYTES))
             .max_message_size(Some(MAX_MESSAGE_BYTES));
@@ -309,29 +348,25 @@ fn has_token(headers: &HeaderMap, name: HeaderName, expected: &str) -> bool {
         .any(|s| s.trim().eq_ignore_ascii_case(expected))
 }
 
-fn rejected(status: StatusCode, headers: &HeaderMap, request_id: Option<String>) -> ProviderError {
+/// The error for a refused upgrade that arrived at `now`, by the
+/// [default mapping](crate::error#status-mapping) alone. No body is read, so
+/// there is no error code to refine it.
+fn rejected(
+    status: StatusCode,
+    headers: &HeaderMap,
+    request_id: Option<ProviderRequestId>,
+    now: Timestamp,
+) -> ProviderError {
     let detail = ErrorDetail {
-        status: Some(status.as_u16()),
         request_id,
         ..ErrorDetail::new("WebSocket upgrade rejected")
     };
-    let retry_after = parse_retry_after(headers, SystemTime::now());
-    match status {
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => ProviderError::Auth(detail),
-        StatusCode::TOO_MANY_REQUESTS if parse_should_retry(headers) != Some(false) => {
-            ProviderError::RateLimited {
-                detail,
-                retry_after,
-            }
-        }
-        _ if parse_should_retry(headers).unwrap_or_else(|| is_retryable_status(status)) => {
-            ProviderError::Overloaded {
-                detail,
-                retry_after,
-            }
-        }
-        _ => ProviderError::InvalidRequest(detail),
-    }
+    ProviderError::from_status(
+        status,
+        detail,
+        parse_retry_after(headers, now),
+        parse_should_retry(headers),
+    )
 }
 
 impl WsConnection {
@@ -340,7 +375,7 @@ impl WsConnection {
     ///
     /// # Errors
     /// Returns cancellation, timeout or a failed write. Never retries a turn.
-    pub async fn send(self, payload: String, cancel: CancelToken) -> Result<WsResponse> {
+    pub async fn send(self, payload: String, cancel: CancellationToken) -> Result<WsResponse> {
         let first = deadline(self.first_byte);
         self.send_until(payload, cancel, first).await
     }
@@ -348,15 +383,15 @@ impl WsConnection {
     async fn send_until(
         mut self,
         payload: String,
-        cancel: CancelToken,
+        cancel: CancellationToken,
         first: Option<Instant>,
     ) -> Result<WsResponse> {
-        let id = self.request_id.as_deref();
+        let id = self.request_id.as_ref();
         wait(&cancel, first, id, "WebSocket write timed out", async {
             self.socket
                 .send(Message::text(payload))
                 .await
-                .map_err(|_| network("WebSocket write failed", id))
+                .map_err(|error| failed("WebSocket write failed", &ForeignError::from(error), id))
         })
         .await?;
         Ok(WsResponse {
@@ -371,8 +406,8 @@ impl WsConnection {
 impl WsResponse {
     /// Provider request identifier from the upgrade, if present.
     #[must_use]
-    pub fn request_id(&self) -> Option<&str> {
-        self.connection.request_id.as_deref()
+    pub fn request_id(&self) -> Option<&ProviderRequestId> {
+        self.connection.request_id.as_ref()
     }
 
     /// Decode through the same provider-specific interface as SSE. A failure
@@ -412,7 +447,7 @@ impl WsResponse {
         } else {
             (self.first, "first WebSocket message timed out")
         };
-        let id = self.connection.request_id.as_deref();
+        let id = self.connection.request_id.as_ref();
         let event = wait(
             &self.cancel,
             until,
@@ -434,16 +469,29 @@ impl EventSource for WsResponse {
 
 async fn read(
     socket: &mut WebSocketStream<reqwest::Upgraded>,
-    id: Option<&str>,
+    id: Option<&ProviderRequestId>,
 ) -> Result<Option<SseEvent>> {
     loop {
-        let Some(Ok(message)) = socket.next().await else {
-            return Err(network("WebSocket read failed", id));
+        let message = match socket.next().await {
+            Some(Ok(message)) => message,
+            Some(Err(error)) => {
+                return Err(failed(
+                    "WebSocket read failed",
+                    &ForeignError::from(error),
+                    id,
+                ));
+            }
+            // The connection had already ended, and it says no more than that.
+            None => return Err(network("WebSocket read failed", id)),
         };
         match message {
             Message::Ping(_) | Message::Pong(_) => {}
             Message::Close(frame) => {
                 // Tungstenite queued the close reply while reading the frame.
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the stream has ended for the caller, whether or not the server reads this answer"
+                )]
                 let _ = socket.flush().await;
                 if frame.is_some_and(|f| f.code != CloseCode::Normal) {
                     return Err(network("abnormal WebSocket close", id));
@@ -451,9 +499,13 @@ async fn read(
                 return Ok(None);
             }
             Message::Text(_) | Message::Binary(_) => {
-                let data = message
-                    .into_text()
-                    .map_err(|_| network("non-UTF-8 WebSocket message", id))?;
+                let data = message.into_text().map_err(|error| {
+                    failed(
+                        "non-UTF-8 WebSocket message",
+                        &ForeignError::from(error),
+                        id,
+                    )
+                })?;
                 return Ok(Some(SseEvent {
                     event: DEFAULT_EVENT_TYPE.into(),
                     data: data.to_string(),

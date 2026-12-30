@@ -1,6 +1,6 @@
 //! Authenticated, cancellable HTTP transport for the Responses API (#196).
 
-use std::{pin::pin, sync::Arc};
+use std::{fmt, pin::pin, sync::Arc};
 use verona_catalog::model::Catalog;
 
 use futures::{
@@ -10,15 +10,24 @@ use futures::{
 };
 use reqwest::Url;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
+// jscpd:ignore-start compat's chat.rs imports the same items, and imports cannot be shared, #731
 use thiserror::Error;
+use tokio_util::sync::CancellationToken;
 use verona_provider::{
     adapter::{
-        AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
-        ProviderStream,
+        AdapterInfo, Capabilities, Credentials, LoweredRequest, ProviderAdapter, ProviderStream,
+        WireDialect,
     },
     error::{ErrorDetail, LowerError, ProviderError},
-    http::{HttpClient, HttpConfig, HttpError},
-    request::{CanonicalRequest, ModelId},
+    http::{CredentialHeader, CredentialHeaderError, HttpClient, HttpConfig, HttpError},
+    request::CanonicalRequest,
+};
+use verona_types::ModelId;
+// jscpd:ignore-end
+use verona_provider::ratelimit::{QuotaScope, TokenBudget};
+use verona_types::{
+    InvalidEndpoint,
+    endpoint::{ApiRoot, IntoEndpoint},
 };
 
 use crate::{error::map_http_error, lower, stream::StreamDecoder};
@@ -34,7 +43,7 @@ pub enum ClientError {
     Catalog(String),
     /// Expected an HTTP(S) API root without credentials, query, or fragment.
     #[error("invalid OpenAI API base URL")]
-    InvalidBaseUrl,
+    InvalidBaseUrl(#[from] InvalidEndpoint),
     /// An organization or project identifier was empty or invalid for HTTP.
     #[error("invalid OpenAI {0} identifier")]
     InvalidIdentifier(&'static str),
@@ -45,10 +54,22 @@ pub enum ClientError {
 
 /// OpenAI Responses adapter. Clones share the HTTP connection pool. The
 /// caller supplies credentials for each invocation.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct OpenAiClient {
     transport: ResponsesTransport,
     catalog: Arc<Catalog>,
+}
+
+// Summarize the catalog, whose own `Debug` lists every model (#975).
+impl fmt::Debug for OpenAiClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { transport, catalog } = self;
+        f.debug_struct("OpenAiClient")
+            .field("transport", transport)
+            .field("catalog_models", &catalog.len())
+            .field("catalog_snapshot_date", &catalog.snapshot_date())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Pooled, cancellable HTTP and SSE for a Responses deployment (#221).
@@ -97,7 +118,7 @@ impl OpenAiClient {
     /// # Errors
     ///
     /// Rejects non-HTTP(S) URLs, embedded credentials, queries and fragments.
-    pub fn with_base_url(mut self, base: &str) -> Result<Self, ClientError> {
+    pub fn with_base_url(mut self, base: impl IntoEndpoint<ApiRoot>) -> Result<Self, ClientError> {
         self.transport.endpoint = endpoint(base)?;
         Ok(self)
     }
@@ -142,7 +163,11 @@ impl ResponsesTransport {
     ///
     /// # Errors
     /// Rejects invalid API roots, embedded credentials, queries and fragments.
-    pub fn new(http: HttpClient, base: &str, adapter: AdapterInfo) -> Result<Self, ClientError> {
+    pub fn new(
+        http: HttpClient,
+        base: impl IntoEndpoint<ApiRoot>,
+        adapter: AdapterInfo,
+    ) -> Result<Self, ClientError> {
         Ok(Self {
             http,
             adapter,
@@ -191,6 +216,10 @@ impl ResponsesTransport {
             if self.adapter != lower::adapter_info() || !name.eq_ignore_ascii_case("openai-beta") {
                 return Err(invalid("unsupported frozen Responses header"));
             }
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "http's error says only that the value is invalid"
+            )]
             headers.append(
                 "openai-beta",
                 HeaderValue::from_str(value).map_err(|_| invalid("invalid OpenAI-Beta header"))?,
@@ -203,12 +232,12 @@ impl ResponsesTransport {
             headers.insert("openai-project", project.clone());
         }
         if let Credentials::ApiKey(secret) | Credentials::BearerToken(secret) = credentials {
-            if secret.expose().trim().is_empty() {
-                return Err(invalid("empty bearer credential"));
-            }
-            let mut auth = HeaderValue::from_str(&format!("Bearer {}", secret.expose()))
-                .map_err(|_| invalid("invalid bearer credential"))?;
-            auth.set_sensitive(true);
+            let auth = CredentialHeader::Bearer
+                .build(secret)
+                .map_err(|error| match error {
+                    CredentialHeaderError::Blank => invalid("empty bearer credential"),
+                    CredentialHeaderError::Invalid(_) => invalid("invalid bearer credential"),
+                })?;
             headers.insert(AUTHORIZATION, auth);
         }
         self.http
@@ -224,18 +253,19 @@ impl ResponsesTransport {
         &self,
         request: &LoweredRequest,
         credentials: Credentials,
-        cancel: CancelToken,
+        cancel: CancellationToken,
     ) -> ProviderStream {
-        let budget = verona_provider::ratelimit::TokenBudget::for_request(request);
+        let budget = TokenBudget::for_request(request);
         let prepared = self.build_request(request, &credentials);
         let http = self.http.clone();
-        let provider = self.adapter.id.clone();
+        let adapter = self.adapter.id.clone();
         let open = async move {
             if cancel.is_cancelled() {
                 return Err(ProviderError::Cancelled);
             }
             let response = {
-                let send = pin!(http.execute_model(prepared?, &provider, credentials, budget));
+                let quota = QuotaScope::for_adapter(&adapter);
+                let send = pin!(http.execute_model(prepared?, quota, credentials, budget));
                 let cancelled = pin!(cancel.cancelled());
                 match future::select(cancelled, send).await {
                     Either::Left(_) => return Err(ProviderError::Cancelled),
@@ -243,8 +273,8 @@ impl ResponsesTransport {
                 }
             };
             let decoder = StreamDecoder::new()
-                .with_provider(&provider)
-                .with_request_id(response.request_id().map(str::to_owned));
+                .with_provider(&adapter)
+                .with_request_id(response.request_id().cloned());
             let chunks = response.into_byte_stream().map_err(map_http_error);
             Ok(decoder.into_stream(chunks, cancel))
         };
@@ -252,28 +282,18 @@ impl ResponsesTransport {
     }
 }
 
-fn endpoint(base: &str) -> Result<Url, ClientError> {
-    let mut url = Url::parse(base).map_err(|_| ClientError::InvalidBaseUrl)?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.host().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(ClientError::InvalidBaseUrl);
-    }
-    url.path_segments_mut()
-        .map_err(|()| ClientError::InvalidBaseUrl)?
-        .pop_if_empty()
-        .push("responses");
-    Ok(url)
+fn endpoint(base: impl IntoEndpoint<ApiRoot>) -> Result<Url, ClientError> {
+    Ok(base.into_endpoint()?.append(["responses"])?.into_url())
 }
 
 fn identifier(value: &str, field: &'static str) -> Result<HeaderValue, ClientError> {
     if value.trim().is_empty() {
         return Err(ClientError::InvalidIdentifier(field));
     }
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "http's error says only that the value is invalid"
+    )]
     let mut header =
         HeaderValue::from_str(value).map_err(|_| ClientError::InvalidIdentifier(field))?;
     header.set_sensitive(true);
@@ -292,14 +312,14 @@ impl ProviderAdapter for OpenAiClient {
     fn info(&self) -> AdapterInfo {
         lower::adapter_info()
     }
+    fn dialect(&self, _model: &ModelId) -> WireDialect {
+        WireDialect::Responses
+    }
     fn capabilities(&self, model: &ModelId) -> Capabilities {
-        Capabilities {
-            reasoning: lower::supports_reasoning(&self.catalog, model.as_str()),
-            images: true,
-            documents: true,
-            parallel_tool_calls: true,
-            ..Default::default()
-        }
+        lower::model_capabilities(&self.catalog, model)
+    }
+    fn uses_inline_media_types(&self) -> bool {
+        true
     }
     fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {
         lower::lower_with_catalog(request, &self.catalog).map_err(Into::into)
@@ -308,7 +328,7 @@ impl ProviderAdapter for OpenAiClient {
         &self,
         request: LoweredRequest,
         credentials: Credentials,
-        cancel: CancelToken,
+        cancel: CancellationToken,
     ) -> ProviderStream {
         self.transport.stream(&request, credentials, cancel)
     }

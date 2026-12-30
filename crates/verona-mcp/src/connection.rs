@@ -1,8 +1,9 @@
 //! Connection ownership, handshake and catalogue invalidation (#206, #648).
 
+mod client;
 mod transport;
 
-use std::{process::Stdio, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, process::Stdio, sync::Arc, time::Duration};
 
 use rmcp::{
     ClientLifecycleMode, ClientServiceExt, Peer, RoleClient,
@@ -14,10 +15,13 @@ use rmcp::{
     },
 };
 use tokio::{sync::watch, task::JoinHandle};
+use verona_provider::http::{HttpClient, HttpConfig};
 use verona_tools::result::ToolError;
+use verona_types::EnvVarName;
 
+use client::Client;
 pub(super) use transport::request_failed;
-use transport::{ClientTransport, startup_failed};
+use transport::{ClientTransport, Kind, startup_failed};
 
 use crate::{
     Endpoint, Lifecycle, failed,
@@ -45,10 +49,10 @@ pub(super) struct Connection {
     monitor: JoinHandle<()>,
 }
 
-impl ClientTransport {
+impl Kind {
     fn new(
         endpoint: &Endpoint,
-        child_env: &std::collections::BTreeMap<String, String>,
+        child_env: &BTreeMap<EnvVarName, String>,
     ) -> Result<Self, ToolError> {
         Ok(match endpoint {
             Endpoint::Stdio {
@@ -57,35 +61,35 @@ impl ClientTransport {
                 cwd,
                 secrets,
             } => {
-                let mut command = tokio::process::Command::new(program);
-                command
-                    .current_dir(cwd)
-                    .args(args)
-                    .envs(child_env)
-                    .kill_on_drop(true);
-                secrets.scrub(command.as_std_mut());
+                // The server gets its own process tree, which is killed when
+                // the transport drops the child, even after a graceful exit.
+                let command = verona_exec::process::long_lived_command(
+                    program,
+                    |command| {
+                        command.current_dir(cwd).args(args).envs(child_env);
+                    },
+                    secrets,
+                );
                 let (transport, _) = TokioChildProcess::builder(command)
                     .stderr(Stdio::null())
                     .spawn()
                     .map_err(failed)?;
-                Self::Child(transport)
+                Self::Child(Box::new(transport))
             }
             Endpoint::Http(url) => {
-                if !matches!(url.scheme(), "https" | "http") {
-                    return Err(ToolError::invalid_arguments(
-                        "MCP HTTP endpoint requires an http or https URL",
-                    ));
-                }
                 let transport = StreamableHttpClientTransport::with_client(
-                    http_client()?,
+                    Client::new(http_client()?.reqwest().clone()),
                     StreamableHttpClientTransportConfig::with_uri(url.as_str()),
                 );
                 Self::Http(transport)
             }
             Endpoint::AuthorizedHttp(endpoint) => {
-                let client = crate::authorization::Client::new(http_client()?, endpoint.clone());
+                let client = crate::authorization::Client::new(
+                    http_client()?.reqwest().clone(),
+                    endpoint.clone(),
+                );
                 let transport = StreamableHttpClientTransport::with_client(
-                    client,
+                    Client::new(client),
                     StreamableHttpClientTransportConfig::with_uri(endpoint.url().as_str()),
                 );
                 Self::Authorized(transport)
@@ -97,14 +101,14 @@ impl ClientTransport {
 impl Connection {
     pub(super) async fn start(
         endpoint: &Endpoint,
-        child_env: &std::collections::BTreeMap<String, String>,
+        child_env: &BTreeMap<EnvVarName, String>,
         mode: Lifecycle,
         changes: watch::Sender<()>,
         legacy: Arc<LegacyOptions>,
         timeout: Duration,
     ) -> Result<Self, ToolError> {
-        let handler = Handler::new(changes.clone(), legacy, timeout);
-        let transport = ClientTransport::new(endpoint, child_env)?;
+        let handler = Handler::new(legacy, timeout);
+        let transport = ClientTransport::new(Kind::new(endpoint, child_env)?, changes.clone());
         let service = handler
             .serve_with_lifecycle(transport, mode.into())
             .await
@@ -140,12 +144,16 @@ impl Connection {
         };
         let cancel = service.cancellation_token();
         let subscription_closed = service.cancellation_token();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "Connection holds the handle, and dropping it cancels the service, which ends the monitor"
+        )]
         let monitor = tokio::spawn(async move {
             let notifications = async {
                 if let Some(mut subscription) = subscription {
-                    while let Ok(Some(_)) = subscription.next().await {
-                        changes.send_replace(());
-                    }
+                    // The transport recorded each change as it read it.
+                    // Drain the stream so its buffer never fills.
+                    while let Ok(Some(_)) = subscription.next().await {}
                 } else {
                     std::future::pending::<()>().await;
                 }
@@ -156,6 +164,10 @@ impl Connection {
                 _ = &mut waiting => {}
                 () = notifications => {
                     subscription_closed.cancel();
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "this waits for the end of the service, whatever it was"
+                    )]
                     let _ = waiting.await;
                 }
             }
@@ -194,9 +206,31 @@ impl Drop for Connection {
     }
 }
 
-fn http_client() -> Result<reqwest::Client, ToolError> {
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
+/// The Streamable HTTP client: Verona's client policy (connect timeout, user
+/// agent, proxy) with redirects off, so requests, and any bearer token, reach
+/// only the approved endpoint URL.
+///
+/// The transport receives the bare reqwest client, so neither a total request
+/// timeout nor `HttpConfig`'s first-byte and idle timeouts apply. A total
+/// timeout would cut the long-lived SSE responses Streamable HTTP keeps open.
+/// Instead the source's timeout bounds startup, each catalogue listing, each
+/// resource request, a complete prompt listing and each prompt invocation. A
+/// tool call has no source timeout: the host's execution deadline for that
+/// tool (`SchedulerConfig::timeout` and `tool_timeouts` in `verona-core`), or
+/// an interruption, cancels its context and drops the request.
+fn http_client() -> Result<HttpClient, ToolError> {
+    HttpClient::with_redirect_policy(HttpConfig::default(), reqwest::redirect::Policy::none())
         .map_err(failed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn streamable_http_client_has_the_documented_connect_timeout() {
+        // docs/configuration.md states this limit for Streamable HTTP servers.
+        let client = http_client().unwrap();
+        assert_eq!(client.config().connect_timeout, Duration::from_secs(10));
+    }
 }

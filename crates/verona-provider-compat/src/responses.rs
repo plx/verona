@@ -26,27 +26,32 @@ pub use compact::{CompactRequest, Compaction};
 use std::collections::BTreeMap;
 
 use thiserror::Error;
+use tokio_util::sync::CancellationToken;
 use verona_content::{
     block::{ContentBlock, MediaSource},
     item::Role,
 };
 use verona_provider::{
     adapter::{
-        AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
-        ProviderStream,
+        AdapterInfo, Capabilities, Credentials, LoweredRequest, ProviderAdapter, ProviderStream,
+        WireDialect,
     },
     error::LowerError,
     http::{HttpClient, HttpConfig},
-    request::{CanonicalRequest, ModelId, ReasoningEffort, ToolSpec},
+    request::{CanonicalRequest, ToolSpec},
 };
 use verona_provider_openai::{
     client::{ClientError, ResponsesTransport},
     lower,
 };
+use verona_types::{
+    AdapterId, ModelId, OPENAI_ADAPTER, ReasoningEffort,
+    endpoint::{ApiRoot, IntoEndpoint},
+};
 
 /// Deployment setup errors. No model is contacted during setup.
 #[derive(Debug, Error)]
-pub enum Error {
+pub enum OpenResponsesError {
     /// Provide a separate, nonempty deployment name.
     #[error("invalid or reserved Open Responses provider name")]
     Provider,
@@ -98,7 +103,10 @@ impl OpenResponsesClient {
     ///
     /// # Errors
     /// Rejects invalid provider names, roots and HTTP configuration.
-    pub fn new(provider: &str, base_url: &str) -> Result<Self, Error> {
+    pub fn new(
+        provider: impl Into<AdapterId>,
+        base_url: impl IntoEndpoint<ApiRoot>,
+    ) -> Result<Self, OpenResponsesError> {
         let http = HttpClient::new(HttpConfig::default()).map_err(ClientError::Http)?;
         Self::with_http(provider, base_url, http)
     }
@@ -108,16 +116,24 @@ impl OpenResponsesClient {
     /// # Errors
     /// Rejects invalid provider names, the built-in OpenAI identity, and
     /// invalid roots, including embedded credentials, queries or fragments.
-    pub fn with_http(provider: &str, base_url: &str, http: HttpClient) -> Result<Self, Error> {
-        if provider.is_empty()
-            || provider.eq_ignore_ascii_case(lower::PROVIDER)
+    pub fn with_http(
+        provider: impl Into<AdapterId>,
+        base_url: impl IntoEndpoint<ApiRoot>,
+        http: HttpClient,
+    ) -> Result<Self, OpenResponsesError> {
+        let provider = provider.into();
+        if provider.as_str().is_empty()
+            || provider
+                .as_str()
+                .eq_ignore_ascii_case(OPENAI_ADAPTER.as_str())
             || !provider
+                .as_str()
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
         {
-            return Err(Error::Provider);
+            return Err(OpenResponsesError::Provider);
         }
-        let adapter = AdapterInfo::new(provider, "open-responses-v1");
+        let adapter = AdapterInfo::new(provider, "open-responses-v3");
         Ok(Self {
             transport: ResponsesTransport::new(http.clone(), base_url, adapter)?,
             http,
@@ -162,6 +178,10 @@ impl ProviderAdapter for OpenResponsesClient {
         self.models.get(model).copied().unwrap_or_default().caps
     }
 
+    fn dialect(&self, _model: &ModelId) -> WireDialect {
+        WireDialect::Responses
+    }
+
     fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {
         let caps = self.capabilities(&request.model);
         if matches!(
@@ -175,7 +195,7 @@ impl ProviderAdapter for OpenResponsesClient {
         }
         if request
             .extras
-            .get(&self.transport.info().id)
+            .get(&WireDialect::Responses.extras_key(&self.transport.info().id))
             .is_some_and(|fields| fields.contains_key("prompt_cache_retention"))
         {
             return Err(unsupported("prompt_cache_retention"));
@@ -191,12 +211,12 @@ impl ProviderAdapter for OpenResponsesClient {
                 match block {
                     ContentBlock::ToolCall(call) => {
                         if call.toolset.is_some()
-                            || call.id.is_empty()
-                            || call.id.chars().count() > 64
+                            || call.id.as_str().is_empty()
+                            || call.id.as_str().chars().count() > 64
                         {
                             return Err(unsupported("function namespace or call identifier"));
                         }
-                        check_name(&call.name)?;
+                        check_name(call.name.as_str())?;
                     }
                     ContentBlock::ToolResult(result) => {
                         for part in &result.content {
@@ -214,7 +234,7 @@ impl ProviderAdapter for OpenResponsesClient {
         &self,
         request: LoweredRequest,
         credentials: Credentials,
-        cancel: CancelToken,
+        cancel: CancellationToken,
     ) -> ProviderStream {
         self.transport.stream(&request, credentials, cancel)
     }

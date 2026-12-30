@@ -1,19 +1,19 @@
 //! Owned by #62: JSON Schema derivation, validation, and repair for tool arguments.
 //!
-//! This module produces the input schemas tools advertise and adapts them to
-//! what each provider accepts:
+//! This module produces the input schemas tools advertise, and rewrites a
+//! schema for a reader that understands less of JSON Schema:
 //!
 //! - [`input_schema_for`] derives a schema from a Rust argument type with
 //!   schemars, configured so that providers accept it: no `$schema` or root
 //!   `title`, subschemas inlined where the type is not recursive, and only the
 //!   `format` values JSON Schema defines.
-//! - [`SchemaSubset`] strips the keywords one provider does not support,
-//!   driven by a list, and can inline `$ref`s first for providers that do not
-//!   resolve them.
+//! - [`SchemaSubset`] strips a listed set of keywords from a schema and can
+//!   inline `$ref`s first. The script stub renderer uses it for declarations.
+//!   The host uses [`SchemaSubset::project_native`] to freeze a provider's
+//!   view of a native input contract before sending a request (#1582).
 //!
 //! Validation and repair of the arguments a model sends live in
-//! [`crate::validate`]. They always run against the full schema, so a keyword
-//! stripped for a provider is still enforced locally.
+//! [`crate::validate`].
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -23,6 +23,8 @@ use schemars::JsonSchema;
 use schemars::generate::SchemaSettings;
 use schemars::transform::RestrictFormats;
 use serde_json::{Map, Value};
+
+use crate::validate::{NativeSchema, SchemaBoundary};
 
 /// The `format` values JSON Schema 2020-12 defines.
 ///
@@ -95,6 +97,17 @@ pub enum SchemaError {
     Reference(String),
 }
 
+/// A provider cannot be offered this native input (#1582).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum NativeProjectionError {
+    /// Success schemas, command parameters and contexts stay on the host.
+    #[error("a provider declaration needs a tool argument contract")]
+    Boundary,
+    /// Omitting an input, its type or its required status is ambiguous.
+    #[error("the provider subset cannot express the native input structure")]
+    Structure,
+}
+
 /// Derives the input schema for a tool whose arguments deserialize into `T`.
 ///
 /// The result is a JSON Schema 2020-12 document shaped for providers:
@@ -158,17 +171,23 @@ pub fn input_schema_for<T: JsonSchema + ?Sized>() -> Value {
     schema
 }
 
-/// The JSON Schema keywords one provider accepts, given as the list of
-/// keywords it does not.
+/// The JSON Schema keywords one reader of a schema accepts, given as the list
+/// of keywords it does not.
 ///
-/// A provider adapter builds one subset and applies it to each tool's schema
-/// before sending it. Applying a subset walks every subschema, including
-/// those under `$defs`, `properties`, `items`, and the composition keywords
-/// `allOf`, `anyOf`, and `oneOf`, and removes each listed keyword. Property
-/// names are never mistaken for keywords, so a property called `format` stays.
+/// Applying a subset walks every subschema, including those under `$defs`,
+/// `properties`, `items`, and the composition keywords `allOf`, `anyOf`, and
+/// `oneOf`, and removes each listed keyword. Property names are never
+/// mistaken for keywords, so a property called `format` stays.
 ///
-/// Stripping a keyword loosens what the provider sees, never what Verona
-/// accepts: [`crate::validate`] checks arguments against the full schema.
+/// Provider adapters send the prepared schemas unchanged. A host can select
+/// a subset at registration with [`SchemaSubset::project_native`]. The
+/// script stub renderer in `verona-script` applies
+/// [`SchemaSubset::full`] with [`SchemaSubset::with_inlined_refs`] to inline
+/// references before it writes type-checker declarations.
+///
+/// The filtered schema is for its reader only. Check arguments against the
+/// original schema with [`crate::validate`], so that a stripped keyword is
+/// still enforced.
 ///
 /// ```
 /// use serde_json::json;
@@ -204,7 +223,7 @@ pub struct SchemaSubset {
 }
 
 impl SchemaSubset {
-    /// A subset named `name` (usually the provider) that strips every keyword
+    /// A subset named `name` (usually its reader) that strips every keyword
     /// in `unsupported`.
     #[must_use]
     pub fn new<I, K>(name: impl Into<Cow<'static, str>>, unsupported: I) -> Self
@@ -226,7 +245,7 @@ impl SchemaSubset {
     }
 
     /// Replaces every `$ref` with the schema it points to before stripping,
-    /// for providers that do not resolve references.
+    /// for readers that do not resolve references.
     ///
     /// A recursive type cannot be inlined, so its `$ref`s stay in place.
     #[must_use]
@@ -252,12 +271,6 @@ impl SchemaSubset {
         self.unsupported.iter().map(AsRef::as_ref)
     }
 
-    /// Whether this subset inlines `$ref`s before stripping.
-    #[must_use]
-    pub fn inlines_refs(&self) -> bool {
-        self.inline_refs
-    }
-
     /// Returns `schema` with every unsupported keyword removed, and a record
     /// of what was removed.
     ///
@@ -276,6 +289,38 @@ impl SchemaSubset {
         if !self.unsupported.is_empty() {
             let mut pointer = String::new();
             self.strip(&mut schema, &mut pointer, &mut stripped);
+        }
+        Ok(FilteredSchema { schema, stripped })
+    }
+
+    /// Project only the reachable input of a native tool (#1582). Native
+    /// registration has already bounded and expanded references. Always
+    /// withhold host metadata. Record every removed keyword, including
+    /// constraints that the original contract will still enforce locally.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a non-argument contract or a projection that loses a field,
+    /// type, item schema or required input.
+    pub fn project_native(
+        &self,
+        input: &NativeSchema,
+    ) -> Result<FilteredSchema, NativeProjectionError> {
+        if input.boundary() != SchemaBoundary::Arguments {
+            return Err(NativeProjectionError::Boundary);
+        }
+        let mut reader = self.clone();
+        reader.unsupported.insert(Cow::Borrowed("x-verona"));
+        let mut schema = input.inlined().clone();
+        let mut stripped = Vec::new();
+        reader.strip(&mut schema, &mut String::new(), &mut stripped);
+        if stripped.iter().any(|loss| {
+            matches!(
+                loss.keyword.as_str(),
+                "properties" | "type" | "items" | "required"
+            )
+        }) {
+            return Err(NativeProjectionError::Structure);
         }
         Ok(FilteredSchema { schema, stripped })
     }
@@ -331,16 +376,17 @@ impl SchemaSubset {
 }
 
 /// A schema after [`SchemaSubset::apply`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FilteredSchema {
-    /// The schema to send to the provider.
+    /// The schema with references inlined, if the subset inlines them, and
+    /// the unsupported keywords removed.
     pub schema: Value,
     /// Each keyword that was removed, in document order.
     pub stripped: Vec<StrippedKeyword>,
 }
 
 /// A keyword [`SchemaSubset::apply`] removed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StrippedKeyword {
     /// The JSON Pointer of the removed keyword within the schema, such as
     /// `/properties/count/minimum`.
@@ -368,7 +414,7 @@ fn push_token(pointer: &mut String, token: &str) {
 }
 
 /// `pointer` extended by one token.
-fn child_pointer(pointer: &str, token: &str) -> String {
+pub(crate) fn child_pointer(pointer: &str, token: &str) -> String {
     let mut child = pointer.to_owned();
     push_token(&mut child, token);
     child
@@ -380,9 +426,66 @@ mod tests {
     use serde::Deserialize;
     use serde_json::json;
 
+    #[test]
+    fn a_native_projection_removes_keywords_only_at_schema_positions() {
+        let cache = crate::validate::SchemaCache::new();
+        let bind = |boundary| {
+            cache
+                .native(
+                    &"@builtin//read:input".parse().unwrap(),
+                    verona_types::Blake3Digest::of(b"v1"),
+                    boundary,
+                    br##"{
+                    "type":"object", "additionalProperties":false,
+                    "properties":{"minimum":{"$ref":"#/$defs/item"}},
+                    "required":["minimum"],
+                    "$defs":{
+                        "item":{"type":"array","items":{"type":"integer","minimum":0},
+                            "x-verona":{"type":"local"}},
+                        "unused":{"type":"string"}
+                    }
+                }"##,
+                )
+                .unwrap()
+        };
+        let input = bind(SchemaBoundary::Arguments);
+        let subset = SchemaSubset::new("narrow", ["minimum"]).with_inlined_refs();
+        let filtered = subset.project_native(&input).unwrap();
+        assert_eq!(
+            filtered.schema,
+            json!({
+                "type":"object", "additionalProperties":false,
+                "properties":{"minimum":{"type":"array","items":{"type":"integer"}}},
+                "required":["minimum"]
+            })
+        );
+        assert_eq!(
+            filtered
+                .stripped
+                .iter()
+                .map(|loss| loss.location.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "/properties/minimum/x-verona",
+                "/properties/minimum/items/minimum"
+            ]
+        );
+        assert!(input.validate(&json!({"minimum":[-1]})).is_err());
+        for forbidden in ["type", "properties", "required", "items"] {
+            assert_eq!(
+                SchemaSubset::new("incomplete", [forbidden]).project_native(&input),
+                Err(NativeProjectionError::Structure)
+            );
+        }
+        assert_eq!(
+            subset.project_native(&bind(SchemaBoundary::Success)),
+            Err(NativeProjectionError::Boundary)
+        );
+    }
+
     /// Arguments with nested structs, options, and integer formats.
     #[derive(Deserialize, JsonSchema)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "the tests read only the derived schema")]
     struct EditArgs {
         /// File to edit.
         path: String,
@@ -394,7 +497,7 @@ mod tests {
 
     /// One replacement.
     #[derive(Deserialize, JsonSchema)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "the tests read only the derived schema")]
     struct Edit {
         old_string: String,
         new_string: String,
@@ -402,7 +505,7 @@ mod tests {
 
     /// A recursive type, which cannot be inlined.
     #[derive(Deserialize, JsonSchema)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "the tests read only the derived schema")]
     struct Tree {
         name: String,
         children: Vec<Tree>,

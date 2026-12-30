@@ -7,16 +7,28 @@
 //! | Command | Issue |
 //! | --- | --- |
 //! | `run` | #118 |
+//! | `tui` | #1633 |
 //! | `sessions` | #294 |
 //! | `inspect` | #114 |
 //! | `models` | #198 |
 //! | `doctor` | #293 |
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::path::PathBuf;
-use std::str::FromStr;
 
+use clap::builder::TypedValueParser;
+use clap::error::ErrorKind;
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
+use verona_commands::command::CommandName;
+use verona_config::layer::Override;
+use verona_model::id::SessionId;
+use verona_telemetry::export::OtlpEndpoint;
+use verona_types::{
+    HttpEndpoint, InvalidEndpoint, ModelId, RoleId,
+    endpoint::{EndpointPolicy, Otlp},
+    error::ErrorChain,
+};
 
 /// Top-level arguments for the `verona` binary.
 #[derive(Debug, Parser)]
@@ -47,6 +59,12 @@ pub(crate) struct Cli {
 pub(crate) enum Command {
     /// Run the agent once on a prompt, without an interactive UI.
     Run(RunArgs),
+    /// Inspect recordings offline or start a live session explicitly.
+    ///
+    /// Press n to start or R to resume the selected recording at its current
+    /// head. Live setup reads provider credentials only after confirmation.
+    /// Use --log-file for diagnostics while the screen is open.
+    Tui(TuiArgs),
     /// Serve the session JSON-RPC protocol over stdio or a local socket.
     Serve(crate::serve::ServeArgs),
     /// List, show, and resume sessions.
@@ -78,6 +96,7 @@ impl Command {
     pub(crate) fn name(&self) -> &'static str {
         match self {
             Self::Run(_) => "run",
+            Self::Tui(_) => "tui",
             Self::Serve(_) => "serve",
             Self::Sessions(_) => "sessions",
             Self::Commands(_) => "commands",
@@ -127,8 +146,8 @@ pub(crate) struct LoggingArgs {
     pub(crate) log_file: Option<PathBuf>,
 
     /// Export live session metadata to this full OTLP/HTTP traces endpoint.
-    #[arg(long, global = true, value_name = "URL")]
-    pub(crate) otel_traces_endpoint: Option<String>,
+    #[arg(long, global = true, value_name = "URL", value_parser = EndpointParser::<Otlp>::new("an HTTP(S) traces endpoint"))]
+    pub(crate) otel_traces_endpoint: Option<OtlpEndpoint>,
 }
 
 impl LoggingArgs {
@@ -149,6 +168,89 @@ impl LoggingArgs {
             2 => LogLevel::Debug,
             _ => LogLevel::Trace,
         }
+    }
+}
+
+/// Clap's error for a failed value parser repeats the rejected value, and a
+/// URL can carry a password. This parser's error names the flag and the rule
+/// only, so the value never reaches standard error.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct EndpointParser<P> {
+    expected: &'static str,
+    policy: std::marker::PhantomData<P>,
+}
+
+impl<P> EndpointParser<P> {
+    pub(crate) const fn new(expected: &'static str) -> Self {
+        Self {
+            expected,
+            policy: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<P: EndpointPolicy + Send + Sync + 'static> TypedValueParser for EndpointParser<P> {
+    type Value = HttpEndpoint<P>;
+
+    fn parse_ref(
+        &self,
+        cmd: &clap::Command,
+        arg: Option<&clap::Arg>,
+        value: &OsStr,
+    ) -> Result<Self::Value, clap::Error> {
+        value
+            .to_str()
+            .ok_or(InvalidEndpoint::Encoding)
+            .and_then(str::parse)
+            .map_err(|rule| {
+                let rule = format!("expected {}: {}", self.expected, ErrorChain::new(&rule));
+                rejected(cmd, arg, &rule)
+            })
+    }
+}
+
+/// The error for a value that breaks `rule`. It names the flag and the rule,
+/// not the value.
+pub(crate) fn rejected(cmd: &clap::Command, arg: Option<&clap::Arg>, rule: &str) -> clap::Error {
+    let message = match arg {
+        Some(arg) => format!("invalid value for '{arg}': {rule}"),
+        None => format!("invalid value: {rule}"),
+    };
+    // `Command::error` adds clap's usage line and help hint. It takes
+    // `&mut self`, so it formats a copy of the command.
+    cmd.clone().error(ErrorKind::ValueValidation, message)
+}
+
+/// Parses `-c` arguments for every command that takes them.
+///
+/// An argument that is not `KEY=VALUE` can still hold a credential, so its
+/// text never reaches standard error (#1228). There is no key to name in its
+/// place: a value can hold the first `=` too, as padded Base64 does.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct OverrideParser;
+
+impl TypedValueParser for OverrideParser {
+    type Value = ConfigOverride;
+
+    fn parse_ref(
+        &self,
+        cmd: &clap::Command,
+        arg: Option<&clap::Arg>,
+        value: &OsStr,
+    ) -> Result<Self::Value, clap::Error> {
+        let rule = match value.to_str() {
+            None => "the argument is not valid UTF-8",
+            Some(text) => match text.parse() {
+                Ok(parsed) => return Ok(parsed),
+                // The parser's own error quotes the argument.
+                Err(_) if text.contains('=') => {
+                    "the text before `=` is not a TOML dotted key; quote a segment that \
+                     contains spaces, dots or `=`"
+                }
+                Err(_) => "the argument has no `=`",
+            },
+        };
+        Err(rejected(cmd, arg, &format!("expected KEY=VALUE: {rule}")))
     }
 }
 
@@ -193,8 +295,13 @@ pub(crate) struct RunArgs {
     pub(crate) prompt: Option<String>,
 
     /// Run a registered Markdown command.
-    #[arg(long, value_name = "NAME", conflicts_with_all = ["prompt", "attachments"])]
-    pub(crate) command: Option<String>,
+    #[arg(
+        long,
+        value_name = "NAME",
+        value_parser = CommandName::from_typed,
+        conflicts_with_all = ["prompt", "attachments"]
+    )]
+    pub(crate) command: Option<CommandName>,
 
     /// Pass one command argument. Repeat to preserve argument boundaries.
     #[arg(
@@ -211,11 +318,11 @@ pub(crate) struct RunArgs {
 
     /// Run as this role instead of the configured default.
     #[arg(long, value_name = "ROLE")]
-    pub(crate) role: Option<String>,
+    pub(crate) role: Option<RoleId>,
 
     /// Use this model, overriding the model the role resolves to.
     #[arg(short, long, value_name = "MODEL")]
-    pub(crate) model: Option<String>,
+    pub(crate) model: Option<ModelId>,
 
     /// How to write the run's output to standard output.
     #[arg(
@@ -247,7 +354,7 @@ pub(crate) struct RunArgs {
     pub(crate) permission_mode: Option<PermissionMode>,
 
     /// Override a configuration value. Repeatable; later overrides win.
-    #[arg(short = 'c', long = "config", value_name = "KEY=VALUE")]
+    #[arg(short = 'c', long = "config", value_name = "KEY=VALUE", value_parser = OverrideParser)]
     pub(crate) config: Vec<ConfigOverride>,
 }
 
@@ -294,6 +401,12 @@ impl fmt::Display for OutputFormat {
 }
 
 /// How tool calls are approved during a run.
+///
+/// The `--permission-mode` flag's mirror of [`verona_types::PermissionMode`].
+/// It exists for clap's `ValueEnum`, whose help text, taken from these doc
+/// comments, describes each mode for a headless run. The two convert with
+/// `From`, and the tests check that every shared mode has a flag value with
+/// the same spelling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum PermissionMode {
     /// Follow the configured rules, and fail calls that would ask.
@@ -306,61 +419,53 @@ pub(crate) enum PermissionMode {
     Bypass,
 }
 
+// jscpd:ignore-start Each mirror needs its own exhaustive From, as the protocol's has (#777).
+impl From<PermissionMode> for verona_types::PermissionMode {
+    fn from(mode: PermissionMode) -> Self {
+        match mode {
+            PermissionMode::Default => Self::Default,
+            PermissionMode::AcceptEdits => Self::AcceptEdits,
+            PermissionMode::Plan => Self::Plan,
+            PermissionMode::Bypass => Self::Bypass,
+        }
+    }
+}
+// jscpd:ignore-end
+
 /// A `-c key=value` configuration override.
 ///
-/// The value is kept as written. The configuration layer decides how to
-/// interpret it for the key.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ConfigOverride {
-    /// The dotted configuration key, such as `model.default`.
-    pub(crate) key: String,
-    /// The value, as written after the first `=`.
-    pub(crate) value: String,
+/// clap parses each argument once with [`OverrideParser`], which uses the
+/// configuration layer's own grammar ([`Override::parse`]), and the loader
+/// takes the result as it is ([`verona_config::load::Loader::overrides`]).
+/// The key is a TOML dotted key, so a quoted segment such as
+/// `roles."my role".model` names a key with a space in it, and
+/// `roles."a=b".model` one with `=`. The value is kept as written. The
+/// configuration layer decides how to interpret it for the key.
+pub(crate) type ConfigOverride = Override;
+
+/// Arguments for `verona tui`.
+#[derive(Debug, Args)]
+pub(crate) struct TuiArgs {
+    /// Inspect this working directory (defaults to the current one).
+    #[arg(short = 'C', long = "cwd", value_name = "DIR")]
+    pub(crate) cwd: Option<PathBuf>,
+    /// Open a recorded session for read-only inspection.
+    #[arg(long, value_name = "ID")]
+    pub(crate) session: Option<SessionId>,
+    /// Request this model when starting a new session.
+    #[arg(short, long, value_name = "MODEL")]
+    pub(crate) model: Option<ModelId>,
+    /// For new sessions, choose default (interactive), plan (read only),
+    /// accept-edits (allow workspace edits) or bypass (only inside a sandbox).
+    #[arg(long, value_name = "MODE", hide_possible_values = true)]
+    pub(crate) permission_mode: Option<PermissionMode>,
+    /// Override a live setting. Repeatable. Inspection stays offline.
+    #[arg(short = 'c', long, value_name = "KEY=VALUE", value_parser = OverrideParser)]
+    pub(crate) config: Vec<ConfigOverride>,
+    /// Enable offline command previews from this directory under the project configuration root.
+    #[arg(long, value_name = "DIR")]
+    pub(crate) packages: Option<verona_config::packages::PackageFile>,
 }
-
-impl FromStr for ConfigOverride {
-    type Err = ConfigOverrideError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let (key, value) = s
-            .split_once('=')
-            .ok_or(ConfigOverrideError::MissingEquals)?;
-        let key = key.trim();
-        if key.is_empty() {
-            return Err(ConfigOverrideError::EmptyKey);
-        }
-        if key.chars().any(char::is_whitespace) {
-            return Err(ConfigOverrideError::WhitespaceInKey);
-        }
-        Ok(Self {
-            key: key.to_owned(),
-            value: value.to_owned(),
-        })
-    }
-}
-
-/// Why a `-c` argument is not a valid `key=value` override.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ConfigOverrideError {
-    /// There is no `=` between the key and the value.
-    MissingEquals,
-    /// The key before the `=` is empty.
-    EmptyKey,
-    /// The key contains whitespace.
-    WhitespaceInKey,
-}
-
-impl fmt::Display for ConfigOverrideError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::MissingEquals => "expected KEY=VALUE",
-            Self::EmptyKey => "the key before `=` is empty",
-            Self::WhitespaceInKey => "the key contains whitespace",
-        })
-    }
-}
-
-impl std::error::Error for ConfigOverrideError {}
 
 /// Arguments for `verona doctor`.
 #[derive(Debug, Clone, Args)]
@@ -374,14 +479,15 @@ pub(crate) struct DoctorArgs {
     pub(crate) cwd: Option<PathBuf>,
 
     /// Check with a configuration override. Later overrides win.
-    #[arg(short = 'c', long = "config", value_name = "KEY=VALUE")]
+    #[arg(short = 'c', long = "config", value_name = "KEY=VALUE", value_parser = OverrideParser)]
     pub(crate) config: Vec<ConfigOverride>,
 }
 
 #[cfg(test)]
 mod tests {
     use clap::CommandFactory;
-    use clap::error::ErrorKind;
+    use verona_config::layer::KeyPath;
+    use verona_config::load::ConfigError;
 
     use super::*;
 
@@ -435,7 +541,7 @@ mod tests {
             "inspect"
         );
         assert_eq!(parse(&["models", "list"]).unwrap().command.name(), "models");
-        for name in ["run", "sessions", "doctor"] {
+        for name in ["run", "tui", "sessions", "doctor"] {
             let cli = parse(&[name]).unwrap_or_else(|err| panic!("{name}: {err}"));
             assert_eq!(cli.command.name(), name);
         }
@@ -507,22 +613,22 @@ mod tests {
             "summarize the diff",
         ]);
         assert_eq!(run.prompt.as_deref(), Some("summarize the diff"));
-        assert_eq!(run.role.as_deref(), Some("reviewer"));
-        assert_eq!(run.model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(run.role.as_ref().map(RoleId::as_str), Some("reviewer"));
+        assert_eq!(
+            run.model.as_ref().map(ModelId::as_str),
+            Some("claude-opus-5-5")
+        );
         assert_eq!(run.output_format, OutputFormat::StreamJson);
         assert_eq!(run.cwd, Some(PathBuf::from("/tmp/work")));
         assert_eq!(run.permission_mode, Some(PermissionMode::AcceptEdits));
         assert_eq!(
-            run.config,
-            vec![
-                ConfigOverride {
-                    key: "model.default".into(),
-                    value: "x".into()
-                },
-                ConfigOverride {
-                    key: "limits.turns".into(),
-                    value: "3".into()
-                },
+            run.config
+                .iter()
+                .map(|o| (o.key().clone(), o.value()))
+                .collect::<Vec<_>>(),
+            [
+                (KeyPath::new(["model", "default"]), "x"),
+                (KeyPath::new(["limits", "turns"]), "3"),
             ]
         );
     }
@@ -563,29 +669,129 @@ mod tests {
     }
 
     #[test]
+    fn every_shared_permission_mode_has_a_flag_value_with_its_name() {
+        for shared in verona_types::PermissionMode::ALL {
+            let flag = parse_run(&["--permission-mode", shared.as_str()])
+                .permission_mode
+                .expect("a mode");
+            assert_eq!(verona_types::PermissionMode::from(flag), shared);
+        }
+        assert_eq!(
+            PermissionMode::value_variants().len(),
+            verona_types::PermissionMode::ALL.len()
+        );
+    }
+
+    #[test]
     fn config_override_parsing() {
         let parsed: ConfigOverride = "a.b = c=d ".parse().expect("valid override");
-        assert_eq!(parsed.key, "a.b");
-        assert_eq!(parsed.value, " c=d ");
+        assert_eq!(parsed.key(), &KeyPath::new(["a", "b"]));
+        assert_eq!(parsed.value(), " c=d ");
+        assert_eq!(parsed.to_string(), "a.b= c=d ");
         let empty_value: ConfigOverride = "key=".parse().expect("empty value is allowed");
-        assert_eq!(empty_value.value, "");
+        assert_eq!(empty_value.value(), "");
 
+        let quoted = parse_run(&["-c", r#"roles."my role".model=x"#]).config;
+        let [quoted] = quoted.as_slice() else {
+            panic!("expected one override, got {quoted:?}");
+        };
+        assert_eq!(quoted.key(), &KeyPath::new(["roles", "my role", "model"]));
+        assert_eq!(quoted.value(), "x");
+        // The loader records the key as written, not as `KeyPath` displays it.
+        let single: ConfigOverride = " roles.'my role'.model =x".parse().expect("valid");
+        assert_eq!(single.key(), quoted.key());
+        assert_eq!(single.to_string(), "roles.'my role'.model=x");
+
+        // A quoted segment can hold `=`. The value is everything after the
+        // `=` that ends the key.
+        let overrides = parse_run(&["-c", r#"roles."a=b".model=x"#, "-c", "a.b=c=d"]).config;
         assert_eq!(
-            "novalue".parse::<ConfigOverride>(),
-            Err(ConfigOverrideError::MissingEquals)
+            overrides
+                .iter()
+                .map(|o| (o.key().clone(), o.value(), o.to_string()))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    KeyPath::new(["roles", "a=b", "model"]),
+                    "x",
+                    r#"roles."a=b".model=x"#.to_owned()
+                ),
+                (KeyPath::new(["a", "b"]), "c=d", "a.b=c=d".to_owned()),
+            ]
         );
-        assert_eq!(
-            " =x".parse::<ConfigOverride>(),
-            Err(ConfigOverrideError::EmptyKey)
-        );
-        assert_eq!(
-            "a b=x".parse::<ConfigOverride>(),
-            Err(ConfigOverrideError::WhitespaceInKey)
-        );
-        assert_eq!(
-            error_kind(&["run", "-c", "novalue"]),
-            ErrorKind::ValueValidation
-        );
+
+        for text in ["novalue", " =x", "a b=x", r#""a=b""#] {
+            assert!(
+                matches!(
+                    text.parse::<ConfigOverride>(),
+                    Err(ConfigError::InvalidOverride { text: t, .. }) if t == text
+                ),
+                "{text}"
+            );
+            let Err(err) = parse(&["run", "-c", text]) else {
+                panic!("{text} should be rejected");
+            };
+            assert_eq!(err.kind(), ErrorKind::ValueValidation, "{text}");
+            assert_eq!(err.exit_code(), 2, "{text}");
+        }
+    }
+
+    #[test]
+    fn no_command_prints_a_malformed_config_override() {
+        fn collect<'a>(
+            command: &'a clap::Command,
+            path: &[&'a str],
+            found: &mut Vec<Vec<&'a str>>,
+        ) {
+            if command
+                .get_arguments()
+                .any(|arg| arg.get_short() == Some('c'))
+            {
+                found.push(path.to_vec());
+            }
+            for inner in command.get_subcommands() {
+                collect(inner, &[path, &[inner.get_name()]].concat(), found);
+            }
+        }
+        let mut root = Cli::command();
+        // Building copies the global options into the subcommands.
+        root.build();
+        let mut commands = Vec::new();
+        collect(&root, &[], &mut commands);
+        for expected in [
+            &["run"][..],
+            &["serve"],
+            &["doctor"],
+            &["config", "validate"],
+        ] {
+            assert!(commands.iter().any(|c| c == expected), "{commands:?}");
+        }
+        for command in commands {
+            for (text, reason) in [
+                (r#"mystery "sentinel""#, "the argument has no `=`"),
+                (
+                    "my key=sentinel",
+                    "the text before `=` is not a TOML dotted key",
+                ),
+                // The first `=` can belong to the value.
+                (
+                    "my_key: sentinel==",
+                    "the text before `=` is not a TOML dotted key",
+                ),
+            ] {
+                let Err(err) = parse(&[&command[..], &["-c", text]].concat()) else {
+                    panic!("{command:?} should reject {text}");
+                };
+                assert_eq!(err.kind(), ErrorKind::ValueValidation, "{command:?}");
+                let message = err.render().to_string();
+                let expected = format!(
+                    "invalid value for '--config <KEY=VALUE>': expected KEY=VALUE: {reason}"
+                );
+                assert!(message.contains(&expected), "{command:?}: {message}");
+                assert!(!message.contains("sentinel"), "{command:?}: {message}");
+                assert!(!message.contains("my"), "{command:?}: {message}");
+            }
+        }
     }
 
     #[test]
@@ -631,6 +837,35 @@ mod tests {
     }
 
     #[test]
+    fn otel_traces_endpoint_is_checked_while_parsing() {
+        let url = "http://127.0.0.1:4318/v1/traces";
+        for args in [
+            &["--otel-traces-endpoint", url, "doctor"][..],
+            &["serve", "--otel-traces-endpoint", url],
+        ] {
+            let cli = parse(args).unwrap_or_else(|err| panic!("{args:?}: {err}"));
+            let endpoint = cli.logging.otel_traces_endpoint.expect("endpoint");
+            assert_eq!(endpoint.as_str(), url);
+        }
+        for value in [
+            "not-a-url",
+            "https://user:secret@collector.example/v1/traces",
+        ] {
+            let Err(err) = parse(&["run", "--otel-traces-endpoint", value, "hi"]) else {
+                panic!("{value} should not parse");
+            };
+            assert_eq!(err.kind(), ErrorKind::ValueValidation);
+            let message = err.render().to_string();
+            assert!(
+                message.contains("invalid value for '--otel-traces-endpoint <URL>': expected"),
+                "{message}"
+            );
+            assert!(!message.contains(value), "{message}");
+            assert!(!message.contains("secret"), "{message}");
+        }
+    }
+
+    #[test]
     fn verbose_and_quiet_conflict() {
         assert_eq!(
             error_kind(&["-v", "-q", "doctor"]),
@@ -647,6 +882,7 @@ mod tests {
     fn help_snapshot_for_each_command() {
         for name in [
             "run",
+            "tui",
             "serve",
             "sessions",
             "commands",

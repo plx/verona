@@ -16,6 +16,7 @@ use std::fmt;
 
 use encoding_rs::Encoding;
 use infer::MatcherType;
+use verona_types::{ByteSize, MediaType};
 
 use crate::text;
 
@@ -29,7 +30,7 @@ pub fn sample(bytes: &[u8]) -> &[u8] {
 }
 
 /// Whether content is text or binary.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Classification {
     /// The content looks like text in some encoding.
     Text,
@@ -48,7 +49,6 @@ impl Classification {
 /// What kind of binary content a file holds, as far as its magic number
 /// tells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum BinaryCategory {
     /// An image, such as PNG, JPEG or GIF.
     Image,
@@ -71,12 +71,12 @@ pub enum BinaryCategory {
 }
 
 /// A description of binary content.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct BinaryInfo {
     /// The broad kind of content.
     pub category: BinaryCategory,
     /// The MIME type, when the content was recognized.
-    pub mime_type: Option<&'static str>,
+    pub mime_type: Option<MediaType>,
     /// The usual file extension for the content, without a dot, when it was
     /// recognized.
     pub extension: Option<&'static str>,
@@ -96,8 +96,16 @@ impl BinaryInfo {
         let Some(kind) = infer::get(sample(bytes)) else {
             return Self::UNKNOWN;
         };
+        // `infer` names only well-formed types. Should one fail the check,
+        // the content is described without a type.
+        let mime_type = MediaType::new(kind.mime_type()).ok();
         let category = match kind.matcher_type() {
-            _ if kind.mime_type() == "application/pdf" => BinaryCategory::Pdf,
+            _ if mime_type
+                .as_ref()
+                .is_some_and(|mime_type| mime_type.is(&MediaType::APPLICATION_PDF)) =>
+            {
+                BinaryCategory::Pdf
+            }
             MatcherType::Image => BinaryCategory::Image,
             MatcherType::Archive => BinaryCategory::Archive,
             MatcherType::Audio => BinaryCategory::Audio,
@@ -112,7 +120,7 @@ impl BinaryInfo {
         };
         Self {
             category,
-            mime_type: Some(kind.mime_type()),
+            mime_type,
             extension: Some(kind.extension()),
         }
     }
@@ -120,8 +128,8 @@ impl BinaryInfo {
 
 impl fmt::Display for BinaryInfo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.mime_type {
-            Some(mime_type) => f.write_str(mime_type),
+        match &self.mime_type {
+            Some(mime_type) => f.write_str(mime_type.as_str()),
             None => f.write_str("unrecognized binary data"),
         }
     }
@@ -179,14 +187,14 @@ const fn is_binary_control(byte: u8) -> bool {
 }
 
 /// The default for [`FileLimits::max_text_bytes`]: 16 MiB.
-pub const DEFAULT_MAX_TEXT_BYTES: u64 = 16 * 1024 * 1024;
+pub const DEFAULT_MAX_TEXT_BYTES: ByteSize = ByteSize::from_mib(16);
 
 /// Size limits for reading files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FileLimits {
-    /// The largest file, in bytes, that tools load into memory and decode
-    /// whole. Larger files need a ranged read or a search instead.
-    pub max_text_bytes: u64,
+    /// The largest file that tools load into memory and decode whole.
+    /// Larger files need a ranged read or a search instead.
+    pub max_text_bytes: ByteSize,
 }
 
 impl Default for FileLimits {
@@ -198,13 +206,13 @@ impl Default for FileLimits {
 }
 
 impl FileLimits {
-    /// Checks that a file of `len` bytes is small enough to read whole.
+    /// Checks that a file of `len` is small enough to read whole.
     ///
     /// # Errors
     ///
     /// Fails when `len` is over [`max_text_bytes`](Self::max_text_bytes).
-    pub const fn check(&self, len: u64) -> Result<(), FileTooLarge> {
-        if len > self.max_text_bytes {
+    pub const fn check(&self, len: ByteSize) -> Result<(), FileTooLarge> {
+        if len.get() > self.max_text_bytes.get() {
             Err(FileTooLarge {
                 len,
                 limit: self.max_text_bytes,
@@ -216,38 +224,20 @@ impl FileLimits {
 }
 
 /// A file is over the size limit for reading it whole.
+///
+/// Its message gives both sizes to one decimal
+/// ([`ByteSize::approximate`]), since the file's size was measured.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[error(
     "the file is {}, over the {} limit for reading a file whole",
-    ByteSize(*len),
-    ByteSize(*limit)
+    len.approximate(),
+    limit.approximate()
 )]
 pub struct FileTooLarge {
-    /// The size of the file, in bytes.
-    pub len: u64,
-    /// The limit it is over, in bytes.
-    pub limit: u64,
-}
-
-/// Formats a byte count for people: `512 bytes`, `1.5 KiB`, `16.0 MiB`.
-struct ByteSize(u64);
-
-impl fmt::Display for ByteSize {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "TiB"];
-        let bytes = self.0;
-        if bytes < 1024 {
-            return write!(f, "{bytes} bytes");
-        }
-        let mut unit = 1024u64;
-        let mut index = 0;
-        while index + 1 < UNITS.len() && bytes / unit >= 1024 {
-            unit *= 1024;
-            index += 1;
-        }
-        let tenths = u128::from(bytes) * 10 / u128::from(unit);
-        write!(f, "{}.{} {}", tenths / 10, tenths % 10, UNITS[index])
-    }
+    /// The size of the file.
+    pub len: ByteSize,
+    /// The limit it is over.
+    pub limit: ByteSize,
 }
 
 #[cfg(test)]
@@ -307,7 +297,7 @@ mod tests {
             classify(png),
             Classification::Binary(BinaryInfo {
                 category: BinaryCategory::Image,
-                mime_type: Some("image/png"),
+                mime_type: Some(MediaType::IMAGE_PNG),
                 extension: Some("png"),
             })
         );
@@ -352,15 +342,17 @@ mod tests {
     #[test]
     fn size_limits() {
         let limits = FileLimits {
-            max_text_bytes: 1024,
+            max_text_bytes: ByteSize::new(1024),
         };
-        assert_eq!(limits.check(1024), Ok(()));
-        let error = limits.check(1536).expect_err("over the limit");
+        assert_eq!(limits.check(ByteSize::new(1024)), Ok(()));
+        let error = limits
+            .check(ByteSize::new(1536))
+            .expect_err("over the limit");
         assert_eq!(
             error,
             FileTooLarge {
-                len: 1536,
-                limit: 1024
+                len: ByteSize::new(1536),
+                limit: ByteSize::new(1024),
             }
         );
         assert_eq!(
@@ -368,16 +360,6 @@ mod tests {
             "the file is 1.5 KiB, over the 1.0 KiB limit for reading a file whole"
         );
         assert_eq!(FileLimits::default().max_text_bytes, DEFAULT_MAX_TEXT_BYTES);
-    }
-
-    #[test]
-    fn byte_sizes() {
-        assert_eq!(ByteSize(0).to_string(), "0 bytes");
-        assert_eq!(ByteSize(1023).to_string(), "1023 bytes");
-        assert_eq!(ByteSize(16 * 1024 * 1024).to_string(), "16.0 MiB");
-        assert_eq!(
-            ByteSize(5 * 1024 * 1024 * 1024 + 512 * 1024 * 1024).to_string(),
-            "5.5 GiB"
-        );
+        assert_eq!(DEFAULT_MAX_TEXT_BYTES.get(), 16 * 1024 * 1024);
     }
 }

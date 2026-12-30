@@ -8,4 +8,6 @@ pub mod ctok;
 pub mod endpoint;
 pub mod estimator;
 pub mod heuristic;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 pub mod tiktoken;

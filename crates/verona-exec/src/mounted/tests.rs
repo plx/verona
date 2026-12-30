@@ -1,11 +1,6 @@
 //! Offline tests for mounted execution, including cancellation during creation (#189).
 
-use std::{
-    fs,
-    os::unix::fs::{PermissionsExt, symlink},
-    path::Path,
-    time::Duration,
-};
+use std::{fs, os::unix::fs::symlink, time::Duration};
 
 use proptest::prelude::*;
 use tempfile::TempDir;
@@ -16,6 +11,8 @@ use crate::{
     output::{CaptureMode, CapturedStreams, OutputLimit},
     process::{Invocation, Outcome},
 };
+use verona_testkit::executable::write_executable;
+use verona_types::error::ErrorChain;
 
 struct Fixture {
     temp: TempDir,
@@ -33,7 +30,7 @@ impl Fixture {
         fs::create_dir(&root).expect("workspace");
         fs::create_dir(&state).expect("state");
         let cli = parent.path().join("launcher");
-        fs::write(
+        write_executable(
             &cli,
             r#"#!/bin/sh
 set -eu
@@ -60,7 +57,6 @@ esac
 "#,
         )
         .expect("launcher");
-        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).expect("mode");
         let alias = parent.path().join("msb");
         symlink(&cli, &alias).expect("launcher alias");
         let env = MountedEnvironment::new(
@@ -184,13 +180,17 @@ async fn failed_create_does_not_run_and_failed_teardown_never_reports_success() 
     let partial = Fixture::new();
     partial.mark("partial");
     let err = partial.run().await.expect_err("failed after registration");
-    assert!(err.to_string().contains("creation failed"));
+    assert!(
+        ErrorChain::new(&err)
+            .to_string()
+            .contains("creation failed")
+    );
     assert!(partial.state.join("removed").exists());
     assert!(!partial.state.join("dispatched").exists());
     let busy = Fixture::new();
     busy.mark("busy");
     let err = busy.run().await.expect_err("removal failed");
-    assert!(err.to_string().contains("removal"));
+    assert!(ErrorChain::new(&err).to_string().contains("removal"));
     assert!(busy.state.join("dispatched").exists());
     assert_eq!(
         fs::read_to_string(busy.state.join("attempts"))
@@ -202,6 +202,10 @@ async fn failed_create_does_not_run_and_failed_teardown_never_reports_success() 
 }
 
 #[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test aborts and awaits the caller"
+)]
 async fn dropping_during_creation_finishes_teardown_without_execution() {
     let f = Fixture::new();
     f.mark("hold");
@@ -217,6 +221,7 @@ async fn dropping_during_creation_finishes_teardown_without_execution() {
 }
 
 #[tokio::test]
+#[expect(clippy::disallowed_methods, reason = "the test awaits the caller")]
 async fn time_in_creation_counts_toward_the_command_budget() {
     let f = Fixture::new();
     f.mark("hold");
@@ -238,6 +243,10 @@ async fn time_in_creation_counts_toward_the_command_budget() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test aborts and awaits the caller"
+)]
 async fn dropping_an_active_command_still_cleans_up() {
     let f = Fixture::new();
     f.mark("wait");
@@ -261,9 +270,11 @@ proptest! {
             .env("OPENAI_API_KEY", "fixture-only");
         let c = command::Commands::new(&f.env, root, spec).expect("commands");
         prop_assert_eq!(Path::new(c.execute.invocation.program()).file_name(), Some(OsStr::new("msb")));
-        let Invocation::Program { args, .. } = &c.execute.invocation else { unreachable!() };
+        let Invocation::Program { args, .. } = &c.execute.invocation else { panic!("the command runs a program") };
         let boundary = args.iter().position(|arg| arg == "--").expect("guest boundary");
         prop_assert_eq!(args[boundary + 1].as_os_str(), OsStr::new("/usr/bin/env"));
+        prop_assert!(args[boundary + 2..].windows(2)
+            .any(|pair| pair[0] == "-u" && pair[1] == verona_types::LOG_PRIVATE_ENV_VAR));
         prop_assert_eq!(args.last().expect("line"), OsStr::new(&line));
         prop_assert_eq!(args[args.len()-2].as_os_str(), OsStr::new("-c"));
         prop_assert!(args.iter().any(|a| a=="EXAMPLE=fixed value"));
@@ -301,6 +312,7 @@ fn docker_uses_one_local_endpoint_and_mount_for_the_whole_guest_lifetime() {
         let spec = CommandSpec::program("cat", ["--", "--mount"])
             .stdin("data")
             .env("ANTHROPIC_API_KEY", "unused")
+            .env(verona_types::LOG_PRIVATE_ENV_VAR, "1")
             .env("GREETING", "test");
         command::Commands::new(&env, root, spec).expect("prepare")
     };
@@ -321,7 +333,7 @@ fn docker_uses_one_local_endpoint_and_mount_for_the_whole_guest_lifetime() {
                 .all(|(k, _)| k == "PATH" || k == "HOME" || k == "TMPDIR")
         );
         let Invocation::Program { args, .. } = &cmd.invocation else {
-            unreachable!()
+            panic!("the command runs a program")
         };
         let words = args
             .iter()
@@ -347,6 +359,8 @@ fn docker_uses_one_local_endpoint_and_mount_for_the_whole_guest_lifetime() {
                     "alpine:3.20",
                     "-u",
                     "ANTHROPIC_API_KEY",
+                    "-u",
+                    verona_types::LOG_PRIVATE_ENV_VAR,
                     "--",
                     "GREETING=test",
                     "cat",
@@ -382,7 +396,7 @@ fn mapped_docker_users_come_from_host_configuration() {
         .env("GID", "321");
     let commands = command::Commands::new(&env, root, spec).expect("prepare");
     let Invocation::Program { args, .. } = commands.create.invocation else {
-        unreachable!()
+        panic!("the command runs a program")
     };
     assert!(
         args.windows(2)
@@ -409,7 +423,7 @@ async fn a_lost_docker_removal_reply_requires_independent_confirmation() {
     let socket = f.state.join("docker.sock");
     let _listener = std::os::unix::net::UnixListener::bind(&socket).expect("socket");
     let executable = f.temp.path().join("launcher");
-    fs::write(
+    write_executable(
         &executable,
         r#"#!/bin/sh
 set -eu
@@ -440,7 +454,7 @@ esac
     for marker in ["present", "offline", "warning"] {
         f.mark(marker);
         let err = run().await.expect_err("guest removal unconfirmed");
-        assert!(err.to_string().contains("verona-"));
+        assert!(ErrorChain::new(&err).to_string().contains("verona-"));
         fs::remove_file(f.state.join(marker)).expect("clear marker");
     }
     assert!(run().await.expect("confirmed missing").success());

@@ -1,26 +1,74 @@
 //! Client-side admission for model requests sharing a provider credential (#153).
 //!
-//! The queue admits requests in FIFO order within a provider deployment and
-//! credential. Request and token allowances are reserved together. The wait
-//! includes time behind other callers. Dropping a queued future cancels it.
-//! A reservation is charged once admission succeeds, even on transport failure.
+//! The queue admits requests in FIFO order within a quota scope, URL origin
+//! and credential ([`RateLimitKey`]). Request and token allowances are
+//! reserved together. The wait includes time behind other callers. Dropping
+//! a queued future cancels it. A reservation is charged once admission
+//! succeeds, even on transport failure.
 
 use std::collections::HashMap;
 use std::fmt;
 use std::num::NonZeroU32;
+use std::ops::{Index, IndexMut};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use governor::Quota;
 use http::{HeaderMap, StatusCode};
 use tokio::sync::{Mutex as Queue, watch};
 use tokio::time::Instant;
+use verona_types::{AdapterId, secret::ExposeSecret, time::Timestamp};
 
 use crate::adapter::{Credentials, LoweredRequest};
 use crate::http::parse_retry_after;
 
 mod headers;
 use headers::{DIMENSIONS, Dimension, Hint};
+
+/// One value for each [`Dimension`], read and written by dimension rather
+/// than by position.
+#[derive(Clone, Copy)]
+struct PerDimension<T>([T; DIMENSIONS]);
+
+// `Index` finds a dimension's value at its discriminant, and `from_fn` stores
+// the values in the order of `Dimension::ALL`. The two agree only while `ALL`
+// lists the variants in declaration order.
+const _: () = {
+    let mut position = 0;
+    while position < DIMENSIONS {
+        assert!(
+            Dimension::ALL[position] as usize == position,
+            "Dimension::ALL must list the variants in declaration order"
+        );
+        position += 1;
+    }
+};
+
+impl<T> PerDimension<T> {
+    /// The value `value` gives each dimension.
+    fn from_fn(value: impl FnMut(Dimension) -> T) -> Self {
+        Self(Dimension::ALL.map(value))
+    }
+
+    /// The values, in the order of `Dimension::ALL`.
+    fn values(&self) -> impl Iterator<Item = &T> {
+        self.0.iter()
+    }
+}
+
+impl<T> Index<Dimension> for PerDimension<T> {
+    type Output = T;
+
+    fn index(&self, index: Dimension) -> &T {
+        &self.0[index as usize]
+    }
+}
+
+impl<T> IndexMut<Dimension> for PerDimension<T> {
+    fn index_mut(&mut self, index: Dimension) -> &mut T {
+        &mut self.0[index as usize]
+    }
+}
 
 /// Local per-minute ceilings. An absent ceiling lets response headers
 /// establish the limit. Server reports can tighten configured ceilings.
@@ -42,9 +90,19 @@ pub struct TokenBudget {
 }
 
 impl TokenBudget {
-    /// Uses Verona's byte-count heuristic on the frozen body and reads the
-    /// provider's output cap. When the cap is omitted, reserves 1,024 output
-    /// tokens. The provider's response headers reconcile remaining capacity.
+    /// Estimate input from the exact bytes to send. An uncapped request
+    /// reserves 1,024 output tokens. An explicit zero reserves none.
+    #[must_use]
+    pub fn for_body(body: &[u8], output: Option<u64>) -> Self {
+        let bytes = u64::try_from(body.len()).unwrap_or(u64::MAX);
+        Self {
+            input: bytes.div_ceil(verona_tokens::heuristic::DEFAULT_BYTES_PER_TOKEN.get()),
+            output: output.unwrap_or(1024),
+        }
+    }
+
+    /// Read the provider's output cap and reserve the frozen request through
+    /// [`Self::for_body`]. Response headers reconcile remaining capacity.
     #[must_use]
     pub fn for_request(request: &LoweredRequest) -> Self {
         #[derive(serde::Deserialize, Default)]
@@ -55,44 +113,85 @@ impl TokenBudget {
             max_output_tokens: Option<u64>,
         }
         let caps: Caps = serde_json::from_slice(&request.body).unwrap_or_default();
-        let bytes = u64::try_from(request.body.len()).unwrap_or(u64::MAX);
-        Self {
-            input: bytes.div_ceil(verona_tokens::heuristic::DEFAULT_BYTES_PER_TOKEN.get()),
-            output: caps
-                .max_output_tokens
-                .or(caps.completion)
-                .or(caps.max_tokens)
-                .unwrap_or(1024),
-        }
+        let output = caps
+            .max_output_tokens
+            .or(caps.completion)
+            .or(caps.max_tokens);
+        Self::for_body(&request.body, output)
     }
 
-    fn charges(self) -> [u64; DIMENSIONS] {
+    fn charges(self) -> PerDimension<u64> {
         let total = self.input.saturating_add(self.output);
-        [1, total, self.input, self.output, total]
+        PerDimension::from_fn(|dimension| match dimension {
+            Dimension::Requests => 1,
+            Dimension::Tokens | Dimension::Project => total,
+            Dimension::Input => self.input,
+            Dimension::Output => self.output,
+        })
     }
 }
 
-/// A provider deployment and credential, held without retaining the secret.
+verona_types::string_id! {
+    /// The bucket a service counts a request against (#1009).
+    /// Callers choose the scope before admission. An endpoint with its
+    /// own allowance uses a distinct name such as `anthropic/count_tokens`.
+    /// Keep credentials and URLs out of the name. [`RateLimitKey`] accounts
+    /// for them separately and may print the scope in diagnostics.
+    pub struct QuotaScope(String);
+}
+
+impl QuotaScope {
+    /// Share the adapter's allowance across its endpoints and transports.
+    #[must_use]
+    pub fn for_adapter(adapter: &AdapterId) -> Self {
+        Self::new(adapter.as_str())
+    }
+}
+
+/// A quota scope at a URL origin and a credential, held without retaining
+/// the secret. Requests with equal keys share one queue and one set of
+/// learned limits.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct RateLimitKey {
-    provider: String,
+    quota: QuotaScope,
     origin: String,
     credential: Option<blake3::Hash>,
 }
 
 impl RateLimitKey {
-    /// Identifies a provider at its URL origin. All model endpoints of one
-    /// origin share the credential's quota, including keyless local sessions.
+    /// Identifies a quota scope at a URL origin. All model endpoints of one
+    /// scope and origin share the credential's quota, including keyless
+    /// local sessions.
+    ///
+    /// ```
+    /// use verona_provider::{adapter::Credentials, ratelimit};
+    ///
+    /// let url = "https://example.org/v1/messages".parse().unwrap();
+    /// let key = ratelimit::RateLimitKey::new(
+    ///     ratelimit::QuotaScope::new("anthropic"), &url, &Credentials::None,
+    /// );
+    /// ```
+    ///
+    /// A provider registration key cannot stand in for a quota scope.
+    ///
+    /// ```compile_fail,E0308
+    /// use verona_provider::{adapter::Credentials, ratelimit};
+    ///
+    /// let url = "https://example.org/v1/messages".parse().unwrap();
+    /// let key = ratelimit::RateLimitKey::new(
+    ///     verona_types::ProviderId::new("anthropic"), &url, &Credentials::None,
+    /// );
+    /// ```
     #[must_use]
-    pub fn new(provider: &str, url: &reqwest::Url, credentials: &Credentials) -> Self {
+    pub fn new(quota: QuotaScope, url: &reqwest::Url, credentials: &Credentials) -> Self {
         let credential = match credentials {
             Credentials::None => None,
             Credentials::ApiKey(secret) | Credentials::BearerToken(secret) => {
-                Some(blake3::hash(secret.expose().as_bytes()))
+                Some(blake3::hash(secret.expose_secret().as_bytes()))
             }
         };
         Self {
-            provider: provider.into(),
+            quota,
             origin: url.origin().ascii_serialization(),
             credential,
         }
@@ -102,7 +201,7 @@ impl RateLimitKey {
 impl fmt::Debug for RateLimitKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RateLimitKey")
-            .field("provider", &self.provider)
+            .field("quota", &self.quota.as_str())
             .field("origin", &self.origin)
             .finish_non_exhaustive()
     }
@@ -153,16 +252,17 @@ impl Registry {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 state.cooldown.is_some_and(|d| !d.remaining(now).is_zero())
-                    || state.buckets.iter().any(|b| {
+                    || state.buckets.values().any(|b| {
                         now.saturating_duration_since(b.updated) < IDLE
                             || b.window.is_some_and(|(_, d)| !d.remaining(now).is_zero())
                     })
             });
         }
-        self.entries
-            .entry(key)
-            .or_insert_with(|| Arc::new(Entry::new(limits, now)))
-            .clone()
+        Arc::clone(
+            self.entries
+                .entry(key)
+                .or_insert_with(|| Arc::new(Entry::new(limits, now))),
+        )
     }
 }
 
@@ -225,6 +325,10 @@ impl RateLimits {
         } else {
             queued = true;
             match deadline {
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "a timeout's error says only that it passed, which WaitExpired says with its length"
+                )]
                 Some(at) => tokio::time::timeout_at(at, entry.queue.lock())
                     .await
                     .map_err(|_| expired())?,
@@ -246,25 +350,27 @@ impl RateLimits {
                 let mut wait = state
                     .cooldown
                     .map_or(Duration::ZERO, |delay| delay.remaining(now));
-                if !state.discovered && state.buckets[0].inflight > 0 {
+                if !state.discovered && state.buckets[Dimension::Requests].inflight > 0 {
                     // The first response may establish a low quota. Send a
                     // single probe before releasing a concurrent cold start.
                     wait = Duration::MAX;
                 }
-                for (bucket, cost) in state.buckets.iter_mut().zip(charges) {
-                    wait = wait.max(bucket.wait(cost, now)?);
+                for dimension in Dimension::ALL {
+                    wait = wait.max(state.buckets[dimension].wait(charges[dimension], now)?);
                 }
                 let confirmed = if wait.is_zero() {
                     state.sequence += 1;
-                    std::array::from_fn(|index| state.buckets[index].reserve(charges[index]))
+                    PerDimension::from_fn(|dimension| {
+                        state.buckets[dimension].reserve(charges[dimension])
+                    })
                 } else {
-                    [0; DIMENSIONS]
+                    PerDimension::from_fn(|_| 0)
                 };
                 (wait, state.sequence, confirmed)
             };
             if wait.is_zero() {
                 return Ok(Reservation {
-                    entry: entry.clone(),
+                    entry: Arc::clone(&entry),
                     charges,
                     confirmed,
                     sequence,
@@ -281,6 +387,10 @@ impl RateLimits {
                     _ = notifications.changed() => {},
                 }
             } else {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the sender lives in `entry`, so the wait ends only with a change"
+                )]
                 let _ = notifications.changed().await;
             }
         }
@@ -302,13 +412,13 @@ impl Entry {
                 sequence: 0,
                 cooldown: None,
                 discovered: limits != Limits::default(),
-                buckets: Dimension::ALL.map(|d| {
+                buckets: PerDimension::from_fn(|d| {
                     Bucket::new(
                         d,
                         match d {
                             Dimension::Requests => limits.requests,
                             Dimension::Tokens => limits.tokens,
-                            _ => None,
+                            Dimension::Input | Dimension::Output | Dimension::Project => None,
                         },
                         now,
                     )
@@ -322,14 +432,14 @@ struct State {
     sequence: u64,
     cooldown: Option<Delay>,
     discovered: bool,
-    buckets: [Bucket; DIMENSIONS],
+    buckets: PerDimension<Bucket>,
 }
 
 /// A granted request, with the ordering information needed to reconcile concurrent responses.
 pub struct Reservation {
     entry: Arc<Entry>,
-    charges: [u64; DIMENSIONS],
-    confirmed: [u128; DIMENSIONS],
+    charges: PerDimension<u64>,
+    confirmed: PerDimension<u128>,
     sequence: u64,
 }
 
@@ -344,9 +454,12 @@ impl fmt::Debug for Reservation {
 impl Reservation {
     /// Applies provider headers before releasing this request from the
     /// outstanding set. A stale reply cannot replace a newer budget.
-    pub fn observe(self, status: StatusCode, headers: &HeaderMap) {
+    ///
+    /// `wall` is the wall-clock time the response arrived, from the
+    /// client's [`Clock`](verona_types::time::Clock). A `retry-after` date
+    /// and an absolute reset time are measured from it.
+    pub fn observe(self, status: StatusCode, headers: &HeaderMap, wall: Timestamp) {
         let now = Instant::now();
-        let wall = SystemTime::now();
         let mut state = self
             .entry
             .state
@@ -364,10 +477,11 @@ impl Reservation {
                 duration: prior.max(delay),
             });
         }
-        for (index, bucket) in state.buckets.iter_mut().enumerate() {
-            if let Some(hint) = headers::hint(bucket.dimension, headers, wall) {
-                let others = bucket.issued - self.confirmed[index];
-                bucket.observe(&hint, others, self.charges[index], self.sequence, now);
+        for dimension in Dimension::ALL {
+            if let Some(hint) = headers::hint(dimension, headers, wall) {
+                let bucket = &mut state.buckets[dimension];
+                let others = bucket.issued - self.confirmed[dimension];
+                bucket.observe(&hint, others, self.charges[dimension], self.sequence, now);
             }
         }
         drop(state);
@@ -382,8 +496,8 @@ impl Drop for Reservation {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (bucket, cost) in state.buckets.iter_mut().zip(self.charges) {
-            bucket.inflight -= u128::from(cost);
+        for dimension in Dimension::ALL {
+            state.buckets[dimension].inflight -= u128::from(self.charges[dimension]);
         }
         if !state.discovered {
             self.entry.changed.send_replace(());
@@ -475,6 +589,10 @@ impl Bucket {
         Ok(wait)
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "the caller reserves under the same lock right after wait admitted this cost, so it is at most the u32 burst size"
+    )]
     fn reserve(&mut self, cost: u64) -> u128 {
         if let Some(q) = self.quota {
             self.credit -=
@@ -512,9 +630,10 @@ impl Bucket {
                     u128::from(old.burst_size().get())
                         - self.credit.as_nanos() / old.replenish_interval().as_nanos()
                 });
-                let cells = u128::from(quota.burst_size().get()).saturating_sub(debt);
-                self.credit =
-                    quota.replenish_interval() * u32::try_from(cells).expect("bounded cells");
+                // A debt beyond u32::MAX already exceeds any burst size.
+                let debt = u32::try_from(debt).unwrap_or(u32::MAX);
+                let cells = quota.burst_size().get().saturating_sub(debt);
+                self.credit = quota.replenish_interval() * cells;
                 self.quota = Some(quota);
             }
         }

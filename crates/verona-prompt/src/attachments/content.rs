@@ -2,16 +2,17 @@
 
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use verona_content::block::{ContentBlock, DocumentBlock, ImageBlock, MediaSource};
-use verona_exec::env::{DirectoryPage, FileKind};
+use verona_exec::env::DirectoryPage;
 use verona_tools_fs::{
     detect::{self, BinaryCategory, Classification},
-    text,
+    list, text,
 };
+use verona_types::{Blake3Digest, MediaType};
 
 use super::{AttachmentError, AttachmentLimits, Mention};
 
 pub(super) struct Body {
-    pub(super) digest: Option<String>,
+    pub(super) digest: Option<Blake3Digest>,
     pub(super) content: Option<ContentBlock>,
     pub(super) truncation: Option<String>,
 }
@@ -28,6 +29,7 @@ pub(super) fn directory(
     page: DirectoryPage,
     limits: AttachmentLimits,
 ) -> Result<Body, AttachmentError> {
+    let text_bytes = limits.text_bytes.to_usize().unwrap_or(usize::MAX);
     let mut lines = String::new();
     let count = page.entries.len();
     let mut shown = 0;
@@ -36,13 +38,12 @@ pub(super) fn directory(
             .name
             .to_str()
             .ok_or_else(|| AttachmentError::Path(entry.path.clone()))?;
-        let marker = match entry.kind {
-            FileKind::Dir => "/",
-            FileKind::Symlink => "@",
-            _ => "",
-        };
-        let line = format!("{}{marker}\n", serde_json::Value::String(name.into()));
-        if line.len() > limits.text_bytes.saturating_sub(lines.len()) {
+        let line = format!(
+            "{}{}\n",
+            serde_json::Value::String(name.into()),
+            list::kind_suffix(entry.kind)
+        );
+        if line.len() > text_bytes.saturating_sub(lines.len()) {
             break;
         }
         lines.push_str(&line);
@@ -56,53 +57,67 @@ pub(super) fn directory(
     })
 }
 
+// The block that carries a binary attachment of this category, or `None` when
+// the category cannot be attached. A new category must be placed here.
+fn media_block(category: BinaryCategory) -> Option<fn(MediaSource) -> ContentBlock> {
+    match category {
+        BinaryCategory::Image => Some(|source| ContentBlock::Image(ImageBlock { source })),
+        BinaryCategory::Pdf => Some(|source| {
+            ContentBlock::Document(DocumentBlock {
+                source,
+                title: None,
+                context: None,
+                enable_citations: false,
+            })
+        }),
+        BinaryCategory::Archive
+        | BinaryCategory::Audio
+        | BinaryCategory::Video
+        | BinaryCategory::Font
+        | BinaryCategory::Document
+        | BinaryCategory::Application
+        | BinaryCategory::Other => None,
+    }
+}
+
 pub(super) fn body(
     mut bytes: Vec<u8>,
     mention: &Mention,
     limits: AttachmentLimits,
 ) -> Result<Body, AttachmentError> {
-    let clipped = bytes.len() > limits.source_bytes;
-    bytes.truncate(limits.source_bytes);
-    let digest = (!clipped).then(|| blake3::hash(&bytes).to_hex().to_string());
+    let source_bytes = limits.source_bytes.to_usize().unwrap_or(usize::MAX);
+    let clipped = bytes.len() > source_bytes;
+    let digest = (!clipped).then(|| Blake3Digest::of(&bytes));
+    bytes.truncate(source_bytes);
     let magic = detect::BinaryInfo::identify(&bytes);
-    let classification = if matches!(magic.category, BinaryCategory::Image | BinaryCategory::Pdf) {
+    let classification = if media_block(magic.category).is_some() {
         Classification::Binary(magic)
     } else {
         detect::classify(&bytes)
     };
     if let Classification::Binary(info) = classification {
-        let mime = info.mime_type.unwrap_or("application/octet-stream");
-        if !matches!(info.category, BinaryCategory::Image | BinaryCategory::Pdf)
-            || matches!(mention, Mention::Selection { .. })
-        {
-            return Err(AttachmentError::Binary(mime.into()));
-        }
+        let media_type = info.mime_type.unwrap_or(MediaType::OCTET_STREAM);
+        let Some(block) =
+            media_block(info.category).filter(|_| !matches!(mention, Mention::Selection { .. }))
+        else {
+            return Err(AttachmentError::Binary(media_type.into()));
+        };
         if clipped {
             return Ok(Body {
                 digest,
                 content: None,
                 truncation: Some(format!(
-                    "The media body exceeded {} bytes and was omitted.",
-                    limits.source_bytes
+                    "The media body exceeded {source_bytes} bytes and was omitted."
                 )),
             });
         }
         let source = MediaSource::Base64 {
-            media_type: mime.into(),
+            media_type,
             data: BASE64_STANDARD.encode(&bytes),
-        };
-        let content = match info.category {
-            BinaryCategory::Pdf => ContentBlock::Document(DocumentBlock {
-                source,
-                title: None,
-                context: None,
-                enable_citations: false,
-            }),
-            _ => ContentBlock::Image(ImageBlock { source }),
         };
         return Ok(Body {
             digest,
-            content: Some(content),
+            content: Some(block(source)),
             truncation: None,
         });
     }
@@ -114,32 +129,33 @@ pub(super) fn body(
     .map_err(|error| AttachmentError::Binary(error.to_string()))?;
     let normalized = text::normalize_line_endings(&decoded);
     let mut omitted = clipped;
-    let mut preview = if let Mention::Selection { start, end, .. } = mention {
-        if *start == 0 || end < start {
-            return Err(AttachmentError::Range);
-        }
+    let mut preview = if let Mention::Selection { lines, .. } = mention {
+        let (start, end) = (lines.start().get(), lines.end().get());
         let mut selected = String::new();
         let mut last = 0;
-        for (index, line) in normalized.split_inclusive('\n').enumerate() {
-            last = index + 1;
-            if last >= *start {
+        for (number, line) in (1..).zip(normalized.split_inclusive('\n')) {
+            last = number;
+            if last >= start {
                 selected.push_str(line);
             }
-            if last == *end {
+            if last == end {
                 // A clipped final line may be incomplete. A newline proves a
                 // range ending here was gathered in full.
                 omitted = clipped && !line.ends_with('\n');
                 break;
             }
         }
-        if !clipped && *end > last {
+        if !clipped && end > last {
             return Err(AttachmentError::Range);
         }
         selected
     } else {
         normalized.into_owned()
     };
-    let cut = truncate(&mut preview, limits.text_bytes);
+    let cut = truncate(
+        &mut preview,
+        limits.text_bytes.to_usize().unwrap_or(usize::MAX),
+    );
     let truncation = (omitted || cut).then(|| {
         format!(
             "Showing {} UTF-8 text bytes within the attachment limits.",
@@ -157,6 +173,7 @@ pub(super) fn body(
 mod tests {
     use super::*;
     use proptest::prelude::*;
+    use verona_types::ByteSize;
 
     proptest! {
         #[test]
@@ -170,7 +187,7 @@ mod tests {
                 encoded.extend(if little {unit.to_le_bytes()} else {unit.to_be_bytes()});
             }
             let limit=take % encoded.len();
-            let limits=AttachmentLimits{source_bytes:limit,..Default::default()};
+            let limits=AttachmentLimits{source_bytes:ByteSize::from_len(limit),..Default::default()};
             let preview=body(encoded[..=limit].to_vec(), &Mention::Path{path:"note".into()}, limits).unwrap();
             let Some(ContentBlock::Text(text))=preview.content else {panic!("text preview")};
             let mut used=2;
@@ -188,7 +205,7 @@ mod tests {
         ) {
             let original: String = characters.into_iter().collect();
             let captured = &original.as_bytes()[..original.len().min(source_limit+1)];
-            let limits=AttachmentLimits{source_bytes:source_limit,text_bytes:text_limit,..Default::default()};
+            let limits=AttachmentLimits{source_bytes:ByteSize::from_len(source_limit),text_bytes:ByteSize::from_len(text_limit),..Default::default()};
             let preview=body(captured.to_vec(),&Mention::Path{path:"note".into()},limits).unwrap();
             let Some(ContentBlock::Text(text)) = preview.content else { panic!("text preview") };
             prop_assert!(original.starts_with(&text.text));

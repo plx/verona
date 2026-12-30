@@ -9,8 +9,10 @@ changed = Path("catalog-changed")
 subscription = None
 
 
-def send(frame):
-    print(json.dumps({"jsonrpc": "2.0", **frame}), flush=True)
+def send(*frames):
+    # One write, even unbuffered, so the client reads the frames together.
+    sys.stdout.write("".join(json.dumps({"jsonrpc": "2.0", **frame}) + "\n" for frame in frames))
+    sys.stdout.flush()
 
 
 def tool(name):
@@ -64,13 +66,15 @@ for line in sys.stdin:
             private = mode == "private" or (mode == "mixed" and not second)
             result["cacheScope"] = "private" if private else "public"
     elif method == "tools/call":
+        result = {"content": [{"type": "text", "text": "inventory updated"}]}
         if message["params"]["name"] == "change":
             changed.touch()
             frame = {"method": "notifications/tools/list_changed"}
             if subscription is not None:
                 frame["params"] = {"_meta": {"io.modelcontextprotocol/subscriptionId": subscription}}
-            send(frame)
-        result = {"content": [{"type": "text", "text": "inventory updated"}]}
+            # The change precedes the result in the same write.
+            send(frame, {"id": message["id"], "result": result})
+            continue
     else:
         continue
     send({"id": message["id"], "result": result})

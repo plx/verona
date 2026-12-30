@@ -1,9 +1,25 @@
 //! Inspector CLI tests over an on-disk scripted session. Owned by #114.
 
+#![cfg(test)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests run the verona binary as a child process"
+)]
+
+#[path = "inspect/cache.rs"]
+mod cache;
+#[path = "inspect/context.rs"]
+mod context;
 #[path = "inspect/decisions.rs"]
 mod decisions;
 #[path = "inspect/diffs.rs"]
 mod diffs;
+#[path = "inspect/escapes.rs"]
+mod escapes;
+#[path = "fixtures/hostile.rs"]
+mod hostile;
+#[path = "inspect/newest.rs"]
+mod newest;
 #[path = "inspect/settings.rs"]
 mod settings;
 #[path = "inspect/transitions.rs"]
@@ -16,7 +32,7 @@ use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
 use verona_content::item::{Item, Role};
 use verona_core::{
     r#loop::{AgentLoop, LoopConfig, LoopSetup},
-    prepare::{ModelConfig, RequestPreamble},
+    prepare::{ModelConfig, RequestCosts, RequestPreamble},
     session::{EventDraft, Session, SessionEnv},
 };
 use verona_model::{
@@ -32,39 +48,47 @@ use verona_model::{
     transition::{self, Enter, Finish, LifecycleDecision},
 };
 use verona_provider::adapter::Credentials;
-use verona_store::{
-    catalog::ModelIndexer, journal::Journal, layout::ProjectStore, objects::MediaType,
-};
+use verona_store::{catalog::ModelIndexer, journal::Journal, layout::ProjectStore};
 use verona_testkit::scripted::{Script, ScriptedProvider, Turn};
+use verona_tokens::heuristic::HeuristicEstimator;
 use verona_tools::registry::ToolRegistry;
+use verona_types::MediaType;
 
-struct Fixture(PathBuf);
+/// A temporary directory for one test, removed on drop.
+struct Fixture {
+    root: PathBuf,
+    _dir: tempfile::TempDir,
+}
 
 impl Fixture {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "verona-inspect-{}",
-            SystemIdGen.next_id::<SessionId>()
-        ));
-        fs::create_dir(&root).expect("create fixture directory");
-        Self(root)
+        let dir = tempfile::tempdir().expect("create fixture directory");
+        Self {
+            root: dir.path().to_path_buf(),
+            _dir: dir,
+        }
     }
 
     fn project(&self) -> PathBuf {
-        StorageLayout::under_home(self.0.join("home"))
-            .project_data(&ProjectIdentity::resolve(&self.0).expect("resolve fixture project"))
+        StorageLayout::under_home(self.root.join("home"))
+            .project_data(&ProjectIdentity::resolve(&self.root).expect("resolve fixture project"))
+            .expect("project data")
             .dir()
             .to_owned()
     }
 
     fn run(&self, args: &[&str]) -> std::process::Output {
+        self.command("inspect", args)
+    }
+
+    fn command(&self, name: &str, args: &[&str]) -> std::process::Output {
         Command::new(env!("CARGO_BIN_EXE_verona"))
-            .current_dir(&self.0)
-            .env("VERONA_HOME", self.0.join("home"))
-            .arg("inspect")
+            .current_dir(&self.root)
+            .env("VERONA_HOME", self.root.join("home"))
+            .arg(name)
             .args(args)
             .output()
-            .expect("execute inspector")
+            .expect("run verona")
     }
 
     fn output(&self, args: &[&str]) -> String {
@@ -81,12 +105,6 @@ impl Fixture {
         let mut args = args.to_vec();
         args.push("--json");
         serde_json::from_str(&self.output(&args)).expect("parse inspector JSON")
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -124,7 +142,11 @@ fn accepted(
 }
 
 fn scope(session: &Session, goal: &str, declared: Declaration, at: EventRef) -> Scope {
-    Scope::new(ScopeDraft {
+    Scope::new(scope_draft(session, goal, declared, at))
+}
+
+fn scope_draft(session: &Session, goal: &str, declared: Declaration, at: EventRef) -> ScopeDraft {
+    ScopeDraft {
         id: session.next_id(),
         goal_ref: session
             .put(&MediaType::TEXT_UTF8, goal.as_bytes())
@@ -137,7 +159,7 @@ fn scope(session: &Session, goal: &str, declared: Declaration, at: EventRef) -> 
         revises: None,
         template_ref: None,
         defined_by: at,
-    })
+    }
 }
 
 fn enter(session: &mut Session, goal: &str) -> AttemptId {
@@ -173,7 +195,7 @@ struct NoProtocolGroups;
 
 impl ProtocolRules for NoProtocolGroups {
     fn group_complete(&self, _: ProtocolGroupId, _: &[&ContextEntry]) -> bool {
-        unreachable!("the scripted turn calls no tools")
+        panic!("the scripted turn calls no tools")
     }
 }
 
@@ -249,7 +271,8 @@ fn finish_outcome(session: &mut Session, outcome: Outcome) {
 async fn inspects_exact_request_revisions_and_closed_nested_attempt() {
     let fixture = Fixture::new();
     let store = Arc::new(ProjectStore::open(fixture.project(), Arc::new(ModelIndexer)).unwrap());
-    let env = SessionEnv::new(store.clone(), store.objects().clone());
+    let objects = Arc::clone(store.objects());
+    let env = SessionEnv::new(Arc::<ProjectStore>::clone(&store), objects);
     let session = Session::create(env.clone()).unwrap();
     let provider = Arc::new(ScriptedProvider::new(
         Script::new().turn(Turn::new().text("Checked.").tokens(2241, 3)),
@@ -257,7 +280,7 @@ async fn inspects_exact_request_revisions_and_closed_nested_attempt() {
     let mut agent = AgentLoop::start(
         session,
         LoopSetup {
-            adapter: provider.clone(),
+            adapter: Arc::<ScriptedProvider>::clone(&provider),
             credentials: Credentials::None,
             tools: Arc::new(ToolRegistry::new()),
             preamble: RequestPreamble::default(),
@@ -292,7 +315,7 @@ async fn inspects_exact_request_revisions_and_closed_nested_attempt() {
     finish(&mut session, inner);
     let head = session.head();
     // Reading objects must work without (re)initializing a writable store.
-    let tmp = store.objects().root().join("tmp");
+    let tmp = verona_store::layout::objects_staging_dir(store.dir());
     fs::remove_dir(&tmp).expect("empty writer temp directory");
 
     let input = fixture.json(&["invocation", &invocation]);
@@ -352,7 +375,7 @@ async fn inspects_exact_request_revisions_and_closed_nested_attempt() {
         fixture.json(&["context", "--session", &session_id]),
         current
     );
-    assert_eq!(store.head(&session_id).unwrap(), head);
+    assert_eq!(store.head(&session.id()).unwrap(), head);
 }
 
 fn check_plain_text(fixture: &Fixture, attempts: &[Value]) {
@@ -367,6 +390,25 @@ fn check_plain_text(fixture: &Fixture, attempts: &[Value]) {
             .lines()
             .any(|line| line == "  Check passed")
     );
+    // No request can carry this host's plain-text result, so the view
+    // says so and counts the text as one message.
+    let context = fixture.json(&["context"]);
+    let result = context["entries"].as_array().unwrap().last().unwrap();
+    let error = context["preparation_error"].as_str().unwrap();
+    let id = result["entry"]["id"].as_str().unwrap();
+    let failed = format!("entry {id} could not be materialized: ");
+    let cause = error.split_once(&failed).map(|(_, cause)| cause);
+    assert!(cause.is_some_and(|cause| !cause.is_empty()), "{error}");
+    let display = fixture.output(&["context"]);
+    assert!(display.contains(&format!("No request can carry it: {error}")));
+    assert_eq!(
+        result["estimated_tokens"],
+        RequestCosts::item_tokens(
+            &Item::text(Role::User, "Check passed"),
+            &HeuristicEstimator::default()
+        )
+        .get()
+    );
 }
 
 #[tokio::test]
@@ -378,7 +420,8 @@ async fn host_literals_that_look_like_scope_records_keep_their_quotes_and_wrappe
 
     let fixture = Fixture::new();
     let store = Arc::new(ProjectStore::open(fixture.project(), Arc::new(ModelIndexer)).unwrap());
-    let env = SessionEnv::new(store.clone(), store.objects().clone());
+    let objects = Arc::clone(store.objects());
+    let env = SessionEnv::new(Arc::<ProjectStore>::clone(&store), objects);
     let mut writer = Session::create(env.clone()).unwrap();
     writer.start_epoch(&RequestPreamble::default()).unwrap();
     writer
@@ -418,6 +461,7 @@ async fn host_literals_that_look_like_scope_records_keep_their_quotes_and_wrappe
     let reader = SessionReader::open(&env, id).unwrap();
     let replay: Vec<_> = reader
         .subscribe(Seq::ZERO)
+        .await
         .unwrap()
         .try_collect()
         .await
@@ -428,6 +472,8 @@ async fn host_literals_that_look_like_scope_records_keep_their_quotes_and_wrappe
             .any(|frame| matches!(frame, ClientEvent::Durable(row)
         if matches!(&row.event, Durable::ScopeEntered {goal, ..} if goal == literal)))
     );
+    assert!(replay.iter().any(|frame| matches!(frame, ClientEvent::Durable(row)
+        if matches!(&row.event, Durable::ScopeClosed { headline: Some(text), .. } if text == &wrapper))));
     assert_eq!(reader.head().unwrap(), head);
 }
 
@@ -439,7 +485,7 @@ fn inspecting_a_missing_project_creates_nothing() {
     assert!(
         String::from_utf8(output.stderr)
             .unwrap()
-            .contains("catalog")
+            .contains("this project has no recorded sessions")
     );
-    assert!(!fixture.0.join("home").exists());
+    assert!(!fixture.root.join("home").exists());
 }

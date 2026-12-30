@@ -1,0 +1,62 @@
+# Agent notes: verona-exec
+
+The [root AGENTS.md](../../AGENTS.md) applies first.
+
+## Ownership
+
+- Owns the `Environment` trait and its backend contract (module doc of
+  `crates/verona-exec/src/env.rs`), `Roots`, the local and mounted
+  backends, the process manager (`process::run`, `CommandSpec`), the login
+  environment capture and the `shell` tool.
+- Own child launches. Spawn with `verona_process::wrap`. Lower crates call
+  `verona_process::run`. MCP stdio and language servers use
+  `process::long_lived_command`.
+- The `FileType` to `FileKind` mapping is this crate's `From` impl.
+  Lexical normalization is `verona_types::NormalizedPath`'s, shared with
+  `verona-permissions`.
+- Take the user's shell via `LocalEnvironment::with_user_shell`. Login
+  capture can copy named variables into a cleared child.
+
+## Rules
+
+- A change to a backend rule changes the contract doc and its tests in the
+  same PR. Resolve and check roots before any I/O.
+- Use the field of `LocalEnvironment::locate`'s `Located` that an operation
+  needs: `real` for the file a link leads to, `resolved` for the link itself.
+- A command's whole tree dies on exit, timeout, cancellation or drop
+  (`verona_process::wrap`); keep `background_jobs_do_not_outlive_the_command`
+  and `dropping_the_run_kills_the_tree` passing.
+- Stage packaged bytes with `StagedHelper`. Keep `process::run_piped`
+  streams separate and interrupt on overflow.
+- In shell and process events, keep commands, descriptions and pipe data
+  out of logs. Pass typed durations with `_ns` keys and `io::Error` for
+  its kind and optional OS code.
+- Remove credential variables and `verona_types::LOG_PRIVATE_ENV_VAR` last,
+  after the spec's and the login capture's own changes. Cover mounted
+  guests in `crates/verona-exec/src/mounted/command.rs` (`guest_args`).
+- `LoginSnapshot` is journaled and holds only names, a digest and a
+  `LoginCause`; values stay in the owner-only store keyed in
+  `crates/verona-exec/src/login/private.rs`. Do not change that key. Never
+  add a `status`: an older Verona could not read it.
+- Clients see `LoginError` messages. Keep paths, values and shell output out.
+
+## Types
+
+- `resolve` returns a `ResolvedPath` and `physical_path` a `PhysicalPath`.
+- The operation and session ids are `OperationId` and `SessionId`
+  (`ShellEgress::open`, `Environment::session_login`), the `LoginSnapshot`
+  digest is a `LoginCaptureDigest`, and its names are `EnvVarName`s.
+
+## Tests
+
+- Unit tests sit in `src/`.
+- `cargo test -p verona-exec`
+- `cargo clippy -p verona-exec --all-targets -- -D warnings`
+- The mounted backend runs for real only in
+  `cargo test -p verona-tools-fs --test mounted -- --ignored`. CI's
+  Linux test job runs `docker` and its Micro-VM job runs `microsandbox`,
+  each with its `VERONA_TEST_*` variables.
+- A change to `ConfinedShell` also passes
+  `bash crates/verona-sandbox/tests/check.sh`.
+
+See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

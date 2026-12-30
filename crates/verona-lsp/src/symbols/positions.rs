@@ -9,20 +9,20 @@ use verona_tools::result::ToolError;
 
 use super::{Arguments, unavailable};
 use crate::client::Client;
+use crate::position::{advance, display};
+use crate::uri::FileKey;
 
 pub(super) struct Symbol {
     pub name: String,
     pub kind: SymbolKind,
     pub range: Range,
-    selection: bool,
+    pub selection: bool,
 }
 
 pub(super) fn span(range: Range) -> Value {
     let position = |p: Position| {
-        json!({
-            "line":u64::from(p.line)+1,
-            "column":u64::from(p.character)+1
-        })
+        let (line, column) = display(p);
+        json!({"line":line, "column":column})
     };
     json!({"start":position(range.start),"end":position(range.end)})
 }
@@ -36,15 +36,16 @@ pub(super) async fn outline(client: &Client, uri: &Uri) -> Result<Vec<Symbol>, T
     let response = client
         .request::<DocumentSymbolRequest>(params)
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(unavailable)?;
     let mut result = Vec::new();
     match response {
         Some(DocumentSymbolResponse::Nested(symbols)) => flatten(symbols, &mut result),
         Some(DocumentSymbolResponse::Flat(symbols)) => {
+            let document = FileKey::from(uri);
             result.extend(
                 symbols
                     .into_iter()
-                    .filter(|s| s.location.uri == *uri)
+                    .filter(|s| FileKey::from(&s.location.uri) == document)
                     .map(|s| Symbol {
                         name: s.name,
                         kind: s.kind,
@@ -78,7 +79,10 @@ pub(super) async fn resolve(
     uri: &Uri,
     text: &str,
 ) -> Result<Range, ToolError> {
-    let name = args.symbol.as_deref().expect("validated name");
+    let name = args
+        .symbol
+        .as_deref()
+        .ok_or_else(|| ToolError::invalid_arguments("This operation needs a symbol."))?;
     if args.occurrence.is_none()
         && matches!(
             client.capabilities().document_symbol_provider,
@@ -120,7 +124,7 @@ fn find(
     inside: Option<Range>,
 ) -> Result<Range, ToolError> {
     let word = |c: char| c.is_alphanumeric() || c == '_';
-    let width = u32::try_from(name.encode_utf16().count()).expect("bounded symbol");
+    let overflow = || ToolError::failed("The source position exceeds u32.");
     let mut found = None;
     let mut seen = 0;
     let mut previous = 0;
@@ -131,14 +135,15 @@ fn find(
         {
             continue;
         }
-        advance(&mut position, &text[previous..index]);
-        previous = index;
-        let end = Position::new(position.line, position.character + width);
-        if inside.is_some_and(|r| position < r.start || end > r.end) {
+        let start = advance(position, &text[previous..index]).ok_or_else(overflow)?;
+        let end = advance(start, name).ok_or_else(overflow)?;
+        previous = index + name.len();
+        position = end;
+        if inside.is_some_and(|r| start < r.start || end > r.end) {
             continue;
         }
         seen += 1;
-        let range = Range::new(position, end);
+        let range = Range::new(start, end);
         if occurrence == Some(seen) {
             return Ok(range);
         }
@@ -149,24 +154,6 @@ fn find(
     found.ok_or_else(|| {
         ToolError::invalid_arguments("No such symbol or occurrence in the source file.")
     })
-}
-
-fn advance(position: &mut Position, text: &str) {
-    let mut cr = false;
-    for c in text.chars() {
-        match c {
-            '\n' if cr => {}
-            '\r' | '\n' => {
-                position.line += 1;
-                position.character = 0;
-            }
-            _ => {
-                position.character +=
-                    u32::try_from(c.len_utf16()).expect("one or two UTF-16 units");
-            }
-        }
-        cr = c == '\r';
-    }
 }
 
 #[cfg(test)]

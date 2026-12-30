@@ -1,36 +1,61 @@
 //! Scripted evaluation and the pinned Snap transport bridge (#549).
 
-use std::{collections::VecDeque, time::Instant};
+use std::collections::VecDeque;
 
 use anyhow::{Context, Result};
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 use verona_credentials::resolve::{CredentialResolver, CredentialsConfig, ProcessEnv};
 use verona_decision::{
     answer::DecisionAnswer,
     backend::ScriptedBackend,
     eval::{
         policy::Strategy,
-        run::{Job, Observation, Status, digest},
+        run::{Job, JobId, Observation, Status},
     },
+    question::{DecisionQuestion, DecisionState},
     subq::{SubqBackend, SubqConfig},
 };
-use verona_provider::adapter::CancelToken;
+use verona_provider::http::ProxyConfig;
+use verona_types::{Blake3Digest, time::Clock};
 
-use super::{Ledger, Limits, now};
+use super::{Ledger, Limits};
 
-pub(super) struct Worker {
-    snap: Option<SubqBackend>,
+// Encode the same pinned provider request on reservation and on replay.
+// An unsupported shape has no request body, and scripted runs send none.
+pub(super) fn request_digest(
+    state: &DecisionState,
+    questions: &[DecisionQuestion],
+) -> Option<Blake3Digest> {
+    SubqBackend::request_body(state, questions)
+        .ok()
+        .map(|body| Blake3Digest::of(&body))
 }
 
-impl Worker {
-    pub(super) fn new(limits: Limits, jobs: &VecDeque<Job>, log: &Ledger) -> Result<Self> {
+pub(super) struct Worker<'a> {
+    snap: Option<SubqBackend>,
+    /// The run's wall clock, for stamping observations and the stop time.
+    pub(super) clock: &'a dyn Clock,
+}
+
+impl<'a> Worker<'a> {
+    pub(super) fn new(
+        limits: Limits,
+        jobs: &VecDeque<Job>,
+        log: &Ledger,
+        clock: &'a dyn Clock,
+    ) -> Result<Self> {
         let needs_model = jobs
             .iter()
             .any(|j| j.policy.strategy() != Strategy::Deterministic);
-        if !limits.live || limits.expired() || !needs_model || !log.fits(&limits) {
-            return Ok(Self { snap: None });
+        if !limits.live || limits.expired(clock.now()) || !needs_model || !log.fits(&limits) {
+            return Ok(Self { snap: None, clock });
         }
-        let key = CredentialResolver::with_env(CredentialsConfig::default(), ProcessEnv)
-            .resolve("subq")
+        // The backend records only that the transport failed, and the ledger
+        // never repeats a finished job. Stop before the first one instead.
+        ProxyConfig::Environment.check()?;
+        let key = CredentialResolver::with_env(CredentialsConfig::default(), ProcessEnv, None)
+            .resolve(&"subq".into())
             .context("missing Snap credentials")?
             .key;
         let backend = SubqBackend::new(
@@ -42,26 +67,25 @@ impl Worker {
         )?;
         Ok(Self {
             snap: Some(backend),
+            clock,
         })
     }
 
-    pub(super) fn request_hash(&self, job: &Job) -> Option<String> {
+    pub(super) fn request_hash(&self, job: &Job) -> Option<Blake3Digest> {
         self.snap.as_ref()?;
-        SubqBackend::request_body(&job.state, &job.policy.questions())
-            .ok()
-            .map(|body| digest(&body))
+        request_digest(&job.state, &job.policy.questions())
     }
 
     pub(super) async fn execute(
         &self,
         job: Job,
         queued: Instant,
-        cancel: &CancelToken,
+        cancel: &CancellationToken,
         limits: Limits,
-    ) -> Result<Observation> {
-        let started_ms = now();
+    ) -> Result<Observation<JobId>> {
+        let started = self.clock.now();
         let queued = queued.elapsed();
-        let mut record = if cancel.is_cancelled() || limits.expired() {
+        let mut record = if cancel.is_cancelled() || limits.expired(started) {
             job.empty(Status::Cancelled)
         } else if job.policy.strategy() == Strategy::Deterministic {
             job.empty(Status::Answered)
@@ -74,12 +98,13 @@ impl Worker {
         } else {
             scripted(&job).await?
         };
-        record.started_ms = started_ms;
-        record.ended_ms = now();
+        let ended = self.clock.now();
+        record.started_ms = started;
+        record.ended_ms = ended;
         record.queued = queued;
         // Late data can be inspected, but cannot enter a score.
-        if record.status == Status::Answered && (limits.expired() || cancel.is_cancelled()) {
-            record.status = if limits.expired() {
+        if record.status == Status::Answered && (limits.expired(ended) || cancel.is_cancelled()) {
+            record.status = if limits.expired(ended) {
                 Status::Timeout
             } else {
                 Status::Cancelled
@@ -91,7 +116,7 @@ impl Worker {
 }
 
 // A fixed, label-blind smoke backend. This deliberately has no predictive value.
-async fn scripted(job: &Job) -> Result<Observation> {
+async fn scripted(job: &Job) -> Result<Observation<JobId>> {
     let answers = job
         .policy
         .questions()
@@ -106,6 +131,6 @@ async fn scripted(job: &Job) -> Result<Observation> {
         .collect::<Result<Vec<_>, _>>()?;
     let backend = ScriptedBackend::new("scripted-v1").then_answer(answers);
     let mut record = job.evaluate(&backend).await;
-    record.returned_model = Some("scripted-v1".to_owned());
+    record.returned_model = Some("scripted-v1".into());
     Ok(record)
 }

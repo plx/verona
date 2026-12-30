@@ -10,19 +10,29 @@ use std::{
 };
 
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use verona_exec::env::{EnvError, Environment, FileKind};
+use serde::{Deserialize, Serialize};
+use verona_exec::env::{EnvError, Environment, FileKind, ResolvedPath};
+use verona_types::Blake3Digest;
 
-use crate::state::{ContentDigest, FileSnapshot, FileStateTracker};
+use crate::state::{FileSnapshot, FileStateTracker};
 
-/// The change to a previously read workspace file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The observed change to a workspace file the model has read: what the
+/// file watch reports, and what a `file_changed` notice from `verona-prompt`
+/// tells the model. Observing a change does not change the file.
+///
+/// Changes serialize in snake case, `created`, `modified` and `removed`. A
+/// notice renders that name into model-visible text, and recorded notices
+/// keep it, so the names stay as they are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FileChange {
+    /// The file exists again after it was missing, as when a removed file
+    /// reappears.
+    Created,
     /// The contents differ from the recorded read.
     Modified,
     /// The file disappeared.
     Removed,
-    /// A removed file reappeared.
-    Created,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,8 +52,9 @@ struct Observed {
 
 #[derive(Debug, Default)]
 struct Signals {
-    watched: BTreeMap<PathBuf, PathBuf>,
-    dirty: BTreeSet<PathBuf>,
+    /// Each watched file, and where the read policy said that it leads.
+    watched: BTreeMap<ResolvedPath, PathBuf>,
+    dirty: BTreeSet<ResolvedPath>,
 }
 
 impl Signals {
@@ -83,6 +94,8 @@ impl DirectoryId {
     async fn at(path: &Path) -> Option<Self> {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt as _;
+        // absent-ok: a directory that cannot be looked at gets no watch, and
+        // its files are checked by content instead.
         let metadata = tokio::fs::metadata(path).await.ok()?;
         metadata.is_dir().then(|| Self {
             #[cfg(unix)]
@@ -102,6 +115,10 @@ impl Native {
         if self.directories.remove(path).is_some()
             && let Some(watcher) = &mut self.watcher
         {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a watch that is already gone is no failure, and `ensure` covers the gap with a check of the content"
+            )]
             let _ = watcher.unwatch(path);
         }
     }
@@ -133,7 +150,7 @@ impl Native {
 pub struct FileWatch {
     tracker: Arc<FileStateTracker>,
     native: Native,
-    files: BTreeMap<PathBuf, Observed>,
+    files: BTreeMap<ResolvedPath, Observed>,
     signals: Arc<Mutex<Signals>>,
 }
 
@@ -151,7 +168,7 @@ impl FileWatch {
     #[must_use]
     pub fn new(tracker: Arc<FileStateTracker>) -> Self {
         let signals = Arc::new(Mutex::new(Signals::default()));
-        let sink = signals.clone();
+        let sink = Arc::clone(&signals);
         let watcher = notify::recommended_watcher(move |event| {
             sink.lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -171,7 +188,7 @@ impl FileWatch {
 
     /// Enroll a successful read or reset the baseline after the session's own write
     /// to an already enrolled path. The tracker supplies the bytes actually observed.
-    pub fn observe(&mut self, path: &Path, read: bool) {
+    pub fn observe(&mut self, path: &ResolvedPath, read: bool) {
         if !read && !self.files.contains_key(path) {
             return;
         }
@@ -180,9 +197,9 @@ impl FileWatch {
         };
         let mut signals = self.signals.lock().unwrap_or_else(PoisonError::into_inner);
         // Cover the interval between completing the read and registering the watcher.
-        signals.dirty.insert(path.to_owned());
+        signals.dirty.insert(path.clone());
         self.files.insert(
-            path.to_owned(),
+            path.clone(),
             Observed {
                 checked_modified: record.snapshot.modified,
                 snapshot: record.snapshot,
@@ -194,7 +211,7 @@ impl FileWatch {
 
     /// Record the session's own successful unlink of a watched file.
     /// A later external recreation still produces a creation notice.
-    pub fn observe_removal(&mut self, path: &Path) {
+    pub fn observe_removal(&mut self, path: &ResolvedPath) {
         if let Some(file) = self.files.get_mut(path) {
             file.seen = Seen::Missing;
             file.rearm = true;
@@ -214,7 +231,7 @@ impl FileWatch {
         &mut self,
         env: &dyn Environment,
         authorized_target: impl Fn(&Path) -> Option<PathBuf>,
-    ) -> Vec<(PathBuf, FileChange)> {
+    ) -> Vec<(ResolvedPath, FileChange)> {
         let mut directories = BTreeMap::new();
         let mut targets = BTreeMap::new();
         let mut hints = {
@@ -267,6 +284,8 @@ impl FileWatch {
                     .any(|dir| gaps.contains(dir));
             let current = match env.metadata(&target).await {
                 Err(EnvError::NotFound { .. }) => Seen::Missing,
+                // absent-ok: nothing is known of the file now, and the next
+                // check looks again.
                 Err(_) => continue,
                 Ok(metadata)
                     if metadata.kind != FileKind::File || metadata.len != observed.snapshot.len =>
@@ -286,12 +305,13 @@ impl FileWatch {
                         .unwrap_or(usize::MAX)
                         .saturating_add(1);
                     match env.read_prefix(&target, cap).await {
-                        Ok(bytes) if ContentDigest::of(&bytes) == observed.snapshot.digest => {
+                        Ok(bytes) if Blake3Digest::of(&bytes) == observed.snapshot.digest => {
                             observed.checked_modified = metadata.modified;
                             Seen::Original
                         }
                         Ok(_) => Seen::Changed,
                         Err(EnvError::NotFound { .. }) => Seen::Missing,
+                        // absent-ok: as above, the next check looks again.
                         Err(_) => continue,
                     }
                 }
@@ -316,38 +336,46 @@ impl FileWatch {
 mod tests {
     use super::*;
     use crate::state::{ReadRange, StaleFile};
+    use crate::write::testing::resolved;
     use proptest::prelude::*;
-    use std::{
-        fs,
-        sync::atomic::{AtomicU64, Ordering},
-        time::Duration,
-    };
+    use std::{fs, time::Duration};
     use verona_exec::local::LocalEnvironment;
+
+    #[test]
+    fn changes_keep_their_snake_case_names() {
+        for (change, name) in [
+            (FileChange::Created, "created"),
+            (FileChange::Modified, "modified"),
+            (FileChange::Removed, "removed"),
+        ] {
+            let json = serde_json::to_value(change).expect("serializes");
+            assert_eq!(json, serde_json::Value::from(name));
+            assert_eq!(
+                serde_json::from_value::<FileChange>(json).expect("parses"),
+                change
+            );
+        }
+    }
 
     fn physical(path: &Path) -> PathBuf {
         fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
     }
 
+    /// A watched file in a temporary root, removed on drop.
     struct Fixture {
-        root: PathBuf,
+        root: tempfile::TempDir,
         env: LocalEnvironment,
         tracker: Arc<FileStateTracker>,
         watch: FileWatch,
-        path: PathBuf,
+        path: ResolvedPath,
     }
     impl Fixture {
         fn new() -> Self {
-            static NEXT: AtomicU64 = AtomicU64::new(0);
-            let root = std::env::temp_dir().join(format!(
-                "verona-watch-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            fs::create_dir(&root).expect("temporary root");
-            let env = LocalEnvironment::new(&root).unwrap();
+            let root = tempfile::tempdir().expect("temporary root");
+            let env = LocalEnvironment::new(root.path()).unwrap();
             let path = env.resolve(Path::new("seen")).unwrap();
             let tracker = Arc::new(FileStateTracker::new());
-            let watch = FileWatch::new(tracker.clone());
+            let watch = FileWatch::new(Arc::clone(&tracker));
             Self {
                 root,
                 env,
@@ -379,11 +407,6 @@ mod tests {
                 .collect()
         }
     }
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.root);
-        }
-    }
 
     #[tokio::test]
     async fn an_own_removal_is_quiet_and_external_recreation_is_reported() {
@@ -403,7 +426,7 @@ mod tests {
         let mut f = Fixture::new();
         f.enroll(b"before", true).await;
         assert_eq!(f.changes().await, []);
-        let replacement = f.root.join("replacement");
+        let replacement = f.root.path().join("replacement");
         fs::write(&replacement, b"after").unwrap();
         fs::rename(replacement, &f.path).unwrap();
         assert_eq!(f.changes().await, [FileChange::Modified]);
@@ -411,11 +434,15 @@ mod tests {
         fs::write(&f.path, b"before").unwrap();
         let original = FileSnapshot::new(b"before", None);
         assert!(matches!(
-            f.tracker.check_write(&f.path, Some(&original)),
+            f.tracker.check_write(&f.path, "file", Some(&original)),
             Err(StaleFile::Modified { .. })
         ));
         f.enroll(b"before", true).await;
-        assert!(f.tracker.check_write(&f.path, Some(&original)).is_ok());
+        assert!(
+            f.tracker
+                .check_write(&f.path, "file", Some(&original))
+                .is_ok()
+        );
         f.enroll(b"own write", false).await;
         assert_eq!(f.changes().await, []);
         fs::remove_file(&f.path).unwrap();
@@ -462,8 +489,8 @@ mod tests {
     async fn physical_target_events_reach_the_logical_path_across_directories() {
         use std::os::unix::fs::symlink;
         let mut f = Fixture::new();
-        let data = f.root.join("data");
-        let links = f.root.join("links");
+        let data = f.root.path().join("data");
+        let links = f.root.path().join("links");
         fs::create_dir(&data).unwrap();
         fs::create_dir(&links).unwrap();
         let target = data.join("file");
@@ -478,12 +505,12 @@ mod tests {
     #[tokio::test]
     async fn watches_the_new_directory_after_its_parent_entry_is_replaced() {
         let mut f = Fixture::new();
-        let parent = f.root.join("watched");
+        let parent = f.root.path().join("watched");
         fs::create_dir(&parent).unwrap();
         f.path = f.env.resolve(Path::new("watched/file")).unwrap();
         f.enroll(b"aaaa", true).await;
         assert_eq!(f.changes().await, []);
-        fs::rename(&parent, f.root.join("old")).unwrap();
+        fs::rename(&parent, f.root.path().join("old")).unwrap();
         assert_eq!(f.changes().await, [FileChange::Removed]);
         fs::create_dir(&parent).unwrap();
         f.enroll(b"aaaa", true).await;
@@ -496,7 +523,7 @@ mod tests {
     async fn old_observer_does_not_invalidate_another_sessions_new_read() {
         let mut f = Fixture::new();
         f.enroll(b"first", true).await;
-        let mut other = FileWatch::new(f.tracker.clone());
+        let mut other = FileWatch::new(Arc::clone(&f.tracker));
         fs::write(&f.path, b"longer revision").unwrap();
         let latest = FileSnapshot::new(
             b"longer revision",
@@ -507,7 +534,11 @@ mod tests {
         assert!(other.is_empty());
         other.observe(&f.path, true);
         assert_eq!(f.changes().await, [FileChange::Modified]);
-        assert!(f.tracker.check_write(&f.path, Some(&latest)).is_ok());
+        assert!(
+            f.tracker
+                .check_write(&f.path, "file", Some(&latest))
+                .is_ok()
+        );
         assert_eq!(other.changes(&f.env, |p| Some(physical(p))).await, []);
     }
 
@@ -520,7 +551,7 @@ mod tests {
         fs::write(&f.path, b"updated externally").unwrap();
         assert_eq!(f.watch.changes(&f.env, |_| None).await, []);
         assert!(!f.tracker.get(&f.path).unwrap().stale);
-        fs::write(f.root.join("unseen"), b"anything").unwrap();
+        fs::write(f.root.path().join("unseen"), b"anything").unwrap();
         assert_eq!(f.changes().await, [FileChange::Modified]);
     }
 
@@ -530,10 +561,10 @@ mod tests {
             names in proptest::collection::btree_set("[a-c]/[a-z]{1,3}",0..20),
             events in proptest::collection::vec("[a-g]",0..8)
         ) {
-            let mut signals=Signals { watched:names.iter().map(|name| (PathBuf::from(name),PathBuf::from(name))).collect(), ..Signals::default() };
+            let mut signals=Signals { watched:names.iter().map(|name| (resolved(name),resolved(name).into_path_buf())).collect(), ..Signals::default() };
             let mut expected=BTreeSet::new();
             for path in events {
-                let p=PathBuf::from(path);
+                let p=resolved(&path).into_path_buf();
                 expected.extend(signals.watched.keys().filter(|item| item.starts_with(&p)).cloned());
                 signals.receive(&Ok(Event::new(EventKind::Any).add_path(p)));
                 prop_assert_eq!(&signals.dirty,&expected);

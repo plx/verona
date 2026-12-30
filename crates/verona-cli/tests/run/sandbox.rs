@@ -37,13 +37,13 @@ pub(super) async fn provider(args: Value) -> MockServer {
 
 pub(super) fn fixture(config: &str) -> Fixture {
     let f = Fixture::new();
-    fs::create_dir_all(f.0.join("home/config")).expect("create host config");
-    fs::write(f.0.join("home/config/config.toml"), config).expect("write host settings");
-    fs::create_dir_all(f.0.join("project/.verona")).expect("create project");
-    fs::create_dir_all(f.0.join("project/sub dir")).expect("create working directory");
-    fs::create_dir(f.0.join("sibling")).expect("create sibling");
-    fs::write(f.0.join("sibling/keep"), "existing").expect("write sibling");
-    symlink("../sibling", f.0.join("project/outside")).expect("link sibling");
+    fs::create_dir_all(f.root.join("home/config")).expect("create host config");
+    fs::write(f.root.join("home/config/config.toml"), config).expect("write host settings");
+    fs::create_dir_all(f.root.join("project/.verona")).expect("create project");
+    fs::create_dir_all(f.root.join("project/sub dir")).expect("create working directory");
+    fs::create_dir(f.root.join("sibling")).expect("create sibling");
+    fs::write(f.root.join("sibling/keep"), "existing").expect("write sibling");
+    symlink("../sibling", f.root.join("project/outside")).expect("link sibling");
     f
 }
 
@@ -51,7 +51,7 @@ async fn shell(f: &Fixture, mode: &str, args: Value) -> Value {
     let server = provider(args).await;
     let result = f
         .command(&server.uri())
-        .current_dir(f.0.join("project"))
+        .current_dir(f.root.join("project"))
         .env("SHELL", "/bin/sh")
         .env("VERONA_TEST_PRIVATE", "should-not-reach-shell")
         .args(["--permission-mode", mode, "Use the shell.", "-o", "json"])
@@ -85,13 +85,13 @@ async fn permitted_shell_can_work_in_the_workspace_but_cannot_write_through_its_
         let f = fixture(&enabled());
         // Even a trusted project cannot turn off a host restriction.
         fs::write(
-            f.0.join("project/.verona/config.toml"),
+            f.root.join("project/.verona/config.toml"),
             "[sandbox]\nenabled=false\n",
         )
         .unwrap();
         let trust = f
             .subcommand("http://127.0.0.1:1", "trust")
-            .current_dir(f.0.join("project"))
+            .current_dir(f.root.join("project"))
             .arg("--yes")
             .output()
             .await
@@ -105,7 +105,7 @@ async fn permitted_shell_can_work_in_the_workspace_but_cannot_write_through_its_
             if /bin/sh -c 'printf new > ../outside/new'; then exit 25; fi
             printf ' confined'
         "#;
-        fs::write(f.0.join("project/sub dir/check"), command).unwrap();
+        fs::write(f.root.join("project/sub dir/check"), command).unwrap();
         let block = shell(&f, mode, json!({"command":"/bin/sh check","cwd":"sub dir"})).await;
         assert!(
             !block["is_error"].as_bool().unwrap_or(false),
@@ -117,14 +117,14 @@ async fn permitted_shell_can_work_in_the_workspace_but_cannot_write_through_its_
             "{output}"
         );
         assert_eq!(
-            fs::read_to_string(f.0.join("project/work file")).unwrap(),
+            fs::read_to_string(f.root.join("project/work file")).unwrap(),
             "inside"
         );
         assert_eq!(
-            fs::read_to_string(f.0.join("sibling/keep")).unwrap(),
+            fs::read_to_string(f.root.join("sibling/keep")).unwrap(),
             "existing"
         );
-        assert!(!f.0.join("sibling/new").exists());
+        assert!(!f.root.join("sibling/new").exists());
     }
 }
 
@@ -139,11 +139,11 @@ async fn denied_write_is_an_error_and_plan_still_denies_the_entire_call() {
     )
     .await;
     assert_eq!(block["is_error"], true, "{block}");
-    assert!(f.0.join("project/ready").is_file());
-    assert!(!f.0.join("sibling/new").exists());
+    assert!(f.root.join("project/ready").is_file());
+    assert!(!f.root.join("sibling/new").exists());
     let plan = shell(&f, "plan", json!({"command":"touch plan"})).await;
     assert_eq!(plan["is_error"], true, "{plan}");
-    assert!(!f.0.join("project/plan").exists());
+    assert!(!f.root.join("project/plan").exists());
 }
 
 #[tokio::test]
@@ -151,7 +151,7 @@ async fn disabled_keeps_the_existing_shell_and_invalid_configuration_never_falls
     let f = fixture(ALLOW);
     let block = shell(&f, "default", json!({"command":"touch ../sibling/control"})).await;
     assert!(!block["is_error"].as_bool().unwrap_or(false), "{block}");
-    assert!(f.0.join("sibling/control").is_file());
+    assert!(f.root.join("sibling/control").is_file());
 
     for settings in [
         "unknown_setting=true",
@@ -162,14 +162,14 @@ async fn disabled_keeps_the_existing_shell_and_invalid_configuration_never_falls
         "enabled=true\nworker='/bin/sh'\nnetwork.'*.example'='allow'",
     ] {
         fs::write(
-            f.0.join("home/config/config.toml"),
+            f.root.join("home/config/config.toml"),
             format!("[sandbox]\n{settings}\n"),
         )
         .unwrap();
         let server = provider(json!({"command":"printf unexpected > unexpected"})).await;
         let result = f
             .command(&server.uri())
-            .current_dir(f.0.join("project"))
+            .current_dir(f.root.join("project"))
             .args(["--permission-mode", "bypass", "Use the shell."])
             .output()
             .await
@@ -180,7 +180,7 @@ async fn disabled_keeps_the_existing_shell_and_invalid_configuration_never_falls
             "{result:?}"
         );
         assert!(server.received_requests().await.unwrap().is_empty());
-        assert!(!f.0.join("project/unexpected").exists());
+        assert!(!f.root.join("project/unexpected").exists());
     }
 }
 
@@ -233,7 +233,7 @@ async fn domain_policy_applies_even_in_bypass_and_proxy_lives_only_during_the_co
         .await;
         assert_eq!(block["is_error"], true, "{block}");
         assert!(block["content"].to_string().contains(expected), "{block}");
-        assert!(!f.0.join("project/unexpected").exists());
+        assert!(!f.root.join("project/unexpected").exists());
     }
     let command = format!(
         r#"
@@ -243,7 +243,7 @@ async fn domain_policy_applies_even_in_bypass_and_proxy_lives_only_during_the_co
         curl -qsS --max-time 3 --unix-socket "$VERONA_PROXY" --write-out 'status=%{{http_code}}' http://elsewhere.example/
     "#
     );
-    fs::write(f.0.join("project/check"), command).unwrap();
+    fs::write(f.root.join("project/check"), command).unwrap();
     let result = shell(
         &f,
         "default",
@@ -255,7 +255,7 @@ async fn domain_policy_applies_even_in_bypass_and_proxy_lives_only_during_the_co
         result["content"].to_string().contains("status=403"),
         "{result}"
     );
-    let path = fs::read_to_string(f.0.join("project/lease")).unwrap();
+    let path = fs::read_to_string(f.root.join("project/lease")).unwrap();
     assert!(!std::path::Path::new(&path).exists());
     assert_eq!(origin.received_requests().await.unwrap().len(), 1);
 }
@@ -267,7 +267,7 @@ async fn a_timeout_releases_the_socket_and_an_offline_call_has_no_endpoint() {
         "{}\n[sandbox.network]\n'docs.example'='allow'\n",
         enabled()
     ));
-    let root = f.0.join("project");
+    let root = f.root.join("project");
     fs::write(
         root.join("capture"),
         r#"printf '%s' "$VERONA_PROXY" > captured; sleep 60"#,
@@ -325,7 +325,7 @@ confidence = 1.0
             enabled()
         ));
         let server = provider(json!({"command":"touch ran", "egress":"docs.example"})).await;
-        let directory = f.0.join("project");
+        let directory = f.root.join("project");
         let output = f
             .command(&server.uri())
             .current_dir(&directory)

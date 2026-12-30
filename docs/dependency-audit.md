@@ -7,7 +7,7 @@ cargo install cargo-deny --version '=0.22.3' --locked
 just audit
 ```
 
-The audit fetches RustSec’s advisory database. A vulnerability affecting a resolved version fails the job. Update or replace the affected crate, then rerun the audit. The bans check rejects wildcard versions for registry dependencies and reports duplicate crate versions with their dependency chains. Workspace path dependencies can omit a version. [RustSec](https://rustsec.org/advisories/) · [Audit configuration](../deny.toml)
+The audit fetches RustSec’s advisory database. A vulnerability affecting a resolved version fails the job. Update or replace the affected crate, then rerun the audit. The bans check rejects wildcard versions for registry dependencies and reports duplicate crate versions with their dependency chains. Workspace path dependencies can omit a version. It also rejects `anyhow` in every workspace crate except `verona-cli`, because a library crate returns its own error types. If a third-party dependency starts to use `anyhow`, add that crate to `wrappers` in the configuration. [RustSec](https://rustsec.org/advisories/) · [Audit configuration](../deny.toml)
 
 ## License review
 
@@ -34,3 +34,12 @@ separately and is absent from the Verona CLI packages. Run its audit with
 `(cd crates/verona-sandbox/nono && cargo deny --config ../../../deny.toml --locked check advisories bans licenses)`.
 
 Run `cargo deny --locked list` to inspect the current inventory. Keep each new license exception scoped to the package that needs it.
+
+## Tools fetched from npm
+
+CI fetches two pinned tools from npm with `npm exec`. They are not in the Cargo dependency graph, so cargo-deny does not check them. A version bump checks the license again.
+
+| Tool | Where it runs | License |
+| --- | --- | --- |
+| [`typescript` 6.0.3](https://www.npmjs.com/package/typescript/v/6.0.3) | The Docs job type-checks a client against the generated protocol bindings. | Apache-2.0 |
+| [`jscpd` 5.4.3](https://www.npmjs.com/package/jscpd/v/5.4.3) | The duplicate-code job and `just dupes` look for new copies of code across crates. The package installs a prebuilt binary from a per-platform package of the same version, such as `jscpd-linux-x64-gnu`. | MIT, as is every per-platform binary package |

@@ -5,6 +5,7 @@ use std::{collections::BTreeMap, ffi::OsString, path::Path, time::Duration};
 use rustix::process::{getegid, geteuid};
 use tempfile::TempDir;
 use uuid::Uuid;
+use verona_types::LOG_PRIVATE_ENV_VAR;
 
 use super::{MountedEnvironment, Runtime, backend};
 use crate::{
@@ -16,13 +17,13 @@ use crate::{
 /// Creation and removal have their own output caps and deadlines. The guest
 /// command keeps the caller's stdin, capture mode, limit, deadline and grace.
 pub(super) struct Commands {
-    pub name: String,
-    pub create: CommandSpec,
-    pub execute: CommandSpec,
-    pub remove: CommandSpec,
-    pub list_guest: Option<CommandSpec>,
+    pub(super) name: String,
+    pub(super) create: CommandSpec,
+    pub(super) execute: CommandSpec,
+    pub(super) remove: CommandSpec,
+    pub(super) list_guest: Option<CommandSpec>,
     // No runtime config or providers from the invoking user's home.
-    _home: TempDir,
+    pub(super) _home: TempDir,
 }
 
 impl Commands {
@@ -177,6 +178,9 @@ fn guest_args(env: &MountedEnvironment, spec: &CommandSpec) -> EnvResult<Vec<OsS
             value.as_deref().filter(|_| !env.is_secret(key)),
         );
     }
+    // Guest assignments travel in argv, separately from the scrubbed
+    // launcher environment. Unset any image default or command override.
+    changes.insert(std::ffi::OsStr::new(LOG_PRIVATE_ENV_VAR), None);
     let mut args = Vec::new();
     if spec.env_clear {
         args.push("-i".into());

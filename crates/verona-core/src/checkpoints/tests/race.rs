@@ -1,6 +1,7 @@
 //! Losing the journal head between file replacement and settlement (#262).
 
 use super::*;
+use verona_model::event::EventKind;
 use verona_model::id::SessionId;
 use verona_store::journal::{Appended, JournalError, NewEvent, StoredEvent, WithinAppend};
 
@@ -11,27 +12,37 @@ struct ConcurrentWriter {
 }
 
 impl Journal for ConcurrentWriter {
-    fn head(&self, session: &str) -> Result<Seq, JournalError> {
+    fn head(&self, session: &SessionId) -> Result<Seq, JournalError> {
         self.db.head(session)
     }
 
-    fn read(&self, session: &str, after: Seq) -> Result<Vec<StoredEvent>, JournalError> {
+    fn read(&self, session: &SessionId, after: Seq) -> Result<Vec<StoredEvent>, JournalError> {
         self.db.read(session, after)
     }
 
+    #[expect(
+        clippy::unwrap_in_result,
+        reason = "a test double fails the test instead of returning an error to the code under test"
+    )]
     fn append_with(
         &self,
-        session: &str,
+        session: &SessionId,
         expected_head: Seq,
         events: &[NewEvent],
         within: &mut WithinAppend<'_>,
     ) -> Result<Appended, JournalError> {
-        if events.iter().any(|e| e.kind == "operation.started") {
+        if events.iter().any(|e| e.kind == EventKind::OperationStarted) {
             assert_eq!(fs::read(&self.file).unwrap(), b"edited");
         }
-        if events.iter().any(|e| e.kind == "operation.completed") {
+        if events
+            .iter()
+            .any(|e| e.kind == EventKind::OperationCompleted)
+        {
             assert_eq!(fs::read(&self.file).unwrap(), b"original");
-            let env = SessionEnv::new(self.db.clone(), self.db.objects().clone());
+            let env = SessionEnv::new(
+                Arc::<ProjectStore>::clone(&self.db),
+                Arc::<FsObjectStore>::clone(self.db.objects()),
+            );
             let mut writer = Session::open(env, self.session_id).unwrap();
             let active = writer.state().operations.outstanding().next().unwrap();
             assert_eq!(active.state, OperationState::Running);
@@ -55,14 +66,15 @@ fn an_unsettled_restore_is_reconciled_without_repeating_file_writes() {
     fs::write(&file, "edited").unwrap();
     let db = project.open("journal");
     let writer = ConcurrentWriter {
-        db: db.clone(),
+        db: Arc::clone(&db),
         session_id: id,
         file: file.clone(),
     };
-    let env = SessionEnv::new(Arc::new(writer), db.objects().clone());
+    let env = SessionEnv::new(Arc::new(writer), Arc::<FsObjectStore>::clone(db.objects()));
     let mut competing = Session::open(env, id).unwrap();
-    let Err(Error::Unsettled {
+    let Err(CheckpointsError::Unsettled {
         operation,
+        restore: None,
         source: SessionError::HeadMoved { .. },
     }) = host.restore(&mut competing, cut.checkpoint.id)
     else {

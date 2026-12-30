@@ -14,10 +14,10 @@ use verona_protocol::event::{
 };
 use verona_provider::error::ProviderError;
 use verona_provider::event::{self, DecodedResponse, Delta, ProviderEvent};
-use verona_provider::request::ReasoningEffort;
 
 use crate::r#loop::InvocationFailure;
 use crate::prepare::PreparedInvocation;
+use verona_types::error::ErrorChain;
 
 /// The live channel for one loop. A slow subscriber can recover the complete
 /// or partial output from the invocation record after a lag notification.
@@ -50,36 +50,30 @@ impl InvocationEvents {
     pub(crate) fn preview(&self, session: &crate::session::Session, event: Ephemeral) {
         let preview: ClientEvent = EphemeralEvent::new(session.id(), event).into();
         if session.notices.receiver_count() != 0 {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the send fails only when nobody listens any more"
+            )]
             let _ = session.notices.send(crate::api::Notice::Preview {
                 at: session.head(),
                 event: std::sync::Arc::new(preview.clone()),
             });
         }
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the send fails only when nobody listens"
+        )]
         let _ = self.0.send(preview);
-    }
-
-    pub(crate) fn role_error(
-        &self,
-        session: &crate::session::Session,
-        error: &crate::roles::RoleError,
-    ) {
-        self.preview(
-            session,
-            Ephemeral::Error {
-                error: ErrorInfo::new(ErrorKind::RoleResolution, error.to_string()),
-            },
-        );
     }
 
     pub(crate) fn durable(&self, row: &RawEvent, build: impl FnOnce() -> Durable) {
         if self.0.receiver_count() != 0 {
-            let event = DurableEvent::new(
-                row.session_id,
-                row.seq,
-                row.id,
-                row.recorded_at.as_millis(),
-                build(),
-            );
+            let event =
+                DurableEvent::new(row.session_id, row.seq, row.id, row.recorded_at, build());
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the send fails only when nobody listens any more"
+            )]
             let _ = self.0.send(event.into());
         }
     }
@@ -93,15 +87,15 @@ fn live_update(
     Some(match event {
         ProviderEvent::BlockStart { index, block } => Ephemeral::BlockStarted {
             invocation,
-            index: (*index).try_into().ok()?,
+            index: *index,
             part: output_part(block),
         },
         ProviderEvent::BlockStop { index } => Ephemeral::BlockStopped {
             invocation,
-            index: (*index).try_into().ok()?,
+            index: *index,
         },
         ProviderEvent::BlockDelta { index, delta } => {
-            let index = (*index).try_into().ok()?;
+            let index = *index;
             match delta {
                 Delta::Text { text } => Ephemeral::TextDelta {
                     invocation,
@@ -135,6 +129,7 @@ fn live_update(
         },
         ProviderEvent::ResponseStart { .. }
         | ProviderEvent::ReasoningMetadata { .. }
+        | ProviderEvent::TextMetadata { .. }
         | ProviderEvent::Stop { .. }
         | ProviderEvent::Passthrough(_) => return None,
     })
@@ -153,18 +148,10 @@ pub(crate) fn started(
     Durable::InvocationStarted {
         invocation: prepared.input.invocation_id,
         attempt,
-        role: resolution.role.to_string(),
-        provider: resolution.provider.to_string(),
-        model: prepared.lowered.model.to_string(),
-        effort: effort.map(|effort| match effort {
-            ReasoningEffort::None => Effort::None,
-            ReasoningEffort::Minimal => Effort::Minimal,
-            ReasoningEffort::Low => Effort::Low,
-            ReasoningEffort::Medium => Effort::Medium,
-            ReasoningEffort::High => Effort::High,
-            ReasoningEffort::Xhigh => Effort::Xhigh,
-            ReasoningEffort::Max => Effort::Max,
-        }),
+        role: resolution.role.clone(),
+        provider: resolution.provider.clone(),
+        model: prepared.lowered.model.clone(),
+        effort: effort.map(Effort::from),
     }
 }
 
@@ -204,11 +191,14 @@ pub(crate) fn completed(stop: &event::StopReason) -> InvocationOutcome {
 }
 
 pub(crate) fn failure_info(failure: &InvocationFailure) -> ErrorInfo {
-    if matches!(failure, InvocationFailure::ToolTimeout) {
+    if matches!(
+        failure,
+        InvocationFailure::ToolTimeout | InvocationFailure::SearchWithdrawn
+    ) {
         return ErrorInfo::new(ErrorKind::Internal, failure.to_string());
     }
-    let mut info = ErrorInfo::new(ErrorKind::Provider, failure.to_string());
-    if let InvocationFailure::Provider(provider) = failure {
+    let mut info = ErrorInfo::new(ErrorKind::Provider, ErrorChain::new(failure).to_string());
+    if let Some(provider) = failure.provider_error() {
         let mut cause = provider;
         while let ProviderError::StreamInterrupted { cause: inner, .. } = cause {
             cause = inner;
@@ -221,9 +211,9 @@ pub(crate) fn failure_info(failure: &InvocationFailure) -> ErrorInfo {
             ProviderError::Overloaded { .. } => ErrorKind::Overloaded,
             ProviderError::InvalidRequest(_) => ErrorKind::InvalidRequest,
             ProviderError::ContextTooLong(_) => ErrorKind::ContextTooLong,
-            ProviderError::Network(_) => ErrorKind::Network,
+            ProviderError::Network { .. } => ErrorKind::Network,
             ProviderError::Cancelled
-            | ProviderError::Server(_)
+            | ProviderError::Server { .. }
             | ProviderError::StreamInterrupted { .. } => ErrorKind::Provider,
         };
         info.request_id = cause.detail().and_then(|detail| detail.request_id.clone());
@@ -255,8 +245,8 @@ fn output_part(block: &ContentBlock) -> OutputPart {
             redacted: reasoning.encrypted.is_some(),
         },
         ContentBlock::ToolCall(call) => OutputPart::ToolCall {
-            call: call.id.clone().into(),
-            tool: call.name.clone(),
+            call: call.id.clone(),
+            tool: call.name.to_string(),
             arguments: call.arguments.clone(),
         },
         other => OutputPart::Other {

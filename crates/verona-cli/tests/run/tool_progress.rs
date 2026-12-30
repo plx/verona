@@ -46,7 +46,7 @@ async fn live_progress_precedes_the_result_and_interrupt_reaps_descendants() {
             .await;
         let question = &approval["params"]["pending"][0];
         assert_eq!(question["tool"], "shell");
-        assert!(!f.0.join("ready").exists());
+        assert!(!f.root.join("ready").exists());
         client
             .send(
                 5,
@@ -75,7 +75,7 @@ async fn live_progress_precedes_the_result_and_interrupt_reaps_descendants() {
         assert_eq!(frame["event"]["progress"], 0.0);
         assert_eq!(frame["event"]["total"], 1.0);
         timeout(DEADLINE, async {
-            while !f.0.join("ready").exists() {
+            while !f.root.join("ready").exists() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
@@ -90,7 +90,7 @@ async fn live_progress_precedes_the_result_and_interrupt_reaps_descendants() {
                 )
                 .await;
         } else {
-            fs::write(f.0.join("release"), []).unwrap();
+            fs::write(f.root.join("release"), []).unwrap();
         }
         let mut updates = Vec::new();
         let done = client
@@ -108,13 +108,13 @@ async fn live_progress_precedes_the_result_and_interrupt_reaps_descendants() {
         if interrupt {
             assert_eq!(updates, Vec::<f64>::new());
             assert_eq!(end["status"]["kind"], "cancelled");
-            fs::write(f.0.join("release"), []).unwrap();
+            fs::write(f.root.join("release"), []).unwrap();
             tokio::time::sleep(Duration::from_millis(500)).await;
-            assert!(!f.0.join("survived").exists());
+            assert!(!f.root.join("survived").exists());
         } else {
             assert_eq!(updates, vec![1.0]);
             assert_eq!(end["status"]["kind"], "succeeded");
-            assert!(f.0.join("survived").is_file());
+            assert!(f.root.join("survived").is_file());
             client
                 .until(|frame| frame["params"]["event"]["type"] == "invocation_finished")
                 .await;

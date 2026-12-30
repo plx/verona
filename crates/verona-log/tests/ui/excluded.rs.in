@@ -1,0 +1,27 @@
+//! These values are excluded even with every integration enabled (#1061).
+
+use __FACADE__::{Context, render_as};
+use verona_model::id::{EntryId, ObjectRef};
+use verona_types::secret::Secret;
+
+fn main() {
+    let ctx = Context::strict();
+    let foreign = "not a number".parse::<u32>().unwrap_err();
+    let _ = foreign.to_string();
+    if false {
+        let _ = __FACADE__::ProviderLabel("custom"); //~ E0423 contains private fields
+        let _ = __FACADE__::ModelLabel("custom"); //~ E0423 contains private fields
+        let _ = render_as!(ctx, foreign); //~ E0277 approved logging representation
+        let _ = render_as!(ctx, EntryId::from_uuid(uuid::Uuid::nil())); //~ E0277 approved logging representation
+        let _ = render_as!(ctx, ObjectRef::of(b"fixture")); //~ E0277 approved logging representation
+        let secret = Secret::new("fixture");
+        __FACADE__::info!("omitted"; sensitive!(secret)); //~ E0277 approved logging representation
+        let _ = render_as!(ctx, secret); //~ E0277 approved logging representation
+        let _ = render_as!(ctx, http::HeaderName::from_static("x-fixture")); //~ E0277 approved logging representation
+        let _ = render_as!(ctx, http::HeaderValue::from_static("fixture")); //~ E0277 approved logging representation
+        let _ = render_as!(ctx, http::Uri::from_static("/fixture")); //~ E0277 approved logging representation
+        let _ = render_as!(ctx, http::Request::new(())); //~ E0277 approved logging representation
+        let _ = render_as!(ctx, url::Url::parse("https://example.invalid").unwrap()); //~ E0277 approved logging representation
+        let _ = render_as!(ctx, serde_json::Value::Null); //~ E0277 approved logging representation
+    }
+}

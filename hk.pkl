@@ -6,6 +6,12 @@ amends "hk:/Config.pkl"
 import "hk:/Builtins.pkl"
 
 local rust_inputs = List("**/*.rs", "**/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "clippy.toml")
+local coherence_inputs = rust_inputs + List(
+  "**/AGENTS.md", "**/CLAUDE.md", "**/GLOSSARY.md", "**/REVIEW.md",
+  "crates/verona-core/tests/conventions/**", "hk.pkl", "justfile",
+  ".github/scripts/coherence.sh", ".github/scripts/conventions-diff.sh",
+  ".github/workflows/ci.yml"
+)
 
 // Both Rust steps run once for the whole workspace, rather than once per
 // crate as the cargo builtins do.
@@ -15,11 +21,46 @@ local fmt: Step = new {
   fix = "cargo fmt --all"
 }
 
+// Resolve bans and exercise the protected and rejected consumers with
+// the same feature sets that just and CI use.
+local clippy_check = "bash .github/scripts/clippy.sh --quiet"
+
 local clippy: Step = new {
-  glob = rust_inputs
-  check = "cargo clippy --workspace --all-targets --quiet -- -D warnings"
-  // Apply clippy's automatic fixes, then fail on anything it could not fix.
-  fix = "cargo clippy --workspace --all-targets --fix --allow-dirty --allow-staged --quiet && cargo clippy --workspace --all-targets --quiet -- -D warnings"
+  glob = rust_inputs + List(
+    ".github/scripts/clippy.sh", ".github/scripts/clippy-feature-subsets.sh",
+    ".github/scripts/test-logging-lints.py", "hk.pkl", "justfile", ".github/workflows/ci.yml"
+  )
+  shell = "bash -o errexit -o pipefail -c"
+  check = clippy_check
+  // Fix the workspace and cloud transports, then check all feature sets.
+  fix = """
+    cargo clippy --workspace --all-targets --fix --allow-dirty --allow-staged --quiet
+    cargo clippy -p verona-provider-cloud --all-features --all-targets --fix --allow-dirty --allow-staged --quiet
+    \(clippy_check)
+    """
+}
+
+// Isolated logging builds belong in checks and pre-push, outside pre-commit.
+local logging_tests: Step = new {
+  glob = rust_inputs + List(
+    "crates/verona-log/tests/ui/**", ".github/scripts/logging-tests.sh",
+    "hk.pkl", "justfile", ".github/workflows/ci.yml"
+  )
+  check = "bash .github/scripts/logging-tests.sh"
+  exclusive = true
+}
+
+// Optimized builds are expensive. Run on changes to the profile settings,
+// feature gates, diagnostic path or its checks, and with hk check --all.
+local logging_profiles: Step = new {
+  glob = List(
+    "**/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config*",
+    "crates/verona-log*/src/**", "crates/verona-telemetry/src/**",
+    "crates/verona-cli/src/**", ".github/scripts/test-logging-profiles.py",
+    "hk.pkl", "justfile", ".github/workflows/ci.yml", ".github/workflows/release-checks.yml"
+  )
+  check = "python3 -B .github/scripts/test-logging-profiles.py"
+  exclusive = true
 }
 
 // Top-level steps define the check, fix and pre-commit hooks. pre-commit
@@ -42,14 +83,32 @@ steps {
 }
 
 hooks {
+  // Keep the targeted Cargo run out of the shared pre-commit and fix steps.
+  ["check"] {
+    steps {
+      ["logging-tests"] = logging_tests
+      ["logging-profiles"] = logging_profiles
+      ["coherence"] {
+        glob = coherence_inputs
+        check = "bash .github/scripts/coherence.sh"
+        exclusive = true
+      }
+    }
+  }
+
   // Heavier checks that run before code leaves the machine.
   ["pre-push"] {
     steps {
       ["cargo-fmt"] = fmt
       ["cargo-clippy"] = clippy
+      ["logging-tests"] = logging_tests
+      ["logging-profiles"] = logging_profiles
       ["cargo-test"] {
-        glob = rust_inputs
-        check = "cargo test --workspace --quiet"
+        // hk may omit deleted paths. Always check ownership on push,
+        // including a change that only removes a crate's REVIEW.md.
+        check = new Command {
+          argv = List("bash", ".github/scripts/coherence.sh", "push") + rust_inputs + List("--", "{{files}}")
+        }
         exclusive = true
       }
     }

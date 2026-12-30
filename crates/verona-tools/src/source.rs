@@ -15,7 +15,7 @@ use verona_catalog::family::ModelFamily;
 use crate::{
     context::ToolContext,
     meta::ToolMeta,
-    registry::{RegistryError, ToolOrigin, ToolRegistry, validate_namespace},
+    registry::{RegistryError, ToolOrigin, ToolRegistry},
     result::{ToolError, ToolResult},
     tool::{Tool, ToolDefinition, ToolVariant},
 };
@@ -87,7 +87,11 @@ pub trait ToolSource: Send + Sync {
 #[async_trait]
 impl ToolSource for ToolRegistry {
     async fn list(&self) -> Result<Vec<ToolDefinition>, ToolError> {
-        Ok(self.definitions())
+        // Re-exporting would lose the pinned implementation and mode.
+        Ok(self
+            .iter_without_modes()
+            .map(|entry| entry.definition().clone())
+            .collect())
     }
 
     async fn call(
@@ -96,6 +100,14 @@ impl ToolSource for ToolRegistry {
         ctx: &ToolContext,
         args: Value,
     ) -> Result<ToolResult, ToolError> {
+        if self
+            .get(name)
+            .is_some_and(|entry| entry.native_mode().is_some())
+        {
+            return Err(ToolError::failed(
+                "a native mode requires its own registered binding",
+            ));
+        }
         self.try_call(name, ctx, args).await
     }
 }
@@ -162,7 +174,7 @@ impl Mounted {
             }
             let tool = SourceTool {
                 definition,
-                source: self.source.clone(),
+                source: Arc::clone(&self.source),
             };
             staged.insert(origin.clone(), Arc::new(tool), Some(self.trust))?;
         }
@@ -184,9 +196,7 @@ impl ToolRegistry {
         if self.sources.contains_key(&origin) {
             return Err(SourceError::Attached(origin));
         }
-        if let Some(namespace) = origin.namespace() {
-            validate_namespace(namespace)?;
-        } else if trust == SourceTrust::Untrusted {
+        if origin == ToolOrigin::Builtin && trust == SourceTrust::Untrusted {
             return Err(SourceError::NamespaceRequired);
         }
         let mut mounted = Mounted {
@@ -295,7 +305,7 @@ impl Tool for SourceTool {
         self.definition.clone()
     }
     fn name(&self) -> &str {
-        &self.definition.name
+        self.definition.name.as_str()
     }
     fn description(&self) -> &str {
         &self.definition.description

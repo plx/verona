@@ -20,7 +20,11 @@ use verona_credentials::{
         mcp::{ClientMetadata, ServerMetadata, Target, TokenStore},
     },
 };
-use verona_tools::{context::ToolContext, source::ToolSource};
+use verona_tools::{
+    context::{ToolContext, test_operation_id},
+    source::ToolSource,
+};
+use verona_types::time::{ManualClock, Timestamp};
 use wiremock::{
     Mock, MockServer, Request, ResponseTemplate,
     matchers::{method, path},
@@ -34,7 +38,7 @@ fn form(bytes: &[u8]) -> BTreeMap<String, String> {
 }
 
 struct Host {
-    _home: tempfile::TempDir,
+    home: tempfile::TempDir,
     store: TokenStore,
     client: ClientMetadata,
     server: ServerMetadata,
@@ -46,7 +50,7 @@ impl Host {
         let home = tempfile::tempdir().expect("isolated test home");
         let store = CredentialStore::simulated(&StorageLayout::under_home(home.path()));
         Self {
-            _home: home,
+            home,
             store: TokenStore::new(&store),
             client: ClientMetadata::new(CLIENT, "Verona").expect("client identity"),
             server: serde_json::from_value(json!({
@@ -152,6 +156,10 @@ async fn resource(web: &MockServer, revoked: Arc<AtomicBool>, rejected: Arc<Atom
     }).mount(web).await;
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a plain blocking client plays the browser, on a thread whose requests are bounded by LIMIT"
+)]
 fn browser(prompts: Arc<AtomicUsize>) -> impl Fn(&Url) -> Result<(), OAuthError> {
     move |url| {
         prompts.fetch_add(1, Ordering::SeqCst);
@@ -182,19 +190,19 @@ async fn approved_remote_source_signs_in_reuses_the_grant_and_reauthorizes_a_rej
     let prompts = Arc::new(AtomicUsize::new(0));
     let rejected = Arc::new(AtomicUsize::new(0));
     let revoked = Arc::new(AtomicBool::new(false));
-    resource(&web, revoked.clone(), rejected.clone()).await;
+    resource(&web, Arc::clone(&revoked), Arc::clone(&rejected)).await;
 
     let first = McpSource::connect(
-        host.endpoint(browser(prompts.clone())),
+        host.endpoint(browser(Arc::clone(&prompts))),
         Lifecycle::Discover,
         LIMIT,
     )
     .await
     .unwrap();
-    assert_eq!(first.list().await.unwrap()[0].name, "probe");
+    assert_eq!(first.list().await.unwrap()[0].name.as_str(), "probe");
     first.shutdown().await;
     let second = McpSource::connect(
-        host.endpoint(browser(prompts.clone())),
+        host.endpoint(browser(Arc::clone(&prompts))),
         Lifecycle::Discover,
         LIMIT,
     )
@@ -203,7 +211,7 @@ async fn approved_remote_source_signs_in_reuses_the_grant_and_reauthorizes_a_rej
     assert_eq!(prompts.load(Ordering::SeqCst), 1);
     revoked.store(true, Ordering::SeqCst);
     let response = second
-        .call("probe", &ToolContext::new("probe"), json!({}))
+        .call("probe", &ToolContext::new(test_operation_id(1)), json!({}))
         .await
         .unwrap();
     assert_eq!(response.joined_text(), "received");
@@ -225,16 +233,76 @@ async fn noninteractive_host_can_decline_presentation_without_dispatching_a_bear
         .expect(1)
         .mount(&web)
         .await;
-    let host = Host::new(&web.uri(), &web.uri());
+    let mut host = Host::new(&web.uri(), &web.uri());
+    host.url.set_query(Some("token=QUERY-SENTINEL"));
     let endpoint = host.endpoint(|_| Err(OAuthError::Presentation));
+    let error = McpSource::connect(endpoint, Lifecycle::Discover, LIMIT)
+        .await
+        .unwrap_err();
+    let text = error.to_string();
     assert!(
-        McpSource::connect(endpoint, Lifecycle::Discover, LIMIT)
-            .await
-            .is_err()
+        text.contains(
+            "OAuth authorization failed: could not present OAuth authorization instructions"
+        ),
+        "{text}"
     );
+    assert!(!format!("{text} {error:?}").contains("SENTINEL"), "{text}");
     let requests = web.received_requests().await.unwrap();
     assert_eq!(requests.len(), 1);
     assert!(requests[0].headers.get("authorization").is_none());
+}
+
+#[tokio::test]
+async fn a_stored_grant_that_cannot_be_used_says_why_without_a_path() {
+    let web = MockServer::start().await;
+    let issuer = issuer(&format!("{}/mcp", web.uri()), &["tools"]).await;
+    resource(&web, Arc::default(), Arc::default()).await;
+    let mut host = Host::new(&issuer.uri(), &web.uri());
+    let clock = Arc::new(ManualClock::new(Timestamp::from_millis(0)));
+    host.store = host.store.with_clock(Arc::<ManualClock>::clone(&clock));
+    let source = McpSource::connect(
+        host.endpoint(browser(Arc::default())),
+        Lifecycle::Discover,
+        LIMIT,
+    )
+    .await
+    .unwrap();
+    source.shutdown().await;
+
+    // The token has expired, and a file takes the place of the directory with
+    // the lock that a refresh needs.
+    clock.advance(Duration::from_secs(7200));
+    let directory = StorageLayout::under_home(host.home.path())
+        .data_dir()
+        .join("mcp-grants");
+    std::fs::remove_dir_all(&directory).unwrap();
+    std::fs::write(&directory, "").unwrap();
+    let endpoint = host.endpoint(|_| Err(OAuthError::Presentation));
+    let error = McpSource::connect(endpoint, Lifecycle::Discover, LIMIT)
+        .await
+        .unwrap_err();
+    let text = error.to_string();
+    let expected = "could not load the stored grant: cannot access private credential storage: ";
+    assert!(text.contains(expected), "{text}");
+    let home = host.home.path().to_str().unwrap();
+    assert!(!format!("{text} {error:?}").contains(home), "{text}");
+}
+
+#[tokio::test]
+async fn an_unreachable_authorized_server_is_named_without_its_path_or_query() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let mut host = Host::new("https://identity.example", &origin);
+    host.url = Url::parse(&format!("{origin}/PATH-SENTINEL?token=QUERY-SENTINEL")).unwrap();
+    let endpoint = host.endpoint(|_| Err(OAuthError::Presentation));
+    let error = McpSource::connect(endpoint, Lifecycle::Discover, LIMIT)
+        .await
+        .unwrap_err();
+    let text = error.to_string();
+    assert!(text.contains(&format!("({origin}/)")), "{text}");
+    assert!(text.contains("Connection refused"), "{text}");
+    assert!(!format!("{text} {error:?}").contains("SENTINEL"), "{text}");
 }
 
 #[tokio::test]
@@ -271,6 +339,27 @@ async fn published_resource_metadata_must_resolve_to_the_host_approved_issuer() 
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn a_failed_discovery_leaves_out_the_url_and_the_answer() {
+    let web = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "resource": "https://ANSWER-SENTINEL.example", "authorization_servers": []
+        })))
+        .mount(&web)
+        .await;
+    let url = Url::parse(&format!("{}/PATH-SENTINEL?token=SENTINEL", web.uri())).unwrap();
+    let target = Target::new(&web.uri(), url.as_str()).unwrap();
+    let document = format!("{}/document/PATH-SENTINEL", web.uri());
+    let challenge = format!("Bearer resource_metadata=\"{document}\"");
+    let error = crate::authorization::discover(&url, &target, Some(&challenge))
+        .await
+        .unwrap_err();
+    let text = error.to_string();
+    assert_eq!(text, "MCP authorization metadata discovery failed");
+    assert!(!format!("{error:?}").contains("SENTINEL"), "{error:?}");
 }
 
 #[test]
@@ -328,7 +417,7 @@ async fn a_second_unauthorized_response_stops_without_a_second_login_or_replay()
     let prompts = Arc::new(AtomicUsize::new(0));
     assert!(
         McpSource::connect(
-            host.endpoint(browser(prompts.clone())),
+            host.endpoint(browser(Arc::clone(&prompts))),
             Lifecycle::Discover,
             LIMIT
         )
@@ -380,7 +469,7 @@ async fn concurrent_challenges_reuse_only_a_grant_with_all_required_scopes() {
         let issuer = issuer("https://resource.example/mcp", expected_requests).await;
         let host = Host::new(&issuer.uri(), resource);
         let Endpoint::AuthorizedHttp(endpoint) = host.endpoint(browser(Arc::default())) else {
-            unreachable!("authorized endpoint fixture")
+            panic!("authorized endpoint fixture")
         };
         let both_in_flight = Barrier::new(2);
         let first_replayed = Notify::new();

@@ -4,7 +4,7 @@ pub mod mcp;
 
 use crate::{
     claude,
-    command::{self, Command, RenderedCommand},
+    command::{self, Command, CommandName, RenderedCommand, is_name, without_slash},
     discover::{self, LocatedCommand, Origin},
 };
 use serde::{Deserialize, Serialize};
@@ -14,7 +14,9 @@ use std::{
     sync::Arc,
 };
 use thiserror::Error;
-use verona_config::paths::StorageLayout;
+use verona_config::{boundary::DiscoveryGate, paths::StorageLayout};
+use verona_tools::result::ToolError;
+use verona_types::{ConfigRoot, ToolNamespace, error::ErrorChain, tool_name::NAMESPACE_SEPARATOR};
 
 /// Provenance of the command shown in a client.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,7 +44,7 @@ pub enum Source {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommandInfo {
     /// Name without the leading slash.
-    pub name: String,
+    pub name: CommandName,
     /// User-facing purpose.
     pub description: String,
     /// Optional display hint for positional arguments.
@@ -58,7 +60,11 @@ pub struct CommandInfo {
 enum Handler {
     Help,
     Template(Box<Command>),
-    Mcp { arguments: Vec<mcp::Argument> },
+    Mcp {
+        server: String,
+        prompt: String,
+        arguments: Vec<mcp::Argument>,
+    },
 }
 
 #[derive(Debug)]
@@ -69,7 +75,7 @@ struct Entry {
 
 /// The result of invoking a slash command. A host displays help, runs a
 /// rendered command in its session, or presents the ordered MCP messages.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Invocation {
     /// The built-in /help command lists the same active namespace as the client.
@@ -88,7 +94,7 @@ pub enum Invocation {
 
 /// A registration or invocation failed.
 #[derive(Debug, Error)]
-pub enum Error {
+pub enum RegistryError {
     /// No active command has this name.
     #[error("unknown command /{0}")]
     Unknown(String),
@@ -97,14 +103,14 @@ pub enum Error {
     Invalid(String),
     /// A command could not render its goal.
     #[error(transparent)]
-    Render(#[from] command::Error),
+    Render(#[from] command::CommandError),
     /// An MCP server rejected the prompt or the connection failed.
-    #[error("MCP prompt {name}: {reason}")]
+    #[error("MCP prompt {name}")]
     Mcp {
         /// Qualified invocation name.
         name: String,
         /// Server or transport error.
-        reason: String,
+        source: ToolError,
     },
 }
 
@@ -112,7 +118,7 @@ pub enum Error {
 /// multiple files, the first registered wins. All sources remain inspectable.
 #[derive(Debug)]
 pub struct Registry {
-    entries: BTreeMap<String, Entry>,
+    entries: BTreeMap<CommandName, Entry>,
     clients: BTreeMap<String, Arc<dyn mcp::PromptClient>>,
 }
 
@@ -132,7 +138,7 @@ impl Registry {
         };
         registry.insert(
             CommandInfo {
-                name: "help".into(),
+                name: CommandName::help(),
                 description: "List available slash commands.".into(),
                 argument_hint: None,
                 source: Source::Builtin,
@@ -148,20 +154,20 @@ impl Registry {
     /// # Errors
     ///
     /// Rejects a collision with a connected MCP server’s qualified name.
-    pub fn register_file(&mut self, located: LocatedCommand) -> Result<(), Error> {
+    pub fn register_file(&mut self, located: LocatedCommand) -> Result<(), RegistryError> {
         let command = located.command;
         if self
             .entries
             .get(command.name())
             .is_some_and(|entry| matches!(entry.handler, Handler::Mcp { .. }))
         {
-            return Err(Error::Invalid(format!(
+            return Err(RegistryError::Invalid(format!(
                 "conflicting slash command /{}",
                 command.name()
             )));
         }
         let info = CommandInfo {
-            name: command.name().into(),
+            name: command.name().clone(),
             description: command.metadata().description.clone(),
             argument_hint: command.metadata().argument_hint.clone(),
             source: Source::File {
@@ -196,29 +202,40 @@ impl Registry {
         server: &str,
         prompts: Vec<mcp::Prompt>,
         client: Arc<dyn mcp::PromptClient>,
-    ) -> Result<(), Error> {
-        if !valid_part(server) {
-            return Err(Error::Invalid(format!(
+    ) -> Result<(), RegistryError> {
+        // Keep the command registry's diagnostic for invalid server names.
+        let Ok(namespace) = ToolNamespace::new(server) else {
+            return Err(RegistryError::Invalid(format!(
                 "invalid MCP server name {server:?}"
             )));
-        }
+        };
         let mut pending = BTreeMap::new();
         for prompt in prompts {
             let mut arg_names = BTreeSet::new();
-            if !valid_part(&prompt.name)
+            if !valid_prompt_name(&prompt.name)
                 || prompt
                     .arguments
                     .iter()
                     .any(|a| a.name.trim().is_empty() || !arg_names.insert(&a.name))
             {
-                return Err(Error::Invalid(format!(
+                return Err(RegistryError::Invalid(format!(
                     "invalid MCP prompt or argument name on {server}: {:?}",
                     prompt.name
                 )));
             }
-            let name = format!("mcp__{server}__{}", prompt.name);
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "valid_prompt_name has already ruled out what a command name may not contain, so this cannot fail"
+            )]
+            let name = CommandName::new(format!("{}{}", namespace.mcp_prefix(), prompt.name))
+                .map_err(|_| {
+                    RegistryError::Invalid(format!(
+                        "invalid MCP prompt name on {server}: {:?}",
+                        prompt.name
+                    ))
+                })?;
             if pending.contains_key(&name) || self.entries.get(&name).is_some_and(|e| !matches!(&e.info.source, Source::Mcp {server: current,..} if current == server)) {
-                return Err(Error::Invalid(format!("conflicting slash command /{name}")));
+                return Err(RegistryError::Invalid(format!("conflicting slash command /{name}")));
             }
             let hint = prompt
                 .arguments
@@ -238,7 +255,7 @@ impl Registry {
                 argument_hint: (!hint.is_empty()).then_some(hint),
                 source: Source::Mcp {
                     server: server.to_owned(),
-                    prompt: prompt.name,
+                    prompt: prompt.name.clone(),
                 },
                 shadowed: Vec::new(),
             };
@@ -247,6 +264,8 @@ impl Registry {
                 Entry {
                     info,
                     handler: Handler::Mcp {
+                        server: server.to_owned(),
+                        prompt: prompt.name,
                         arguments: prompt.arguments,
                     },
                 },
@@ -265,10 +284,10 @@ impl Registry {
     }
 
     /// The active local definition a session can invoke as a scope template.
+    /// The name can include or omit the leading slash.
     #[must_use]
     pub fn template(&self, name: &str) -> Option<&Command> {
-        let key = name.strip_prefix('/').unwrap_or(name);
-        match &self.entries.get(key)?.handler {
+        match &self.entries.get(without_slash(name))?.handler {
             Handler::Template(command) => Some(command),
             _ => None,
         }
@@ -290,28 +309,29 @@ impl Registry {
         name: &str,
         args: &[String],
         input: &str,
-    ) -> Result<Invocation, Error> {
-        let name = name.strip_prefix('/').unwrap_or(name);
+    ) -> Result<Invocation, RegistryError> {
+        let name = without_slash(name);
         let entry = self
             .entries
             .get(name)
-            .ok_or_else(|| Error::Unknown(name.into()))?;
+            .ok_or_else(|| RegistryError::Unknown(name.into()))?;
         match &entry.handler {
             Handler::Help if args.is_empty() => Ok(Invocation::Help {
                 commands: self.list().cloned().collect(),
             }),
-            Handler::Help => Err(Error::Invalid("/help takes no arguments".into())),
+            Handler::Help => Err(RegistryError::Invalid("/help takes no arguments".into())),
             Handler::Template(command) => Ok(Invocation::Template(Box::new(
                 command.render_with_input(args, input)?,
             ))),
-            Handler::Mcp { arguments } => {
-                let Source::Mcp { server, prompt } = &entry.info.source else {
-                    unreachable!("MCP handler has MCP provenance")
-                };
+            Handler::Mcp {
+                server,
+                prompt,
+                arguments,
+            } => {
                 if args.len() > arguments.len()
                     || arguments.iter().skip(args.len()).any(|a| a.required)
                 {
-                    return Err(Error::Invalid(format!(
+                    return Err(RegistryError::Invalid(format!(
                         "invalid arguments for /{name}: {}",
                         entry
                             .info
@@ -329,9 +349,9 @@ impl Registry {
                     self.clients[server]
                         .get(prompt, values)
                         .await
-                        .map_err(|reason| Error::Mcp {
+                        .map_err(|source| RegistryError::Mcp {
                             name: name.into(),
-                            reason,
+                            source,
                         })?;
                 Ok(Invocation::Mcp { messages })
             }
@@ -339,11 +359,9 @@ impl Registry {
     }
 }
 
-fn valid_part(s: &str) -> bool {
-    !s.is_empty()
-        && !s.contains("__")
-        && !s.contains(['/', '\\'])
-        && !s.chars().any(|c| c.is_control() || c.is_whitespace())
+/// Prompt names follow command rules and cannot contain the namespace separator.
+fn valid_prompt_name(s: &str) -> bool {
+    is_name(s) && !s.contains(NAMESPACE_SEPARATOR)
 }
 
 /// Discovers active local commands and returns per-file diagnostics. Within each
@@ -351,20 +369,26 @@ fn valid_part(s: &str) -> bool {
 #[must_use]
 pub fn discover_local(
     layout: &StorageLayout,
-    project: &Path,
+    project: &ConfigRoot,
     claude: Option<(Option<&Path>, &claude::Sources)>,
+    gate: &DiscoveryGate<'_>,
 ) -> (Registry, Vec<String>) {
-    let native = discover::discover(layout, project);
+    let native = discover::discover(layout, project, gate);
     let mut files = native.commands;
     let mut issues = native
         .problems
         .into_iter()
-        .map(|p| p.to_string())
+        .map(|p| ErrorChain::new(&p).to_string())
         .collect::<Vec<_>>();
     if let Some((personal, sources)) = claude {
-        let imported = claude::discover_commands(project, personal, sources);
+        let imported = claude::discover_commands(project, personal, sources, gate);
         files.extend(imported.definitions);
-        issues.extend(imported.problems.into_iter().map(|p| p.to_string()));
+        issues.extend(
+            imported
+                .problems
+                .into_iter()
+                .map(|p| ErrorChain::new(&p).to_string()),
+        );
         issues.extend(
             imported
                 .warnings
@@ -376,7 +400,7 @@ pub fn discover_local(
     let mut registry = Registry::new();
     for file in files {
         if let Err(problem) = registry.register_file(file) {
-            issues.push(problem.to_string());
+            issues.push(ErrorChain::new(&problem).to_string());
         }
     }
     (registry, issues)

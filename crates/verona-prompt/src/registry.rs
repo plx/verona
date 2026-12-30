@@ -15,6 +15,10 @@
 //! text produced an entry. Inside a template, other templates are named by
 //! their full registry id.
 
+mod profile;
+
+pub use profile::{ProfileError, ProfilePhase, ProfileTemplate, TemplateSource};
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
@@ -25,14 +29,14 @@ use minijinja::value::{Serde, Value};
 use serde::Serialize;
 
 use crate::template::{
-    Rendered, TemplateDigest, TemplateError, TemplateOrigin, TemplateRef, new_environment,
-    validate_id,
+    Rendered, TemplateDigest, TemplateError, TemplateId, TemplateOrigin, TemplateRef,
+    new_environment,
 };
 
 /// A template held by a [`TemplateRegistry`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegisteredTemplate {
-    id: String,
+    id: TemplateId,
     source: Arc<str>,
     digest: TemplateDigest,
     origin: TemplateOrigin,
@@ -41,7 +45,7 @@ pub struct RegisteredTemplate {
 impl RegisteredTemplate {
     /// The template's id.
     #[must_use]
-    pub fn id(&self) -> &str {
+    pub fn id(&self) -> &TemplateId {
         &self.id
     }
 
@@ -79,7 +83,7 @@ impl RegisteredTemplate {
 /// changed.
 #[derive(Debug, Clone, Default)]
 pub struct TemplateRegistry {
-    templates: Arc<BTreeMap<String, RegisteredTemplate>>,
+    templates: Arc<BTreeMap<TemplateId, RegisteredTemplate>>,
 }
 
 impl TemplateRegistry {
@@ -118,21 +122,34 @@ impl TemplateRegistry {
         source: impl Into<String>,
         origin: TemplateOrigin,
     ) -> Result<Option<RegisteredTemplate>, TemplateError> {
-        validate_id(id)?;
+        self.insert_id(TemplateId::new(id)?, source, origin)
+    }
+
+    /// Adds or replaces a template whose id has already been checked.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the source does not parse.
+    pub fn insert_id(
+        &mut self,
+        id: TemplateId,
+        source: impl Into<String>,
+        origin: TemplateOrigin,
+    ) -> Result<Option<RegisteredTemplate>, TemplateError> {
         let source: String = source.into();
         new_environment()
-            .add_template_owned(id.to_owned(), source.clone())
+            .add_template_owned(id.to_string(), source.clone())
             .map_err(|source| TemplateError::Syntax {
-                id: id.to_owned(),
+                id: id.to_string(),
                 source,
             })?;
         let template = RegisteredTemplate {
-            id: id.to_owned(),
+            id: id.clone(),
             digest: TemplateDigest::of(&source),
             source: source.into(),
             origin,
         };
-        Ok(Arc::make_mut(&mut self.templates).insert(id.to_owned(), template))
+        Ok(Arc::make_mut(&mut self.templates).insert(id, template))
     }
 
     /// Loads every file under `dir` as a template, replacing defaults with
@@ -145,9 +162,9 @@ impl TemplateRegistry {
     /// # Errors
     ///
     /// Fails if `dir` exists but is not a readable directory, if a file is
-    /// not UTF-8 or cannot be read, or if a file does not parse. Nothing is
-    /// changed when loading fails.
-    pub fn load_overrides(&mut self, dir: &Path) -> Result<Vec<String>, TemplateError> {
+    /// not UTF-8 or cannot be read, or if an id or template is invalid.
+    /// Nothing is changed when loading fails.
+    pub fn load_overrides(&mut self, dir: &Path) -> Result<Vec<TemplateId>, TemplateError> {
         match fs::metadata(dir) {
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(source) => {
@@ -175,7 +192,8 @@ impl TemplateRegistry {
                 path: path.clone(),
                 source,
             })?;
-            staged.insert(&id, source, TemplateOrigin::Override { path })?;
+            let id = TemplateId::new(id)?;
+            staged.insert_id(id.clone(), source, TemplateOrigin::Override { path })?;
             ids.push(id);
         }
         *self = staged;
@@ -195,8 +213,8 @@ impl TemplateRegistry {
     }
 
     /// Iterates over the registered ids in sorted order.
-    pub fn ids(&self) -> impl Iterator<Item = &str> {
-        self.templates.keys().map(String::as_str)
+    pub fn ids(&self) -> impl Iterator<Item = &TemplateId> {
+        self.templates.keys()
     }
 
     /// The number of registered templates.
@@ -234,7 +252,7 @@ impl TemplateRegistry {
 
         // Templates load lazily, so the loader sees exactly the templates
         // this render uses, root first.
-        let loaded = Arc::new(Mutex::new(Vec::<String>::new()));
+        let loaded = Arc::new(Mutex::new(Vec::<TemplateRef>::new()));
         let mut env = new_environment();
         let templates = Arc::clone(&self.templates);
         let record = Arc::clone(&loaded);
@@ -243,8 +261,8 @@ impl TemplateRegistry {
                 return Ok(None);
             };
             let mut record = record.lock().unwrap_or_else(PoisonError::into_inner);
-            if !record.iter().any(|seen| seen == name) {
-                record.push(name.to_owned());
+            if !record.iter().any(|seen| &seen.id == template.id()) {
+                record.push(template.template_ref());
             }
             Ok(Some(template.source().to_owned()))
         });
@@ -258,11 +276,10 @@ impl TemplateRegistry {
             .and_then(|template| template.render(Value::from(Serde(context))))
             .map_err(render_error)?;
 
-        let loaded = loaded.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut loaded = loaded.lock().unwrap_or_else(PoisonError::into_inner);
         let dependencies = loaded
-            .iter()
-            .filter(|name| name.as_str() != id)
-            .filter_map(|name| self.template_ref(name))
+            .drain(..)
+            .filter(|reference| reference.id != root.id)
             .collect();
         Ok(Rendered {
             text,
@@ -314,37 +331,26 @@ fn collect_files(
 mod tests {
     use super::*;
     use minijinja::{ErrorKind, context};
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// A scratch directory removed on drop.
-    struct ScratchDir(PathBuf);
+    struct ScratchDir(tempfile::TempDir);
 
     impl ScratchDir {
         fn new() -> Self {
-            static COUNTER: AtomicUsize = AtomicUsize::new(0);
-            let path = std::env::temp_dir().join(format!(
-                "verona-prompt-registry-{}-{}",
-                std::process::id(),
-                COUNTER.fetch_add(1, Ordering::Relaxed)
-            ));
-            let _ = fs::remove_dir_all(&path);
-            fs::create_dir_all(&path).expect("create scratch dir");
-            Self(path)
+            Self(tempfile::tempdir().expect("create scratch dir"))
+        }
+
+        fn path(&self) -> &Path {
+            self.0.path()
         }
 
         fn write(&self, rel: &str, text: &str) -> PathBuf {
-            let path = self.0.join(rel);
+            let path = self.path().join(rel);
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent).expect("create parent");
             }
             fs::write(&path, text).expect("write file");
             path
-        }
-    }
-
-    impl Drop for ScratchDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
 
@@ -367,7 +373,7 @@ mod tests {
             .render("greet.md", &context!(name => "Ada"))
             .expect("render");
         assert_eq!(rendered.text, "Hello Ada!\n");
-        assert_eq!(rendered.template.id, "greet.md");
+        assert_eq!(rendered.template.id.as_str(), "greet.md");
         assert_eq!(
             rendered.template.digest,
             TemplateDigest::of("Hello {{ name }}!\n")
@@ -397,6 +403,29 @@ mod tests {
         assert_eq!(
             rendered.dependencies,
             vec![registry.template_ref("system/rules.md").expect("rules")]
+        );
+        assert_eq!(rendered.dependencies[0].id.as_str(), "system/rules.md");
+        let recorded = serde_json::to_string(&rendered.dependencies).unwrap();
+        let loaded: Vec<TemplateRef> = serde_json::from_str(&recorded).unwrap();
+        assert_eq!(loaded, rendered.dependencies);
+    }
+
+    #[test]
+    fn repeated_includes_record_one_reference_in_first_load_order() {
+        let registry = TemplateRegistry::from_embedded([
+            ("root", "{% include 'z/outer' %}{% include 'a' %}"),
+            ("z/outer", "outer {% include 'a' %}"),
+            ("a", "inner"),
+        ])
+        .unwrap();
+        let rendered = registry.render("root", &context!()).unwrap();
+        assert_eq!(rendered.text, "outer innerinner");
+        assert_eq!(
+            rendered.dependencies,
+            [
+                registry.template_ref("z/outer").unwrap(),
+                registry.template_ref("a").unwrap()
+            ]
         );
     }
 
@@ -463,11 +492,16 @@ mod tests {
 
         let mut registry = defaults();
         let original = registry.template_ref("system/rules.md").expect("rules");
-        let ids = registry.load_overrides(&dir.0).expect("load");
-        assert_eq!(ids, vec!["extra.md", "system/rules.md"]);
+        let ids = registry.load_overrides(dir.path()).expect("load");
+        assert_eq!(
+            ids.iter().map(TemplateId::as_str).collect::<Vec<_>>(),
+            ["extra.md", "system/rules.md"]
+        );
         assert_eq!(registry.len(), 4);
 
         let rules_template = registry.get("system/rules.md").expect("rules");
+        assert_eq!(rules_template.id(), &ids[1]);
+        assert!(registry.ids().any(|id| id == &ids[0]));
         assert_eq!(
             rules_template.origin(),
             &TemplateOrigin::Override { path: rules }
@@ -482,6 +516,7 @@ mod tests {
             .render("system/base.md", &context!(model => "m2"))
             .expect("render");
         assert_eq!(rendered.text, "Be bold.\nModel: m2\n");
+        assert_eq!(rendered.dependencies, [rules_template.template_ref()]);
         assert_eq!(
             rendered.dependencies[0].digest,
             TemplateDigest::of("Be bold.\n")
@@ -500,9 +535,9 @@ mod tests {
         let dir = ScratchDir::new();
         let mut registry = defaults();
         let ids = registry
-            .load_overrides(&dir.0.join("does-not-exist"))
+            .load_overrides(&dir.path().join("does-not-exist"))
             .expect("load");
-        assert_eq!(ids, Vec::<String>::new());
+        assert_eq!(ids, Vec::<TemplateId>::new());
         assert_eq!(registry.len(), 3);
     }
 
@@ -512,8 +547,21 @@ mod tests {
         dir.write("a.md", "fine");
         dir.write("b.md", "{% for %}");
         let mut registry = defaults();
-        let err = registry.load_overrides(&dir.0).expect_err("syntax");
+        let err = registry.load_overrides(dir.path()).expect_err("syntax");
         assert!(matches!(&err, TemplateError::Syntax { id, .. } if id == "b.md"));
+        assert!(registry.get("a.md").is_none());
+        assert_eq!(registry.len(), 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_backslash_in_an_override_filename_rejects_the_whole_batch() {
+        let dir = ScratchDir::new();
+        dir.write("a.md", "fine");
+        dir.write("b\\rules.md", "invalid id");
+        let mut registry = defaults();
+        let err = registry.load_overrides(dir.path()).unwrap_err();
+        assert!(matches!(err, TemplateError::InvalidId { id, .. } if id == "b\\rules.md"));
         assert!(registry.get("a.md").is_none());
         assert_eq!(registry.len(), 3);
     }

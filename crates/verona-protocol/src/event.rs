@@ -43,6 +43,8 @@
 //! use serde_json::json;
 //! use verona_model::id::{IdGen, InvocationId, SequentialIdGen, Seq, SessionId};
 //! use verona_protocol::event::{ClientEvent, Durable, DurableEvent, Ephemeral, EphemeralEvent};
+//! use verona_types::BlockIndex;
+//! use verona_types::time::Timestamp;
 //!
 //! let ids = SequentialIdGen::new();
 //! let session: SessionId = ids.next_id();
@@ -50,7 +52,7 @@
 //!
 //! let delta = ClientEvent::from(EphemeralEvent::new(
 //!     session,
-//!     Ephemeral::TextDelta { invocation, index: 0, text: "Hi".into() },
+//!     Ephemeral::TextDelta { invocation, index: BlockIndex::FIRST, text: "Hi".into() },
 //! ));
 //! assert_eq!(delta.seq(), None);
 //! assert_eq!(
@@ -71,7 +73,7 @@
 //!     session,
 //!     Seq::new(7),
 //!     ids.next_id(),
-//!     1_765_000_000_000,
+//!     Timestamp::from_millis(1_765_000_000_000),
 //!     Durable::SessionResumed {},
 //! ));
 //! assert_eq!(resumed.seq(), Some(Seq::new(7)));
@@ -86,65 +88,13 @@ use serde_json::Value;
 use verona_model::id::{
     AttemptId, EventId, InvocationId, MessageId, OperationId, OutcomeId, ScopeId, Seq, SessionId,
 };
+use verona_model::scope::ClosureDisposition;
+use verona_types::{
+    BilledTokens, BlockIndex, MediaType, ModelId, ProviderId, ProviderRequestId, RoleId,
+    SummaryPartIndex, time::Timestamp,
+};
 
-use crate::command::{ApprovalAnswer, CommandId, Control, Effort, InputPart, RememberScope};
-
-/// Defines a string newtype for an id the protocol carries but does not
-/// generate, such as one a client or a provider chose.
-macro_rules! string_id {
-    ($(#[$meta:meta])* $name:ident) => {
-        $(#[$meta])*
-        #[cfg_attr(test, derive(ts_rs::TS))]
-        #[derive(
-            Debug,
-            Clone,
-            PartialEq,
-            Eq,
-            PartialOrd,
-            Ord,
-            Hash,
-            ::serde::Serialize,
-            ::serde::Deserialize,
-            ::schemars::JsonSchema,
-        )]
-        #[serde(transparent)]
-        pub struct $name(String);
-
-        impl $name {
-            /// An id with the given text.
-            #[must_use]
-            pub fn new(id: impl Into<String>) -> Self {
-                Self(id.into())
-            }
-
-            /// The id's text.
-            #[must_use]
-            pub fn as_str(&self) -> &str {
-                &self.0
-            }
-        }
-
-        impl ::std::fmt::Display for $name {
-            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-                f.write_str(&self.0)
-            }
-        }
-
-        impl From<&str> for $name {
-            fn from(id: &str) -> Self {
-                Self::new(id)
-            }
-        }
-
-        impl From<String> for $name {
-            fn from(id: String) -> Self {
-                Self(id)
-            }
-        }
-    };
-}
-
-pub(crate) use string_id;
+use crate::command::{ClientCommandId, Control, Effort, InputPart};
 
 /// JSON Schemas for the `verona-model` types that appear on the wire.
 ///
@@ -255,16 +205,57 @@ use model_schema::{
     OutcomeIdSchema, ScopeIdSchema, SeqSchema, SessionIdSchema,
 };
 
-string_id!(
-    /// The provider's id for one tool call, such as `toolu_01A…`. The model
-    /// uses it to match a result to its call.
-    ToolCallId
-);
+/// The provider's id for a call to a tool the harness runs, the same type
+/// that content blocks carry.
+pub use verona_types::ToolCallId;
 
-string_id!(
-    /// Identifies one approval request. The answer names the same id.
-    ApprovalId
-);
+/// The wire form of [`ToolCallId`]: a string, named `ToolCallId` in the JSON
+/// Schema and the TypeScript bindings.
+///
+/// `verona-types` takes no schema or TypeScript dependency, so a field of
+/// that type names this marker in `#[schemars(with = "...")]`, and in tests
+/// in `#[ts(as = "...")]`.
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "ToolCallId", type = "string"))]
+#[derive(Debug)]
+pub(crate) struct ToolCallIdSchema;
+
+impl JsonSchema for ToolCallIdSchema {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("ToolCallId")
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "string",
+            "description": "The provider's id for one tool call, such as `toolu_01A…`. The model\n\
+                uses it to match a result to its call.",
+        })
+    }
+}
+
+/// The id of one approval request, the same type that `verona-permissions`
+/// carries.
+pub use verona_types::ApprovalId;
+
+/// The wire form of [`ApprovalId`]: a string, named `ApprovalId` in the JSON
+/// Schema and the TypeScript bindings. A field uses it as a [`ToolCallId`]
+/// field uses [`ToolCallIdSchema`].
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "ApprovalId", type = "string"))]
+#[derive(Debug)]
+pub(crate) struct ApprovalIdSchema;
+
+impl JsonSchema for ApprovalIdSchema {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("ApprovalId")
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "string",
+            "description": "Identifies one approval request. The answer names the same id.",
+        })
+    }
+}
 
 /// One event a client receives: durable, ephemeral, or a rejected command.
 ///
@@ -350,7 +341,7 @@ impl From<Rejection> for ClientEvent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Rejection {
     /// The command.
-    pub command: CommandId,
+    pub command: ClientCommandId,
     /// The session the command named, if it named one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(as = "Option<String>"))]
@@ -363,7 +354,11 @@ pub struct Rejection {
 impl Rejection {
     /// A rejection of `command`, which named `session` if it named one.
     #[must_use]
-    pub const fn new(command: CommandId, session: Option<SessionId>, error: ErrorInfo) -> Self {
+    pub const fn new(
+        command: ClientCommandId,
+        session: Option<SessionId>,
+        error: ErrorInfo,
+    ) -> Self {
         Self {
             command,
             session,
@@ -394,11 +389,13 @@ pub struct DurableEvent {
     pub id: EventId,
     /// When the harness recorded the event, in milliseconds since the Unix
     /// epoch. Display only: order comes from `seq`.
-    pub recorded_at_ms: i64,
+    #[cfg_attr(test, ts(as = "i64"))]
+    #[schemars(with = "i64")]
+    pub recorded_at_ms: Timestamp,
     /// The client command that caused the event, when one did. A client
     /// matches its commands to their effects through it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub command: Option<CommandId>,
+    pub command: Option<ClientCommandId>,
     /// What happened.
     pub event: Durable,
 }
@@ -410,7 +407,7 @@ impl DurableEvent {
         session: SessionId,
         seq: Seq,
         id: EventId,
-        recorded_at_ms: i64,
+        recorded_at_ms: Timestamp,
         event: Durable,
     ) -> Self {
         Self {
@@ -425,7 +422,7 @@ impl DurableEvent {
 
     /// Records the client command that caused the event.
     #[must_use]
-    pub fn with_command(mut self, command: CommandId) -> Self {
+    pub fn with_command(mut self, command: ClientCommandId) -> Self {
         self.command = Some(command);
         self
     }
@@ -452,6 +449,12 @@ impl EphemeralEvent {
 }
 
 /// A recorded fact, as a client sees it. Tagged by `type`.
+///
+/// Approvals are not durable events. A client learns of pending approvals
+/// only from the active writer's `session/approvals` feed, and answers them
+/// with an `answer_approval` command. A replay shows no approval requests or
+/// answers, only their effect on each call: a denied call finishes with
+/// status `denied`.
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -520,11 +523,17 @@ pub enum Durable {
         #[schemars(with = "Option<AttemptIdSchema>")]
         attempt: Option<AttemptId>,
         /// The role the model serves, such as `main`.
-        role: String,
+        #[cfg_attr(test, ts(as = "String"))]
+        #[schemars(with = "String")]
+        role: RoleId,
         /// The provider, such as `anthropic`.
-        provider: String,
+        #[cfg_attr(test, ts(as = "String"))]
+        #[schemars(with = "String")]
+        provider: ProviderId,
         /// The model, as the provider names it.
-        model: String,
+        #[cfg_attr(test, ts(as = "String"))]
+        #[schemars(with = "String")]
+        model: ModelId,
         /// The reasoning effort asked of the model, if any.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<Effort>,
@@ -546,8 +555,8 @@ pub enum Durable {
         #[cfg_attr(test, ts(optional, as = "Option<_>"))]
         usage: Usage,
     },
-    /// The harness took up a tool call: it will check permissions, perhaps
-    /// ask for approval, and run it.
+    /// The harness took up a tool call, after its permission check and any
+    /// approval. A denied call finishes without running.
     ToolCallStarted {
         /// The operation that tracks the call.
         #[cfg_attr(test, ts(as = "String"))]
@@ -558,6 +567,8 @@ pub enum Durable {
         #[schemars(with = "InvocationIdSchema")]
         invocation: InvocationId,
         /// The provider's id for the call.
+        #[cfg_attr(test, ts(as = "ToolCallIdSchema"))]
+        #[schemars(with = "ToolCallIdSchema")]
         call: ToolCallId,
         /// The tool's full name.
         tool: String,
@@ -577,11 +588,6 @@ pub enum Durable {
         /// The result.
         result: ToolOutput,
     },
-    /// A tool call needs a person's approval. Answer it with an
-    /// `answer_approval` command.
-    ApprovalRequested(ApprovalRequest),
-    /// An approval request was settled.
-    ApprovalResolved(ApprovalResolution),
     /// A scope attempt opened: a goal the agent is now working on.
     ScopeEntered {
         /// The scope: the goal.
@@ -605,8 +611,10 @@ pub enum Durable {
         /// The goal's text.
         goal: String,
     },
-    /// A scope attempt closed. When a transition closes several attempts at
-    /// once, each closure is its own journal event and its own client event.
+    /// A scope attempt closed. Sent only when a context transition closes
+    /// exactly one attempt and opens none. A transition that closes several
+    /// attempts, or closes one and opens another, is one journal event and
+    /// sends no `scope_closed` or `scope_entered`.
     ScopeClosed {
         /// The attempt's scope.
         #[cfg_attr(test, ts(as = "String"))]
@@ -647,8 +655,6 @@ impl Durable {
             Self::InvocationFinished { .. } => "invocation_finished",
             Self::ToolCallStarted { .. } => "tool_call_started",
             Self::ToolCallFinished { .. } => "tool_call_finished",
-            Self::ApprovalRequested(_) => "approval_requested",
-            Self::ApprovalResolved(_) => "approval_resolved",
             Self::ScopeEntered { .. } => "scope_entered",
             Self::ScopeClosed { .. } => "scope_closed",
             Self::Notice(_) => "notice",
@@ -670,7 +676,9 @@ pub enum Ephemeral {
         #[schemars(with = "InvocationIdSchema")]
         invocation: InvocationId,
         /// The block's position in the finished output.
-        index: u32,
+        #[cfg_attr(test, ts(as = "u32"))]
+        #[schemars(with = "u32")]
+        index: BlockIndex,
         /// The block as it arrived.
         part: OutputPart,
     },
@@ -681,7 +689,9 @@ pub enum Ephemeral {
         #[schemars(with = "InvocationIdSchema")]
         invocation: InvocationId,
         /// The block's position in the finished output.
-        index: u32,
+        #[cfg_attr(test, ts(as = "u32"))]
+        #[schemars(with = "u32")]
+        index: BlockIndex,
     },
     /// A fragment of the JSON arguments for a tool call.
     ToolArgumentsDelta {
@@ -690,7 +700,9 @@ pub enum Ephemeral {
         #[schemars(with = "InvocationIdSchema")]
         invocation: InvocationId,
         /// The tool call's block.
-        index: u32,
+        #[cfg_attr(test, ts(as = "u32"))]
+        #[schemars(with = "u32")]
+        index: BlockIndex,
         /// The fragment, which can end in the middle of a JSON token.
         json: String,
     },
@@ -701,9 +713,13 @@ pub enum Ephemeral {
         #[schemars(with = "InvocationIdSchema")]
         invocation: InvocationId,
         /// The reasoning block.
-        index: u32,
+        #[cfg_attr(test, ts(as = "u32"))]
+        #[schemars(with = "u32")]
+        index: BlockIndex,
         /// The summary part in that block.
-        part: usize,
+        #[cfg_attr(test, ts(as = "usize"))]
+        #[schemars(with = "usize")]
+        part: SummaryPartIndex,
         /// The new text.
         text: String,
     },
@@ -715,7 +731,9 @@ pub enum Ephemeral {
         invocation: InvocationId,
         /// The output part the text extends: its index in the finished
         /// event's `output`.
-        index: u32,
+        #[cfg_attr(test, ts(as = "u32"))]
+        #[schemars(with = "u32")]
+        index: BlockIndex,
         /// The new text.
         text: String,
     },
@@ -727,7 +745,9 @@ pub enum Ephemeral {
         invocation: InvocationId,
         /// The output part the text extends: its index in the finished
         /// event's `output`.
-        index: u32,
+        #[cfg_attr(test, ts(as = "u32"))]
+        #[schemars(with = "u32")]
+        index: BlockIndex,
         /// The new text.
         text: String,
     },
@@ -880,6 +900,8 @@ pub enum OutputPart {
     /// A tool call. [`Durable::ToolCallStarted`] follows with its operation.
     ToolCall {
         /// The provider's id for the call.
+        #[cfg_attr(test, ts(as = "ToolCallIdSchema"))]
+        #[schemars(with = "ToolCallIdSchema")]
         call: ToolCallId,
         /// The tool's full name.
         tool: String,
@@ -912,25 +934,35 @@ pub struct Usage {
     /// Input tokens processed without the cache: neither read from it nor
     /// written to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub input_tokens: Option<u64>,
+    #[schemars(with = "Option<u64>")]
+    #[cfg_attr(test, ts(as = "Option<u64>"))]
+    pub input_tokens: Option<BilledTokens>,
     /// Generated tokens, reasoning included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output_tokens: Option<u64>,
+    #[schemars(with = "Option<u64>")]
+    #[cfg_attr(test, ts(as = "Option<u64>"))]
+    pub output_tokens: Option<BilledTokens>,
     /// Input tokens read from the prompt cache.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_read_tokens: Option<u64>,
+    #[schemars(with = "Option<u64>")]
+    #[cfg_attr(test, ts(as = "Option<u64>"))]
+    pub cache_read_tokens: Option<BilledTokens>,
     /// Input tokens written to the prompt cache.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_write_tokens: Option<u64>,
+    #[schemars(with = "Option<u64>")]
+    #[cfg_attr(test, ts(as = "Option<u64>"))]
+    pub cache_write_tokens: Option<BilledTokens>,
     /// The part of `output_tokens` spent on reasoning, when reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reasoning_tokens: Option<u64>,
+    #[schemars(with = "Option<u64>")]
+    #[cfg_attr(test, ts(as = "Option<u64>"))]
+    pub reasoning_tokens: Option<BilledTokens>,
 }
 
 impl Usage {
     /// All input tokens: uncached, read from the cache, and written to it.
     #[must_use]
-    pub fn total_input_tokens(&self) -> u64 {
+    pub fn total_input_tokens(&self) -> BilledTokens {
         [
             self.input_tokens,
             self.cache_read_tokens,
@@ -938,7 +970,7 @@ impl Usage {
         ]
         .into_iter()
         .flatten()
-        .fold(0, u64::saturating_add)
+        .sum()
     }
 }
 
@@ -1012,14 +1044,25 @@ pub enum ToolContent {
     /// An image.
     Image {
         /// The IANA media type, such as `image/png`.
-        media_type: String,
+        // Read leniently: a result recorded before this field had a type may
+        // hold text that does not validate, and must still load and keep its
+        // bytes. Such a value matches no media type. A plain comment, so the
+        // schema and bindings keep their description.
+        #[serde(deserialize_with = "MediaType::deserialize_recorded")]
+        #[schemars(with = "String")]
+        #[cfg_attr(test, ts(as = "String"))]
+        media_type: MediaType,
         /// The image bytes, base64-encoded.
         data: String,
     },
     /// An inline document, base64-encoded.
     Document {
         /// The document's media type.
-        media_type: String,
+        // Read leniently, as an image's is.
+        #[serde(deserialize_with = "MediaType::deserialize_recorded")]
+        #[schemars(with = "String")]
+        #[cfg_attr(test, ts(as = "String"))]
+        media_type: MediaType,
         /// The bytes of the returned document.
         data: String,
         /// The display filename.
@@ -1060,125 +1103,6 @@ pub struct FileDiff {
     pub unified: String,
 }
 
-/// The question a client puts to a person about one tool call.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct ApprovalRequest {
-    /// The request's id. The answer names it.
-    pub approval: ApprovalId,
-    /// The operation the call runs as.
-    #[cfg_attr(test, ts(as = "String"))]
-    #[schemars(with = "OperationIdSchema")]
-    pub operation: OperationId,
-    /// The tool's full name.
-    pub tool: String,
-    /// What the call does, in brief: its command line, the paths it touches,
-    /// or its arguments as compact JSON.
-    pub summary: String,
-    /// Why the harness asked.
-    pub reason: ApprovalReason,
-    /// The harness's explanation, such as
-    /// ``ask: no rule matched and `Bash` is not read-only``.
-    pub explanation: String,
-    /// The allow rule that remembering the approval would add, in rule
-    /// syntax, such as `allow Bash(command "cargo test")`. When absent, no
-    /// rule could cover exactly this call, so a client should offer only
-    /// allowing once and denying.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub suggested_rule: Option<String>,
-}
-
-/// Why the harness asked for approval.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum ApprovalReason {
-    /// An ask rule matched the call.
-    Rule {
-        /// The rule, in rule syntax.
-        rule: String,
-        /// The configuration layer the rule came from.
-        layer: RuleLayer,
-    },
-    /// No rule matched, and the tool is not read-only.
-    NotReadOnly,
-}
-
-/// The configuration layer a permission rule came from, spelled as in
-/// configuration.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-#[non_exhaustive]
-pub enum RuleLayer {
-    /// Policy set by an administrator.
-    Managed,
-    /// Rules given on the command line for one run.
-    Flags,
-    /// Rules remembered from approvals in this session.
-    Session,
-    /// The project's local, uncommitted configuration, for one checkout.
-    Local,
-    /// The person's own configuration for this project, kept outside it and
-    /// shared by every worktree of it.
-    Personal,
-    /// The project's shared configuration.
-    Project,
-    /// The user's own configuration.
-    User,
-    /// Rules Verona ships with.
-    Builtin,
-}
-
-/// The settled answer to an approval request.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct ApprovalResolution {
-    /// The request's id.
-    pub approval: ApprovalId,
-    /// The answer that applies. A fallback denial carries a message saying
-    /// why no one answered.
-    pub answer: ApprovalAnswer,
-    /// Who answered.
-    pub source: ApprovalSource,
-    /// The rule added because the person chose to remember, if any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remembered: Option<RememberedRule>,
-}
-
-/// Who settled an approval request.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum ApprovalSource {
-    /// A person answered through a client.
-    Person,
-    /// No client can answer approvals, so the configured fallback applied.
-    Headless,
-    /// No one answered in time, so the configured fallback applied.
-    TimedOut {
-        /// The timeout that passed, in milliseconds.
-        after_ms: u64,
-    },
-    /// The client could not ask anyone, so the configured fallback applied.
-    Unavailable {
-        /// The client's reason.
-        reason: String,
-    },
-}
-
-/// A rule added because a person chose to remember an approval.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct RememberedRule {
-    /// Where the rule is kept.
-    pub scope: RememberScope,
-    /// The allow rule, in rule syntax.
-    pub rule: String,
-}
-
 /// How a scope attempt ended (spec 6.1). This describes execution and
 /// control flow, not whether the goal's answer was good news.
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -1198,6 +1122,21 @@ pub enum Disposition {
     Superseded,
     /// A successor attempt carries its work forward.
     Continued,
+}
+
+// Every variant is named, so a disposition added to the data model fails to
+// compile here until the protocol can carry it.
+impl From<ClosureDisposition> for Disposition {
+    fn from(disposition: ClosureDisposition) -> Self {
+        match disposition {
+            ClosureDisposition::Completed => Self::Completed,
+            ClosureDisposition::Failed => Self::Failed,
+            ClosureDisposition::Abandoned => Self::Abandoned,
+            ClosureDisposition::Unwound => Self::Unwound,
+            ClosureDisposition::Superseded => Self::Superseded,
+            ClosureDisposition::Continued => Self::Continued,
+        }
+    }
 }
 
 /// A notice for the person.
@@ -1251,7 +1190,9 @@ pub struct ErrorInfo {
     pub message: String,
     /// The provider's request id, for a provider failure that has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request_id: Option<String>,
+    #[cfg_attr(test, ts(as = "Option<String>"))]
+    #[schemars(with = "Option<String>")]
+    pub request_id: Option<ProviderRequestId>,
 }
 
 impl ErrorInfo {
@@ -1267,7 +1208,7 @@ impl ErrorInfo {
 
     /// Sets the provider's request id.
     #[must_use]
-    pub fn with_request_id(mut self, request_id: impl Into<String>) -> Self {
+    pub fn with_request_id(mut self, request_id: impl Into<ProviderRequestId>) -> Self {
         self.request_id = Some(request_id.into());
         self
     }
@@ -1317,11 +1258,13 @@ pub enum ErrorKind {
 /// ```
 /// use verona_model::id::{IdGen, SequentialIdGen, Seq};
 /// use verona_protocol::event::{ClientEvent, Cursor, Durable, DurableEvent};
+/// use verona_types::time::Timestamp;
 ///
 /// let ids = SequentialIdGen::new();
 /// let session = ids.next_id();
 /// let event = |seq| -> ClientEvent {
-///     DurableEvent::new(session, Seq::new(seq), ids.next_id(), 0, Durable::SessionResumed {})
+///     let at = Timestamp::UNIX_EPOCH;
+///     DurableEvent::new(session, Seq::new(seq), ids.next_id(), at, Durable::SessionResumed {})
 ///         .into()
 /// };
 ///
@@ -1439,7 +1382,7 @@ pub(crate) mod testing {
 mod tests {
     use std::collections::BTreeSet;
 
-    use serde_json::{Value, json};
+    use serde_json::json;
     use verona_model::id::{IdGen, SequentialIdGen};
 
     use super::testing::{assert_valid_and_round_trips, schema_tags};
@@ -1472,7 +1415,8 @@ mod tests {
         }
 
         fn durable(&self, seq: u64, event: Durable) -> ClientEvent {
-            let recorded_at_ms = 1_765_000_000_000 + i64::try_from(seq).expect("small");
+            let recorded_at_ms =
+                Timestamp::from_millis(1_765_000_000_000 + i64::try_from(seq).expect("small"));
             DurableEvent::new(
                 self.session,
                 Seq::new(seq),
@@ -1498,8 +1442,12 @@ mod tests {
         let arguments = json!({"command": "cargo test"});
         vec![
             match ids.durable(1, Durable::SessionStarted {}) {
-                ClientEvent::Durable(event) => event.with_command(CommandId::new("cmd-1")).into(),
-                ClientEvent::Ephemeral(_) | ClientEvent::Rejected(_) => unreachable!(),
+                ClientEvent::Durable(event) => {
+                    event.with_command(ClientCommandId::new("cmd-1")).into()
+                }
+                ClientEvent::Ephemeral(_) | ClientEvent::Rejected(_) => {
+                    panic!("`durable` gives a durable event")
+                }
             },
             ids.durable(
                 2,
@@ -1539,7 +1487,7 @@ mod tests {
             ),
             ids.ephemeral(Ephemeral::BlockStarted {
                 invocation: ids.invocation,
-                index: 0,
+                index: BlockIndex::new(0),
                 part: OutputPart::Reasoning {
                     text: String::new(),
                     redacted: false,
@@ -1547,34 +1495,34 @@ mod tests {
             }),
             ids.ephemeral(Ephemeral::ReasoningSummaryDelta {
                 invocation: ids.invocation,
-                index: 0,
-                part: 0,
+                index: BlockIndex::new(0),
+                part: SummaryPartIndex::new(0),
                 text: "Planning the check.".into(),
             }),
             ids.ephemeral(Ephemeral::ReasoningDelta {
                 invocation: ids.invocation,
-                index: 0,
+                index: BlockIndex::new(0),
                 text: "The user wants".into(),
             }),
             ids.ephemeral(Ephemeral::BlockStopped {
                 invocation: ids.invocation,
-                index: 0,
+                index: BlockIndex::new(0),
             }),
             ids.ephemeral(Ephemeral::TextDelta {
                 invocation: ids.invocation,
-                index: 1,
+                index: BlockIndex::new(1),
                 text: "Running".into(),
             }),
             ids.ephemeral(Ephemeral::ToolArgumentsDelta {
                 invocation: ids.invocation,
-                index: 2,
+                index: BlockIndex::new(2),
                 json: "{".into(),
             }),
             ids.ephemeral(Ephemeral::UsageUpdated {
                 invocation: ids.invocation,
                 usage: Usage {
-                    input_tokens: Some(12),
-                    cache_read_tokens: Some(4_000),
+                    input_tokens: Some(BilledTokens::new(12)),
+                    cache_read_tokens: Some(BilledTokens::new(4_000)),
                     ..Usage::default()
                 },
             }),
@@ -1600,11 +1548,11 @@ mod tests {
                         },
                     ],
                     usage: Usage {
-                        input_tokens: Some(12),
-                        output_tokens: Some(85),
-                        cache_read_tokens: Some(4_000),
-                        cache_write_tokens: Some(150),
-                        reasoning_tokens: Some(40),
+                        input_tokens: Some(BilledTokens::new(12)),
+                        output_tokens: Some(BilledTokens::new(85)),
+                        cache_read_tokens: Some(BilledTokens::new(4_000)),
+                        cache_write_tokens: Some(BilledTokens::new(150)),
+                        reasoning_tokens: Some(BilledTokens::new(40)),
                     },
                 },
             ),
@@ -1617,32 +1565,6 @@ mod tests {
                     tool: "Bash".into(),
                     arguments,
                 },
-            ),
-            ids.durable(
-                8,
-                Durable::ApprovalRequested(ApprovalRequest {
-                    approval: ApprovalId::new("toolu_01"),
-                    operation: ids.operation,
-                    tool: "Bash".into(),
-                    summary: "cargo test".into(),
-                    reason: ApprovalReason::NotReadOnly,
-                    explanation: "ask: no rule matched and `Bash` is not read-only".into(),
-                    suggested_rule: Some(r#"allow Bash(command "cargo test")"#.into()),
-                }),
-            ),
-            ids.durable(
-                9,
-                Durable::ApprovalResolved(ApprovalResolution {
-                    approval: ApprovalId::new("toolu_01"),
-                    answer: ApprovalAnswer::AllowAndRemember {
-                        scope: RememberScope::Project,
-                    },
-                    source: ApprovalSource::Person,
-                    remembered: Some(RememberedRule {
-                        scope: RememberScope::Project,
-                        rule: r#"allow Bash(command "cargo test")"#.into(),
-                    }),
-                }),
             ),
             ids.ephemeral(Ephemeral::ToolCallProgress {
                 operation: ids.operation,
@@ -1683,7 +1605,7 @@ mod tests {
                 error: ErrorInfo::new(ErrorKind::Storage, "the journal is read-only"),
             }),
             Rejection::new(
-                CommandId::new("cmd-9"),
+                ClientCommandId::new("cmd-9"),
                 Some(ids.session),
                 ErrorInfo::new(ErrorKind::UnknownApproval, "no pending approval `x`"),
             )
@@ -1776,7 +1698,7 @@ mod tests {
                                 text: "Denied by the person.".into(),
                             },
                             ToolContent::Image {
-                                media_type: "image/png".into(),
+                                media_type: MediaType::IMAGE_PNG,
                                 data: "iVBORw0KGgo=".into(),
                             },
                         ],
@@ -1789,32 +1711,6 @@ mod tests {
                         }),
                     },
                 },
-            ),
-            ids.durable(
-                25,
-                Durable::ApprovalRequested(ApprovalRequest {
-                    approval: ApprovalId::new("toolu_02"),
-                    operation: ids.operation,
-                    tool: "Bash".into(),
-                    summary: "rm -rf target".into(),
-                    reason: ApprovalReason::Rule {
-                        rule: "ask Bash(command \"rm *\")".into(),
-                        layer: RuleLayer::Personal,
-                    },
-                    explanation: "ask: rule 0 of the personal layer".into(),
-                    suggested_rule: None,
-                }),
-            ),
-            ids.durable(
-                26,
-                Durable::ApprovalResolved(ApprovalResolution {
-                    approval: ApprovalId::new("toolu_02"),
-                    answer: ApprovalAnswer::Deny {
-                        message: Some("No one answered within 30 seconds.".into()),
-                    },
-                    source: ApprovalSource::TimedOut { after_ms: 30_000 },
-                    remembered: None,
-                }),
             ),
             ids.durable(
                 27,
@@ -1835,7 +1731,7 @@ mod tests {
                 },
             ),
             Rejection::new(
-                CommandId::new("cmd-30"),
+                ClientCommandId::new("cmd-30"),
                 None,
                 ErrorInfo::new(ErrorKind::InvalidCommand, "no such directory: /nope"),
             )
@@ -1954,6 +1850,48 @@ mod tests {
         assert!(!jsonschema::is_valid(&event_schema(), &json));
     }
 
+    // Approvals reach clients only through the active writer's
+    // `session/approvals` feed, so the durable stream has no event for them
+    // (#827).
+    #[test]
+    fn approvals_are_not_durable_events() {
+        let ids = Ids::new();
+        let schema = event_schema();
+        let tags = schema_tags(&schema, "Durable", "type");
+        // The events as the protocol used to define them.
+        let removed = [
+            json!({
+                "type": "approval_requested",
+                "approval": "toolu_01",
+                "operation": ids.operation.to_string(),
+                "tool": "Bash",
+                "summary": "cargo test",
+                "reason": {"kind": "not_read_only"},
+                "explanation": "ask: no rule matched and `Bash` is not read-only",
+            }),
+            json!({
+                "type": "approval_resolved",
+                "approval": "toolu_01",
+                "answer": {"kind": "allow_once"},
+                "source": {"kind": "person"},
+            }),
+        ];
+        for event in removed {
+            let kind = event["type"].as_str().expect("a type tag");
+            assert!(!tags.contains(kind), "the schema lists `{kind}`");
+            let json = json!({
+                "delivery": "durable",
+                "session": ids.session.to_string(),
+                "seq": 3,
+                "id": ids.idgen.next_id::<EventId>().to_string(),
+                "recorded_at_ms": 0,
+                "event": event,
+            });
+            assert!(serde_json::from_value::<ClientEvent>(json.clone()).is_err());
+            assert!(!jsonschema::is_valid(&schema, &json));
+        }
+    }
+
     #[test]
     fn ids_of_the_wrong_kind_are_rejected() {
         let ids = Ids::new();
@@ -1965,15 +1903,63 @@ mod tests {
     }
 
     #[test]
+    fn each_closure_disposition_converts_to_the_disposition_with_its_wire_name() {
+        let pairs = [
+            (ClosureDisposition::Completed, Disposition::Completed),
+            (ClosureDisposition::Failed, Disposition::Failed),
+            (ClosureDisposition::Abandoned, Disposition::Abandoned),
+            (ClosureDisposition::Unwound, Disposition::Unwound),
+            (ClosureDisposition::Superseded, Disposition::Superseded),
+            (ClosureDisposition::Continued, Disposition::Continued),
+        ];
+        for (closure, expected) in pairs {
+            // Fails to compile when the data model gains a disposition, so
+            // the list above grows with it.
+            match closure {
+                ClosureDisposition::Completed
+                | ClosureDisposition::Failed
+                | ClosureDisposition::Abandoned
+                | ClosureDisposition::Unwound
+                | ClosureDisposition::Superseded
+                | ClosureDisposition::Continued => {}
+            }
+            let converted = Disposition::from(closure);
+            assert_eq!(converted, expected);
+            let wire = serde_json::to_value(closure).expect("serializes");
+            assert_eq!(serde_json::to_value(converted).expect("serializes"), wire);
+        }
+        let distinct: BTreeSet<String> = pairs
+            .iter()
+            .map(|(_, disposition)| serde_json::to_string(disposition).expect("serializes"))
+            .collect();
+        assert_eq!(distinct.len(), pairs.len());
+    }
+
+    #[test]
+    fn recorded_usage_keeps_the_version_one_json() {
+        let json = r#"{"input_tokens":18446744073709551615,"output_tokens":7,"cache_read_tokens":3,"cache_write_tokens":0,"reasoning_tokens":5}"#;
+        let usage: Usage = serde_json::from_str(json).unwrap();
+        assert_eq!(usage.cache_write_tokens, Some(BilledTokens::ZERO));
+        assert_eq!(serde_json::to_vec(&usage).unwrap(), json.as_bytes());
+        let schema = serde_json::to_value(schemars::schema_for!(Usage)).unwrap();
+        assert_valid_and_round_trips(&schema, &[usage, Usage::default()]);
+    }
+
+    #[test]
     fn usage_totals_input_tokens_and_omits_unreported_counts() {
         let usage = Usage {
-            input_tokens: Some(10),
-            cache_read_tokens: Some(200),
-            cache_write_tokens: Some(30),
+            input_tokens: Some(BilledTokens::new(10)),
+            cache_read_tokens: Some(BilledTokens::new(200)),
+            cache_write_tokens: Some(BilledTokens::new(30)),
             ..Usage::default()
         };
-        assert_eq!(usage.total_input_tokens(), 240);
-        assert_eq!(Usage::default().total_input_tokens(), 0);
+        assert_eq!(usage.total_input_tokens(), BilledTokens::new(240));
+        let full = Usage {
+            input_tokens: Some(BilledTokens::new(u64::MAX)),
+            ..usage
+        };
+        assert_eq!(full.total_input_tokens(), BilledTokens::new(u64::MAX));
+        assert_eq!(Usage::default().total_input_tokens(), BilledTokens::ZERO);
         assert_eq!(
             serde_json::to_value(Usage::default()).expect("serializes"),
             json!({})
@@ -2044,7 +2030,7 @@ mod tests {
 
         let delta = ids.ephemeral(Ephemeral::TextDelta {
             invocation: ids.invocation,
-            index: 0,
+            index: BlockIndex::FIRST,
             text: "x".into(),
         });
         assert!(cursor.observe(&delta));
@@ -2055,14 +2041,14 @@ mod tests {
             other,
             Seq::new(11),
             ids.idgen.next_id(),
-            0,
+            Timestamp::UNIX_EPOCH,
             Durable::SessionResumed {},
         );
         assert!(!cursor.observe(&elsewhere.into()));
         let error = || ErrorInfo::new(ErrorKind::InvalidCommand, "no");
-        let sessionless = Rejection::new(CommandId::new("cmd-1"), None, error());
+        let sessionless = Rejection::new(ClientCommandId::new("cmd-1"), None, error());
         assert!(!cursor.observe(&sessionless.into()));
-        let mine = Rejection::new(CommandId::new("cmd-2"), Some(ids.session), error());
+        let mine = Rejection::new(ClientCommandId::new("cmd-2"), Some(ids.session), error());
         assert!(cursor.observe(&mine.into()));
         assert!(!cursor.observe(&ids.durable(10, Durable::SessionResumed {})));
         assert!(cursor.observe(&ids.durable(11, Durable::SessionResumed {})));

@@ -6,12 +6,12 @@ const PARALLEL: &str = concat!(
     include_str!("../../../verona-provider-compat/tests/fixtures/gemini/parallel.sse"),
     "\n"
 );
-const ANSWER: &str = concat!(
+pub(super) const ANSWER: &str = concat!(
     include_str!("../../../verona-provider-compat/tests/fixtures/gemini/answer.sse"),
     "\n"
 );
 
-fn google(project: &Fixture, server: &MockServer, subcommand: &str) -> Command {
+pub(super) fn google(project: &Fixture, server: &MockServer, subcommand: &str) -> Command {
     let mut cmd = project.subcommand(&server.uri(), subcommand);
     cmd.env_remove("ANTHROPIC_API_KEY")
         .env("GEMINI_API_KEY", "local-gemini-only")
@@ -19,7 +19,7 @@ fn google(project: &Fixture, server: &MockServer, subcommand: &str) -> Command {
     cmd
 }
 
-fn parts(body: &Value) -> Vec<&Value> {
+pub(super) fn parts(body: &Value) -> Vec<&Value> {
     body["contents"]
         .as_array()
         .expect("Gemini history")
@@ -47,14 +47,14 @@ async fn google_role_keeps_signed_call_order_when_the_scheduler_settles_the_read
         .mount(&server)
         .await;
     let project = Fixture::new();
-    let skill = project.0.join(".verona/skills/guide");
+    let skill = project.root.join(".verona/skills/guide");
     std::fs::create_dir_all(&skill).unwrap();
     std::fs::write(
         skill.join("SKILL.md"),
         "---\nname: guide\ndescription: Read greetings.\n---\nIdentify the local greeting.\n",
     )
     .unwrap();
-    std::fs::write(project.0.join("greeting.txt"), "a local greeting").unwrap();
+    std::fs::write(project.root.join("greeting.txt"), "a local greeting").unwrap();
     let result = google(&project, &server, "run")
         .args([
             "Load guide and read greeting.txt.",

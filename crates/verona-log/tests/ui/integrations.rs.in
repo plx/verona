@@ -1,0 +1,45 @@
+//! Only the consumer's selected integrations may affect rendering (#1061).
+#![deny(warnings)]
+
+use __FACADE__::{Context, render_as};
+use verona_types::{BilledTokens, ModelId, ProviderId, secret::REDACTED};
+
+fn main() {
+    let ctx = Context::strict();
+    let transport = "tcp";
+    assert_eq!(render_as!(ctx, public!(transport, "Only reviewed synthetic transport labels reach this branch")), "tcp");
+    assert_eq!(render_as!(ctx, BilledTokens::new(42)), "42");
+    assert_eq!(render_as!(ctx, ProviderId::new("anthropic")), REDACTED);
+    assert_eq!(render_as!(ctx, ModelId::new("claude-opus-5-5")), REDACTED);
+    let labels = __FACADE__::ModelLabels::new(&ProviderId::new("anthropic"), &ModelId::new("custom"));
+    assert_eq!(render_as!(ctx, labels.provider()), "anthropic");
+    assert_eq!(render_as!(ctx, labels.model()), "unknown");
+
+    #[cfg(feature = "model-ids")]
+    {
+        use verona_model::id::{AttemptId, InvocationId, OperationId, ScopeId, SessionId};
+        let raw = uuid::Uuid::nil();
+        assert_eq!(render_as!(ctx, SessionId::from_uuid(raw)), "ses_00000000000000000000000000000000");
+        assert_eq!(render_as!(ctx, AttemptId::from_uuid(raw)), "att_00000000000000000000000000000000");
+        assert_eq!(render_as!(ctx, ScopeId::from_uuid(raw)), "scp_00000000000000000000000000000000");
+        assert_eq!(render_as!(ctx, InvocationId::from_uuid(raw)), "inv_00000000000000000000000000000000");
+        assert_eq!(render_as!(ctx, OperationId::from_uuid(raw)), "opn_00000000000000000000000000000000");
+    }
+    #[cfg(feature = "http")]
+    {
+        assert_eq!(render_as!(ctx, http::StatusCode::OK), "200");
+        assert_eq!(render_as!(ctx, http::Method::GET), "GET");
+        assert_eq!(render_as!(ctx, http::Version::HTTP_2), "HTTP/2.0");
+        let custom = http::Method::from_bytes(b"FIXTURE").unwrap();
+        assert_eq!(render_as!(ctx, custom), REDACTED);
+        assert_eq!(render_as!(ctx, public!(custom, "Only standard names")), REDACTED);
+        let bad = http::Request::builder().method("not valid").body(()).unwrap_err();
+        assert_eq!(render_as!(ctx, bad), "invalid_method");
+    }
+    #[cfg(feature = "uuid")]
+    {
+        let raw = uuid::Uuid::nil();
+        assert_eq!(render_as!(ctx, raw), "<uuid>");
+        assert_eq!(render_as!(ctx, fallback!(raw, mask)), REDACTED);
+    }
+}

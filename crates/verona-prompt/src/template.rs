@@ -1,4 +1,4 @@
-//! The template engine: environment setup, digests, filters, and errors.
+//! The template engine: environment setup, ids (#1005), digests, filters, and errors.
 //!
 //! Owned by #59: Template engine with versioned templates.
 //!
@@ -11,7 +11,7 @@
 //! iterating, or filtering an undefined variable is an error rather than an
 //! empty string. Auto-escaping is off, since prompts are not HTML.
 //!
-//! Besides the minijinja builtins (including `indent`), every environment
+//! Besides the minijinja builtins (including `indent`), the harness environment
 //! carries these filters:
 //!
 //! - `truncate_middle(max_chars, marker="…")` keeps the start and end of a
@@ -22,16 +22,15 @@
 //!   compact; with an indent it is pretty-printed with that many spaces.
 
 use std::fmt;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::str::FromStr;
 
 use minijinja::syntax::SyntaxConfig;
-use minijinja::value::{Kwargs, StringInput};
+use minijinja::value::{Kwargs, Rest, StringInput, ValueOrKwargs, from_args};
 use minijinja::{AutoEscape, Environment, ErrorKind, UndefinedBehavior, Value};
 use serde::{Deserialize, Serialize};
-
-/// The prefix of a digest's text form, naming the hash function.
-const DIGEST_PREFIX: &str = "blake3:";
+use verona_types::{Blake3Digest, ByteSize, ParseDigestError};
 
 /// The marker `truncate_middle` uses when none is given.
 pub const DEFAULT_TRUNCATION_MARKER: &str = "…";
@@ -39,32 +38,48 @@ pub const DEFAULT_TRUNCATION_MARKER: &str = "…";
 /// The BLAKE3 digest of a template's exact source text.
 ///
 /// Its text form, used for serialization, is `blake3:` followed by 64
-/// lowercase hex digits.
+/// lowercase hex digits: the prefixed form of the [`Blake3Digest`] it wraps.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(into = "String", try_from = "String")]
-pub struct TemplateDigest([u8; 32]);
+#[serde(transparent)]
+pub struct TemplateDigest(#[serde(with = "verona_types::digest::prefixed")] Blake3Digest);
 
 impl TemplateDigest {
     /// Computes the digest of a template's source text.
     #[must_use]
     pub fn of(source: &str) -> Self {
-        Self(*blake3::hash(source.as_bytes()).as_bytes())
+        Self(Blake3Digest::of(source.as_bytes()))
+    }
+
+    /// The digest of the source text.
+    #[must_use]
+    pub const fn as_digest(&self) -> &Blake3Digest {
+        &self.0
     }
 
     /// Returns the raw 32 digest bytes.
     #[must_use]
-    pub fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        self.0.as_bytes()
+    }
+}
+
+impl From<Blake3Digest> for TemplateDigest {
+    fn from(digest: Blake3Digest) -> Self {
+        Self(digest)
+    }
+}
+
+impl From<TemplateDigest> for Blake3Digest {
+    fn from(digest: TemplateDigest) -> Self {
+        digest.0
     }
 }
 
 impl fmt::Display for TemplateDigest {
+    /// Writes the prefixed form, `blake3:` followed by 64 lowercase hex
+    /// digits.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(DIGEST_PREFIX)?;
-        for byte in self.0 {
-            write!(f, "{byte:02x}")?;
-        }
-        Ok(())
+        f.write_str(&self.0.to_prefixed())
     }
 }
 
@@ -75,52 +90,29 @@ impl fmt::Debug for TemplateDigest {
 }
 
 impl FromStr for TemplateDigest {
-    type Err = DigestParseError;
+    type Err = ParseDigestError;
 
+    /// Parses the prefixed form, as
+    /// [`Blake3Digest::parse_prefixed`] does.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let invalid = || DigestParseError(text.to_owned());
-        let hex = text.strip_prefix(DIGEST_PREFIX).ok_or_else(invalid)?;
-        if hex.len() != 64 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-            return Err(invalid());
-        }
-        // Every byte is a lowercase hex digit, checked above.
-        let nibble = |digit: u8| match digit {
-            b'0'..=b'9' => digit - b'0',
-            _ => digit - b'a' + 10,
-        };
-        let mut bytes = [0_u8; 32];
-        let (pairs, _) = hex.as_bytes().as_chunks::<2>();
-        for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
-            *byte = (nibble(*high) << 4) | nibble(*low);
-        }
-        Ok(Self(bytes))
+        Blake3Digest::parse_prefixed(text).map(Self)
     }
 }
 
-impl From<TemplateDigest> for String {
-    fn from(digest: TemplateDigest) -> Self {
-        digest.to_string()
-    }
+verona_types::validated_string! {
+    /// A relative slash path in a template registry, such as `system/base.md`.
+    /// [`validate_id`] checks each segment without changing its spelling,
+    /// including when a recorded [`TemplateRef`] is read.
+    pub struct TemplateId(String);
+    error = TemplateError;
+    validate = validate_id;
 }
-
-impl TryFrom<String> for TemplateDigest {
-    type Error = DigestParseError;
-
-    fn try_from(text: String) -> Result<Self, Self::Error> {
-        text.parse()
-    }
-}
-
-/// A string that is not the text form of a [`TemplateDigest`].
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("invalid template digest {0:?}: expected `blake3:` and 64 lowercase hex digits")]
-pub struct DigestParseError(String);
 
 /// The identity of a template, as recorded in the journal.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TemplateRef {
     /// The template's id in the registry, such as `system/base.md`.
-    pub id: String,
+    pub id: TemplateId,
     /// The digest of the template's source text.
     pub digest: TemplateDigest,
 }
@@ -151,9 +143,8 @@ pub struct Rendered {
 
 /// An error from registering or rendering a template.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum TemplateError {
-    /// The id is empty, absolute, or has an empty, `.`, or `..` segment.
+    /// The id is empty, absolute, contains a backslash, or has an empty, `.`, or `..` segment.
     #[error("invalid template id {id:?}: {reason}")]
     InvalidId {
         /// The rejected id.
@@ -165,7 +156,7 @@ pub enum TemplateError {
     #[error("unknown template {0:?}")]
     Unknown(String),
     /// The template's text does not parse.
-    #[error("template {id:?} does not parse: {source:#}")]
+    #[error("template {id:?} does not parse")]
     Syntax {
         /// The template's id.
         id: String,
@@ -173,7 +164,7 @@ pub enum TemplateError {
         source: minijinja::Error,
     },
     /// Rendering failed, for example on an undefined variable.
-    #[error("rendering template {id:?} failed: {source:#}")]
+    #[error("rendering template {id:?} failed")]
     Render {
         /// The id of the template being rendered.
         id: String,
@@ -181,12 +172,12 @@ pub enum TemplateError {
         source: minijinja::Error,
     },
     /// An override directory or file could not be read.
-    #[error("reading template override {path}: {source}")]
+    #[error("reading template override {path}")]
     Io {
         /// The path that could not be read.
         path: PathBuf,
         /// The underlying error.
-        source: std::io::Error,
+        source: io::Error,
     },
 }
 
@@ -258,6 +249,240 @@ pub fn new_environment() -> Environment<'static> {
     env
 }
 
+/// A host-selected profile for a native resource (#1583). Existing harness
+/// templates and legacy command adapters keep using [`new_environment`].
+///
+/// Both native profiles exclude `+` and `*` even for numbers.
+/// They can create lazy sequences whose expanded size is unknown until
+/// formatting. Use `~` for concatenation. Subtraction, division, floor
+/// division, remainder, exponentiation and comparisons remain available.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderProfile {
+    /// A command sees only its validated named parameters.
+    Command,
+    /// A view sees the result and two records supplied by the host.
+    View,
+}
+
+impl RenderProfile {
+    /// Include this in the bound definition alongside its context contract.
+    /// Changing the allowed syntax, filters or limits requires a new version.
+    #[must_use]
+    pub const fn version(self) -> &'static str {
+        match self {
+            Self::Command => "command-v1.1",
+            Self::View => "view-v1.1",
+        }
+    }
+
+    /// All and only the top-level fields of the closed context contract.
+    #[must_use]
+    pub const fn fields(self) -> &'static [&'static str] {
+        match self {
+            Self::Command => &["params"],
+            Self::View => &["result", "invocation", "presentation"],
+        }
+    }
+
+    pub(crate) fn accepts(self, context: &serde_json::Value) -> bool {
+        let Some(object) = context.as_object() else {
+            return false;
+        };
+        let fields = self.fields();
+        object.len() == fields.len()
+            && fields.iter().all(|&name| {
+                object
+                    .get(name)
+                    .is_some_and(|value| name == "result" || value.is_object())
+            })
+    }
+}
+
+const CONTEXT_BYTES: ByteSize = ByteSize::from_mib(1);
+pub(crate) const OUTPUT_BYTES: ByteSize = ByteSize::from_kib(256);
+
+/// No loader, globals or host objects. Registration checks the short filter
+/// list on the compiled template, including code on unexecuted branches.
+pub(crate) fn profile_environment() -> Environment<'static> {
+    let mut env = new_environment();
+    let globals: Vec<_> = env.globals().map(|(name, _)| name.to_owned()).collect();
+    for name in globals {
+        env.remove_global(&name);
+    }
+    env.set_debug(false);
+    env.set_fuel(Some(100_000));
+    env.set_recursion_limit(32);
+    env.add_filter("json", compact_json);
+    env.add_filter("indent", strict_indent);
+    env.add_filter("join", strict_join);
+    env.add_filter("attr_escape", attr_escape);
+    env.add_filter("fenced", fenced);
+    env
+}
+
+/// Check before optional filter parameters convert a missing lookup into
+/// an omitted argument. This includes keyword arguments to `indent`.
+fn strict_args(args: Rest<ValueOrKwargs>) -> Result<Vec<Value>, minijinja::Error> {
+    let values = args.into_values();
+    if values.iter().any(Value::is_undefined) {
+        return Err(ErrorKind::UndefinedError.into());
+    }
+    let (_, kwargs): (&[Value], Kwargs) = from_args(&values)?;
+    for name in kwargs.args() {
+        if kwargs.peek::<&Value>(name)?.is_undefined() {
+            return Err(ErrorKind::UndefinedError.into());
+        }
+    }
+    Ok(values)
+}
+
+/// The built-in metered indent parses its arguments without the strict
+/// state. Check the allocation before calling the public built-in, which
+/// does not receive a fuel tracker.
+fn strict_indent(args: Rest<ValueOrKwargs>) -> Result<Value, minijinja::Error> {
+    let args = strict_args(args)?;
+    let (value, width, first, blank, kwargs): (
+        StringInput<'_>,
+        Option<usize>,
+        Option<bool>,
+        Option<bool>,
+        Kwargs,
+    ) = from_args(&args)?;
+    let columns = width.or(kwargs.peek("width")?).unwrap_or(4);
+    let text = value.as_str();
+    let lines = text.bytes().filter(|&byte| byte == b'\n').count() + 1;
+    let bytes = columns.saturating_mul(lines).saturating_add(text.len());
+    if ByteSize::from_len(bytes) > OUTPUT_BYTES {
+        return Err(ErrorKind::WriteFailure.into());
+    }
+    minijinja::filters::indent(value, width, first, blank, kwargs)
+}
+
+/// Joining an attribute can turn a missing field into empty text. Use a
+/// loop for field access so that the strict undefined rule applies there.
+fn strict_join(
+    state: &mut minijinja::State<'_, '_>,
+    args: Rest<ValueOrKwargs>,
+) -> Result<Value, minijinja::Error> {
+    let args = strict_args(args)?;
+    let (value, separator, kwargs): (&Value, Option<StringInput<'_>>, Kwargs) = from_args(&args)?;
+    kwargs.assert_all_used()?;
+    minijinja::filters::join(state, value, separator, None, kwargs)
+}
+
+/// Bound a custom filter's allocation before `MiniJinja` charges for its
+/// return value. Only compact JSON is available in these profiles.
+fn compact_json(value: &Value) -> Result<String, minijinja::Error> {
+    if value.is_undefined() {
+        return Err(ErrorKind::UndefinedError.into());
+    }
+    filter_text(|output| serde_json::to_writer(output, value))
+}
+
+/// Escape one double-quoted attribute. The surrounding text may mix
+/// Markdown, tag-like delimiters and arbitrary data (#1584).
+fn attr_escape(text: &str) -> Result<String, minijinja::Error> {
+    filter_text(|output| {
+        for byte in text.bytes() {
+            output.write_all(match byte {
+                b'&' => b"&amp;",
+                b'"' => b"&quot;",
+                b'<' => b"&lt;",
+                b'>' => b"&gt;",
+                _ => std::slice::from_ref(&byte),
+            })?;
+        }
+        io::Result::Ok(())
+    })
+}
+
+/// Keep the original body and its final newline(s). Add a separator only
+/// when one is needed to place the closing fence on its own line (#1584).
+fn fenced(text: &str) -> Result<String, minijinja::Error> {
+    let longest = text
+        .as_bytes()
+        .split(|&byte| byte != b'`')
+        .map(<[u8]>::len)
+        .max()
+        .unwrap_or_default();
+    let width = longest.saturating_add(1).max(3);
+    let separator = if text.is_empty() || text.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    let size = width
+        .saturating_mul(2)
+        .saturating_add(text.len())
+        .saturating_add(1 + separator.len());
+    if ByteSize::from_len(size) > OUTPUT_BYTES {
+        return Err(ErrorKind::WriteFailure.into());
+    }
+    let fence = "`".repeat(width);
+    Ok(format!("{fence}\n{text}{separator}{fence}"))
+}
+
+fn filter_text<E: std::error::Error + Send + Sync + 'static>(
+    write: impl FnOnce(&mut Limited<&mut Vec<u8>>) -> Result<(), E>,
+) -> Result<String, minijinja::Error> {
+    let mut bytes = Vec::new();
+    write(&mut Limited::new(&mut bytes, OUTPUT_BYTES))
+        .map_err(|source| minijinja::Error::from(ErrorKind::WriteFailure).with_source(source))?;
+    String::from_utf8(bytes)
+        .map_err(|source| minijinja::Error::from(ErrorKind::InvalidOperation).with_source(source))
+}
+
+/// Check depth before either serializer descends. The node budget bounds
+/// this walk even for a caller-built value that never passed a JSON parser.
+pub(crate) fn fits_context(context: &serde_json::Value) -> bool {
+    fn fits(value: &serde_json::Value, depth: usize, left: &mut usize) -> bool {
+        if depth == 0 || *left == 0 {
+            return false;
+        }
+        *left -= 1;
+        let next = |child| fits(child, depth - 1, left);
+        match value {
+            serde_json::Value::Array(array) => array.iter().all(next),
+            serde_json::Value::Object(map) => map.values().all(next),
+            _ => true,
+        }
+    }
+    let mut nodes = 65_536;
+    // JSON values serialize infallibly into a sink unless the byte cap trips.
+    fits(context, 32, &mut nodes)
+        && serde_json::to_writer(Limited::new(io::sink(), CONTEXT_BYTES), context).is_ok()
+}
+
+/// Reject a write before any bytes past the limit leave the renderer.
+pub(crate) struct Limited<W> {
+    writer: W,
+    remaining: u64,
+}
+
+impl<W> Limited<W> {
+    pub(crate) const fn new(writer: W, limit: ByteSize) -> Self {
+        Self {
+            writer,
+            remaining: limit.get(),
+        }
+    }
+}
+
+impl<W: Write> Write for Limited<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if ByteSize::from_len(buf.len()).get() > self.remaining {
+            return Err(io::Error::other("rendering byte limit exceeded"));
+        }
+        let written = self.writer.write(buf)?;
+        self.remaining -= ByteSize::from_len(written).get();
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.writer.flush()
+    }
+}
+
 /// Shortens `text` to at most `max_chars` characters by replacing its middle
 /// with `marker`.
 ///
@@ -284,7 +509,7 @@ pub fn truncate_middle(text: &str, max_chars: usize, marker: &str) -> String {
     out
 }
 
-#[allow(
+#[expect(
     clippy::needless_pass_by_value,
     reason = "minijinja filters take their arguments by value"
 )]
@@ -309,7 +534,7 @@ fn truncate_middle_filter(
     Ok(truncate_middle(value.as_str(), max_chars, marker))
 }
 
-#[allow(
+#[expect(
     clippy::needless_pass_by_value,
     reason = "minijinja filters take their arguments by value"
 )]
@@ -377,6 +602,7 @@ mod tests {
 
     #[test]
     fn digest_rejects_malformed_text() {
+        let hex = "0".repeat(64);
         for bad in [
             "",
             "blake3:",
@@ -384,15 +610,24 @@ mod tests {
             &format!("blake3:{}", "0".repeat(63)),
             &format!("blake3:{}", "A".repeat(64)),
             &format!("blake3:{}g", "0".repeat(63)),
+            // The bare form is the shared digest's, not a template digest's.
+            &hex,
+            &format!("blake3:{hex}0"),
+            &format!(" blake3:{hex}"),
         ] {
             assert!(bad.parse::<TemplateDigest>().is_err(), "{bad:?} parsed");
+            let json = serde_json::json!({"id": "a", "digest": bad});
+            assert!(
+                serde_json::from_value::<TemplateRef>(json).is_err(),
+                "{bad:?} deserialized"
+            );
         }
     }
 
     #[test]
     fn template_ref_serializes_digest_as_string() {
         let template = TemplateRef {
-            id: "system/base.md".to_owned(),
+            id: TemplateId::new("system/base.md").unwrap(),
             digest: TemplateDigest::of("x"),
         };
         let json = serde_json::to_value(&template).expect("serialize");
@@ -403,15 +638,77 @@ mod tests {
     }
 
     #[test]
+    fn a_template_ref_is_written_as_before() {
+        // The JSON main wrote for the digest of `hello`.
+        let hex = "ea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f";
+        let json = format!(r#"{{"id":"system/base.md","digest":"blake3:{hex}"}}"#);
+        let template = TemplateRef {
+            id: TemplateId::new("system/base.md").unwrap(),
+            digest: TemplateDigest::of("hello"),
+        };
+        assert_eq!(serde_json::to_string(&template).expect("serialize"), json);
+        assert_eq!(
+            serde_json::from_str::<TemplateRef>(&json).expect("deserialize"),
+            template
+        );
+        let invalid = json.replace("system/base.md", "a/../b");
+        assert!(serde_json::from_str::<TemplateRef>(&invalid).is_err());
+        assert_eq!(
+            format!("{:?}", template.digest),
+            format!("TemplateDigest(blake3:{hex})")
+        );
+        let digest = Blake3Digest::of(b"hello");
+        assert_eq!(template.digest.as_digest(), &digest);
+        assert_eq!(TemplateDigest::from(digest), template.digest);
+        assert_eq!(Blake3Digest::from(template.digest), digest);
+    }
+
+    #[test]
     fn ids_are_relative_slash_paths() {
-        for good in ["a", "system/base.md", "notices/tool-error.j2"] {
-            assert!(validate_id(good).is_ok(), "{good:?} rejected");
+        use crate::registry::TemplateRegistry;
+
+        let mut registry = TemplateRegistry::new();
+        for good in [
+            "a",
+            "system/base.md",
+            "notices/tool-error.j2",
+            "a/..md",
+            "é:Test 2.md",
+        ] {
+            let id = TemplateId::new(good).unwrap();
+            registry
+                .insert(good, "hello", TemplateOrigin::Embedded)
+                .unwrap();
+            assert_eq!(registry.get(good).unwrap().id(), &id);
+            let data = serde_json::json!({"id": good, "digest": TemplateDigest::of("hello")});
+            let reference: TemplateRef = serde_json::from_value(data).unwrap();
+            assert_eq!(reference.id.as_str(), good);
+            assert_eq!(registry.template_ref(good).unwrap(), reference);
         }
-        for bad in ["", "/abs", "a//b", "a/", "./a", "a/../b", "..", "a\\b"] {
-            assert!(
-                matches!(validate_id(bad), Err(TemplateError::InvalidId { .. })),
-                "{bad:?} accepted"
-            );
+        for (bad, reason) in [
+            ("", "it is empty"),
+            ("/abs", "it is absolute"),
+            ("a//b", "it has an empty segment"),
+            ("a/", "it has an empty segment"),
+            ("./a", "it has a `.` or `..` segment"),
+            ("a/../b", "it has a `.` or `..` segment"),
+            ("..", "it has a `.` or `..` segment"),
+            ("a\\b", "it contains a backslash"),
+        ] {
+            let expected = TemplateError::InvalidId {
+                id: bad.to_owned(),
+                reason,
+            }
+            .to_string();
+            assert_eq!(TemplateId::new(bad).unwrap_err().to_string(), expected);
+            let error = registry
+                .insert(bad, "hello", TemplateOrigin::Embedded)
+                .unwrap_err();
+            assert_eq!(error.to_string(), expected);
+            assert!(registry.get(bad).is_none());
+            let data = serde_json::json!({"id": bad, "digest": TemplateDigest::of("hello")});
+            let error = serde_json::from_value::<TemplateRef>(data).unwrap_err();
+            assert_eq!(error.to_string(), expected);
         }
     }
 
@@ -454,10 +751,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(
-        clippy::needless_pass_by_value,
-        reason = "minijinja filters take their arguments by value"
-    )]
     fn truncate_middle_filter() {
         let ctx = context!(s => "abcdefghij", n => 1_234_567);
         assert_eq!(
@@ -498,10 +791,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(
-        clippy::needless_pass_by_value,
-        reason = "minijinja filters take their arguments by value"
-    )]
     fn json_filter() {
         let ctx = context!(v => context!(name => "a\"b", tags => vec!["x", "<y>"], n => 3));
         assert_eq!(

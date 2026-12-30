@@ -19,7 +19,7 @@ fn missing_sessions_and_invalid_positions_leave_storage_untouched() {
         let result = fixture.run(args);
         assert!(!result.status.success());
         assert_eq!(result.stdout, b"");
-        assert!(!fixture.0.join("home").exists());
+        assert!(!fixture.root.join("home").exists());
     }
 
     let store = Arc::new(ProjectStore::open(fixture.project(), Arc::new(ModelIndexer)).unwrap());
@@ -42,7 +42,7 @@ fn missing_sessions_and_invalid_positions_leave_storage_untouched() {
                 .contains("no event at sequence")
         );
     }
-    assert_eq!(store.head(&s.id().to_string()).unwrap(), head);
+    assert_eq!(store.head(&s.id()).unwrap(), head);
 }
 
 #[test]
@@ -61,17 +61,23 @@ fn a_damaged_later_event_does_not_affect_the_selected_prefix() {
         .pop()
         .unwrap();
     let mut damaged = NewEvent::from_stored(&last.to_stored().unwrap());
-    damaged.id = s.next_id::<EventId>().to_string();
+    damaged.id = s.next_id::<EventId>();
     damaged.payload = b"PRIVATE_BAD_PAYLOAD".to_vec();
-    store.append(&id, s.head(), &[damaged]).unwrap();
+    store.append(&s.id(), s.head(), &[damaged]).unwrap();
+    let database = store.session_path(&s.id()).display().to_string();
     drop(s);
 
-    let failed = fixture.run(&["decisions", "--session", &id, "--json"]);
-    assert!(!failed.status.success());
-    assert_eq!(failed.stdout, b"");
-    let diagnostic = String::from_utf8(failed.stderr).unwrap();
-    assert!(diagnostic.contains("cannot read session"));
-    assert!(!diagnostic.contains("PRIVATE_BAD_PAYLOAD"));
+    // Each view finds the damage while it reads the events, after it has
+    // opened the file.
+    for view in ["decisions", "settings", "cache", "context"] {
+        let failed = fixture.run(&[view, "--session", &id, "--json"]);
+        assert!(!failed.status.success());
+        assert_eq!(failed.stdout, b"");
+        let diagnostic = String::from_utf8(failed.stderr).unwrap();
+        let named = format!("reading session {id} from {database}: ");
+        assert!(diagnostic.contains(&named), "{view}: {diagnostic}");
+        assert!(!diagnostic.contains("PRIVATE_BAD_PAYLOAD"));
+    }
     assert_eq!(fixture.json(&prefix), before);
 }
 
@@ -87,7 +93,7 @@ fn an_escalation_and_its_later_verdict_need_no_object_contents_or_live_writer() 
         mut verdict,
     } = accepted(&s, ProposalKind::Finish, Some(attempt), at)
     else {
-        unreachable!()
+        panic!("the decision is embedded")
     };
     let private = "Private name\n\u{1b}[31m";
     // Give the later proposal the smaller ID so journal order cannot pass.
@@ -134,7 +140,7 @@ fn an_escalation_and_its_later_verdict_need_no_object_contents_or_live_writer() 
     let head = s.head();
     drop(s);
     let objects = store.objects().root();
-    fs::rename(objects, fixture.0.join("parked")).unwrap();
+    fs::rename(objects, fixture.root.join("parked")).unwrap();
 
     let before = fixture.json(&["decisions", "--through", &pending]);
     assert_eq!(before["proposals"][0]["proposal_id"], id);
@@ -171,7 +177,7 @@ fn an_escalation_and_its_later_verdict_need_no_object_contents_or_live_writer() 
             assert!(!text.contains(hidden));
         }
     }
-    assert_eq!(store.head(&session_id.to_string()).unwrap(), head);
+    assert_eq!(store.head(&session_id).unwrap(), head);
     assert_eq!(store.read_events(&session_id, Seq::ZERO).unwrap(), events);
     assert!(!objects.exists());
 }

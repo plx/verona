@@ -1,6 +1,7 @@
 //! Exercise the actual lowering, HTTP clients and response decoders (#298).
 
 use futures::TryStreamExt;
+use tokio_util::sync::CancellationToken;
 use verona_content::{
     block::ContentBlock,
     item::{Item, Role},
@@ -12,19 +13,27 @@ use verona_decision::{
     subq::SubqBackend,
 };
 use verona_provider::{
-    adapter::{CancelToken, Credentials, ProviderAdapter, Secret},
+    adapter::{Credentials, ProviderAdapter},
     event::{ResponseAccumulator, StopReason},
     http::{HttpClient, HttpConfig, ProxyConfig},
-    request::{CanonicalRequest, ReasoningControls, ReasoningEffort, RequestItem},
+    request::{CanonicalRequest, ReasoningControls, RequestItem},
 };
 use verona_provider_anthropic::client::AnthropicClient;
 use verona_provider_compat::gemini::GeminiClient;
 use verona_provider_openai::client::OpenAiClient;
+use verona_types::secret::Secret;
+use verona_types::{BilledTokens, ReasoningEffort};
 
 use super::{Anthropic, Check, Failure, Gemini, INPUT, Jev, OUTPUT, OpenAi, Provider, Subq};
 
 const PROMPTS: [&str; 2] = ["Reply with the word red.", "Reply with the word blue."];
+/// An answer to the first prompt.
+const ANSWER: &str = "red";
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a scheduled run has a provider's key and answer, and its log is public, so a failure gives only its kind"
+)]
 pub(super) async fn exchange(provider: Provider, port: u16, case: usize) -> Check {
     let origin = format!("http://127.0.0.1:{port}");
     let config = HttpConfig {
@@ -51,11 +60,19 @@ pub(super) async fn exchange(provider: Provider, port: u16, case: usize) -> Chec
         Subq | Jev => return decisions(provider, port, case).await,
     };
     let mut request = CanonicalRequest::new(provider.model());
+    // OpenAI's second request is the second turn of a session. The API checks
+    // the type of an earlier answer's text (#1260).
+    if provider == OpenAi && case == 1 {
+        request.items = vec![
+            RequestItem::new("earlier", Item::text(Role::User, PROMPTS[0])),
+            RequestItem::new("answer", Item::text(Role::Assistant, ANSWER)),
+        ];
+    }
     request.items.push(RequestItem::new(
         "probe",
         Item::text(Role::User, PROMPTS[case]),
     ));
-    request.output.max_output_tokens = Some(OUTPUT);
+    request.output.max_output_tokens = Some(BilledTokens::new(OUTPUT.into()));
     if provider == OpenAi {
         request.reasoning = Some(ReasoningControls {
             effort: Some(ReasoningEffort::None),
@@ -66,7 +83,7 @@ pub(super) async fn exchange(provider: Provider, port: u16, case: usize) -> Chec
     let mut stream = client.stream(
         lowered,
         Credentials::ApiKey(Secret::new("replay-only")),
-        CancelToken::new(),
+        CancellationToken::new(),
     );
     let mut response = ResponseAccumulator::new();
     while let Some(event) = stream.try_next().await.map_err(|_| Failure::Adapter)? {
@@ -75,7 +92,7 @@ pub(super) async fn exchange(provider: Provider, port: u16, case: usize) -> Chec
     let answer = response.finish();
     if !answer.is_complete()
         || answer.stop != Some(StopReason::EndTurn)
-        || answer.model.as_deref() != Some(provider.model())
+        || answer.model != Some(provider.model().into())
         || answer.response_id.as_ref().is_none_or(String::is_empty)
         || !answer
             .blocks
@@ -84,14 +101,18 @@ pub(super) async fn exchange(provider: Provider, port: u16, case: usize) -> Chec
     {
         return Err(Failure::Contract);
     }
-    if !(1..=INPUT).contains(&answer.usage.total_input_tokens())
-        || !(1..=u64::from(OUTPUT)).contains(&answer.usage.output_tokens.unwrap_or_default())
+    if !(1..=INPUT).contains(&answer.usage.total_input_tokens().get())
+        || !(1..=u64::from(OUTPUT)).contains(&answer.usage.output_tokens.unwrap_or_default().get())
     {
         return Err(Failure::Budget);
     }
     Ok(())
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a scheduled run has a provider's key and answer, and its log is public, so a failure gives only its kind"
+)]
 async fn decisions(provider: Provider, port: u16, case: usize) -> Check {
     let state = DecisionState::builder()
         .section("Card", ["A red circle.", "A blue square."][case])
@@ -111,7 +132,7 @@ async fn decisions(provider: Provider, port: u16, case: usize) -> Check {
     let response = if provider == Subq {
         let backend = SubqBackend::for_replay(port).map_err(|_| Failure::Adapter)?;
         let observation = backend
-            .evaluate(&state, &questions, &CancelToken::new())
+            .evaluate(&state, &questions, &CancellationToken::new())
             .await;
         let response = observation.result.map_err(|_| Failure::Adapter)?;
         let usage = observation.usage.ok_or(Failure::Contract)?;

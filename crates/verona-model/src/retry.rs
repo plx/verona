@@ -25,7 +25,8 @@
 //!   attempt. The retry closes it as failed or abandoned.
 //! - **In place of its result,** when it has closed and its result entry is
 //!   on the live path with no parent work after it: only entries the
-//!   retry carries again, such as a user message anchored to the session.
+//!   retry carries again, such as a user message anchored to the session,
+//!   and the harness's own [`ScopeStatus`] messages, which it removes.
 //! - **At the head,** removing nothing. A new attempt later in the context
 //!   can share the same purpose without deleting anything.
 //!
@@ -43,8 +44,9 @@ use crate::cut::{LegalCut, ProtocolRules};
 use crate::entry::EntryBody;
 use crate::id::{AttemptId, EntryId, IdGen, ObjectRef, RevisionId};
 use crate::operation::OperationDisposition;
-use crate::outcome::{ContractResult, Outcome};
+use crate::outcome::Outcome;
 use crate::policy::TransitionCost;
+use crate::proposal::ScopeStatus;
 use crate::refs::{EntryRef, EventRef};
 use crate::revision::Trigger;
 use crate::rewind::{carry_set, is_structure, malformed, proposal_of};
@@ -52,7 +54,7 @@ use crate::scope::{AttemptClosure, ClosureDisposition, Execution, ScopeAttempt};
 use crate::state::SessionState;
 use crate::transition::{
     ContextTransition, LifecycleDecision, NewEntry, TransitionDraft, TransitionError,
-    TransitionOperation, derive_context,
+    TransitionOperation, check_contract, derive_context,
 };
 
 /// Where a retry places the new attempt (spec 8.5). See the module
@@ -170,7 +172,15 @@ pub fn retry<R: ProtocolRules + ?Sized, G: IdGen>(
                 .into_iter()
                 .rev()
                 .find(|entry| represents(entry, command.retry_of))
-                .ok_or_else(|| malformed(op, "has no result of the earlier attempt to replace"))?;
+                .ok_or_else(|| {
+                    // The head takes only an attempt that has closed.
+                    let reason = if state.context.is_closed(command.retry_of) {
+                        "has no result of the earlier attempt to replace; retry at the head"
+                    } else {
+                        "has no result of the earlier attempt to replace"
+                    };
+                    malformed(op, reason)
+                })?;
             result.base.parent
         }
         RetryPlacement::AtHead => live.head_id(),
@@ -309,13 +319,8 @@ pub(crate) fn check(
                 "records at most the earlier attempt's outcome",
             ));
         }
-        if let Some(outcome) = transition.outcomes.first()
-            && outcome
-                .contract_check
-                .as_ref()
-                .is_some_and(|check| check.result == ContractResult::Unmet)
-        {
-            return Err(TransitionError::ContractUnmet(outcome.id));
+        if let Some(outcome) = transition.outcomes.first() {
+            check_contract(outcome)?;
         }
     } else {
         if !state.context.is_closed(retry_of) {
@@ -334,6 +339,7 @@ pub(crate) fn check(
             represents(first, retry_of)
                 && rest.iter().all(|entry| {
                     entry.base.retention.anchor().is_some()
+                        || ScopeStatus::of(&entry.body).is_some()
                         || is_requesting_output(state, transition, entry)
                 })
         });
@@ -473,6 +479,26 @@ mod tests {
         assert_eq!(s.replay(), s.state);
     }
 
+    #[test]
+    fn active_retry_checks_the_contract_only_when_an_outcome_is_present() {
+        let mut s = Session::new();
+        let earlier = s.enter("strategy");
+        let RetryPlacement::ResumePoint(mut closure) = give_up() else {
+            panic!("`give_up` retries at the resume point")
+        };
+        closure.outcome = Some(s.outcome(earlier).0);
+        let with = command(&s, earlier, RetryPlacement::ResumePoint(closure));
+        let t = retry(&s.state, with, &Rules, &s.ids).unwrap();
+        crate::transition::assert_contract_results(&s.state, t);
+
+        let without = command(&s, earlier, give_up());
+        let t = retry(&s.state, without, &Rules, &s.ids).unwrap();
+        assert_eq!(t.outcomes, []);
+        s.commit_transition(t);
+        assert_eq!(s.state.context.closure(earlier).unwrap().outcome_id, None);
+        assert_eq!(s.replay(), s.state);
+    }
+
     /// Spec 8.5: a retry from inside the open attempt closes it and puts the
     /// lesson and the carry inside the new attempt's region.
     #[test]
@@ -532,7 +558,7 @@ mod tests {
         )))
         .unwrap();
         s.work(1);
-        let done = crate::operation::OperationDisposition {
+        let done = OperationDisposition {
             operation_id: operation,
             disposition: crate::operation::OperationDispositionKind::Awaited,
             new_owner: None,
@@ -544,7 +570,7 @@ mod tests {
             Err(TransitionError::OperationDispositions { .. })
         ));
         let RetryPlacement::ResumePoint(mut closure) = give_up() else {
-            unreachable!()
+            panic!("`give_up` retries at the resume point")
         };
         closure.operations = vec![done];
         let mut first = command(&s, a1, RetryPlacement::ResumePoint(closure));
@@ -634,6 +660,104 @@ mod tests {
 
         // No retry repeated or reissued the earlier attempt's operation.
         assert_eq!(s.state.operations, operations);
+        assert_eq!(s.replay(), s.state);
+    }
+
+    /// The message in which the harness states the status of the parent.
+    fn status(s: &Session) -> NewEntry {
+        let status = ScopeStatus {
+            attempt_id: *s.stack().last().unwrap(),
+            content_ref: obj("status"),
+            informed_by_ref: obj("facts"),
+        };
+        NewEntry::new(s.ids.next_id(), status.into_body([]))
+    }
+
+    /// Spec 8.5: a status message after the result is not work of the parent.
+    /// The retry removes it and carries what is anchored.
+    #[test]
+    fn a_retry_in_place_removes_the_status_after_the_result() {
+        let mut s = Session::new();
+        s.enter("parent");
+        s.append(vec![status(&s)]);
+        for round in 0..2 {
+            let earlier = s.enter("child");
+            s.work(1);
+            s.finish(ClosureDisposition::Completed);
+            let before = s.live();
+            let user = s.content("once more").with_retention(Retention::SESSION);
+            let user_id = user.id;
+            s.append(vec![status(&s), user, status(&s)]);
+
+            let command = command(&s, earlier, RetryPlacement::InPlaceOfResult);
+            let [lesson, initial] = [command.lessons[0].id, command.initial[0].id];
+            let t = retry(&s.state, command, &Rules, &s.ids).unwrap();
+            s.commit_transition(t);
+            // Only the result left the part before it. After it come the
+            // marker, the lesson, the user's message and the new work.
+            let live = s.live_entries();
+            let kept = before.len() - 1;
+            assert_eq!(s.live()[..kept], before[..kept], "round {round}");
+            assert_eq!(live.len(), kept + 4);
+            assert_eq!(live[kept + 1].id(), lesson);
+            assert_eq!(live[kept + 2].base.derived_from[0].entry_id, user_id);
+            assert_eq!(live[kept + 3].id(), initial);
+            assert_eq!(s.replay(), s.state);
+            s.finish(ClosureDisposition::Completed);
+        }
+    }
+
+    /// Spec 8.5: a status message hides no work of the parent that stands next
+    /// to it, and work with the same text is still work.
+    #[test]
+    fn a_status_after_the_result_hides_no_parent_work() {
+        let orders: [fn(&Session) -> Vec<NewEntry>; 5] = [
+            |s| vec![status(s), s.content("work")],
+            |s| vec![s.content("work"), status(s)],
+            |s| vec![status(s), s.content("work"), status(s)],
+            |s| vec![s.content("status")],
+            |s| vec![status(s), s.content("status")],
+        ];
+        for (order, added) in orders.into_iter().enumerate() {
+            let mut s = Session::new();
+            s.enter("parent");
+            let earlier = s.enter("child");
+            s.finish(ClosureDisposition::Completed);
+            s.append(added(&s));
+            let command = command(&s, earlier, RetryPlacement::InPlaceOfResult);
+            let refused = retry(&s.state, command, &Rules, &s.ids);
+            assert!(
+                matches!(refused, Err(TransitionError::Malformed { reason, .. })
+                    if reason.contains("parent work")),
+                "order {order}: {refused:?}"
+            );
+        }
+    }
+
+    /// The refusal of a retry with no result to replace suggests the head only
+    /// where the head works, which is after the attempt has closed.
+    #[test]
+    fn a_missing_result_suggests_the_head_only_for_a_closed_attempt() {
+        let mut s = Session::new();
+        s.enter("parent");
+        let earlier = s.enter("child");
+        let result = RetryPlacement::InPlaceOfResult;
+        let try_at = |s: &Session, placement: &RetryPlacement| {
+            let command = command(s, earlier, placement.clone());
+            retry(&s.state, command, &Rules, &s.ids).map_err(|e| e.to_string())
+        };
+
+        let missing = "`Retry` has no result of the earlier attempt to replace";
+        assert_eq!(try_at(&s, &result).unwrap_err(), missing);
+        assert!(try_at(&s, &RetryPlacement::AtHead).is_err());
+
+        // The parent's own result takes the place of the child's.
+        s.finish(ClosureDisposition::Completed);
+        s.finish(ClosureDisposition::Completed);
+        let hinted = format!("{missing}; retry at the head");
+        assert_eq!(try_at(&s, &result).unwrap_err(), hinted);
+        let t = try_at(&s, &RetryPlacement::AtHead).unwrap();
+        s.commit_transition(t);
         assert_eq!(s.replay(), s.state);
     }
 

@@ -2,24 +2,31 @@
 //!
 //! Retrying the same transport reuses the invocation and its exact request
 //! bytes. Switching providers freezes a fresh input with its own resolution
-//! trace, caused by the failed invocation. Neither creates a scope attempt.
+//! trace, caused by the failed invocation. So does a request that offers
+//! hosted web search after the user has ruled it out. It is not sent, or it is
+//! stopped if its answer has not started, and the same provider gets a new one
+//! (#1222). Neither creates a scope attempt.
 
-use std::collections::{BTreeSet, BinaryHeap};
-use std::time::{Duration, Instant};
+use std::collections::BTreeSet;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 use verona_model::apply::Payload;
-use verona_model::id::{InvocationId, ObjectRef, OperationId};
+use verona_model::id::{EntryId, InvocationId, ObjectRef, OperationId};
 use verona_model::invocation::{InvocationInput, InvocationProgress, InvocationProgressed};
-use verona_model::refs::{ActorRef, EventRef};
-use verona_provider::adapter::{AdapterInfo, LoweredRequest};
+use verona_model::refs::{ActorRef, EventRef, SourceRef};
+use verona_model::state::SessionState;
+use verona_provider::adapter::{AdapterInfo, LoweredRequest, OmittedBlocks};
 use verona_provider::error::ProviderError;
 use verona_provider::event::DecodedResponse;
 use verona_provider::request::CanonicalRequest;
 use verona_provider::retry::{DelaySource, GiveUpReason, RetryPolicy, RetrySchedule};
-use verona_roles::role::RoleId;
+use verona_roles::resolve::ResolveError;
 use verona_tokens::endpoint::{InputEstimate, Reconciliation};
 use verona_tokens::estimator::EstimatorRegistry;
+use verona_types::{BilledTokens, ProviderId, RoleId};
 
 use crate::scheduler::TurnPolicy;
 
@@ -28,7 +35,6 @@ use crate::r#loop::{
 };
 use crate::roles::{HealthChange, RoleError, RoleProvider};
 use crate::session::EventDraft;
-use verona_roles::{prefs::ProviderId, resolve::ResolveError};
 
 /// Evidence from one observed dispatch of a frozen invocation input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,7 +43,8 @@ pub struct TransportAttempt {
     pub number: u32,
     /// The maximum number of sends the policy allowed for this provider.
     pub max_attempts: u32,
-    /// How long the transport ran before the result was observed.
+    /// How long the transport ran before the result was observed, by
+    /// tokio's clock, which a test can pause.
     pub elapsed: Duration,
     /// Comparison with this response's reported input usage, when available (#225).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -156,23 +163,72 @@ impl StreamFailure {
         &self,
         schedule: &mut RetrySchedule<'_>,
     ) -> Result<(Duration, DelaySource), GiveUpReason> {
-        if let InvocationFailure::Provider(error) = &self.reason {
-            // Some adapters report decoded output on the error itself. In
-            // either case, replaying that output could duplicate streamed text
-            // or tool calls already seen by the client.
-            let delivered = self.partial.is_some()
-                || matches!(error, ProviderError::StreamInterrupted { decoded, .. } if **decoded != DecodedResponse::default());
-            if !delivered && crate::roles::HealthFailure::account_quota(error) {
-                return Err(GiveUpReason::NotRetryable);
-            }
-            schedule.after_failure(error, delivered)
-        } else {
-            Err(GiveUpReason::NotRetryable)
+        let Some(error) = self.reason.provider_error() else {
+            // The schedule logs that it gives up on a provider. A tool call's
+            // deadline and a withdrawn request say nothing about one.
+            let ours = matches!(
+                self.reason,
+                InvocationFailure::ToolTimeout | InvocationFailure::SearchWithdrawn
+            );
+            return Err(if ours {
+                GiveUpReason::NotRetryable
+            } else {
+                schedule.give_up()
+            });
+        };
+        // Some adapters report decoded output on the error itself. In
+        // either case, replaying that output could duplicate streamed text
+        // or tool calls already seen by the client.
+        let delivered = self.partial.is_some()
+            || matches!(error, ProviderError::StreamInterrupted { decoded, .. } if **decoded != DecodedResponse::default());
+        if !delivered && crate::roles::HealthFailure::account_quota(error) {
+            return Err(schedule.give_up());
         }
+        schedule.after_failure(error, delivered)
     }
 }
 
 pub(crate) type TurnOutput = (InvocationInput, ReceivedOutput, EventRef, TurnPolicy);
+
+/// The context entries that an earlier request held. A compaction or a cut
+/// removes entries, so a later request can lack some of them (#1394).
+struct SentEntries(BTreeSet<EntryId>);
+
+impl SentEntries {
+    fn of(input: &InvocationInput) -> Self {
+        let entries = input.included_source_refs.iter().filter_map(|source| {
+            if let SourceRef::Entry { entry } = source {
+                Some(entry.entry_id)
+            } else {
+                None
+            }
+        });
+        Self(entries.collect())
+    }
+
+    /// Whether the request held `entry` or what it is a copy of. A compaction
+    /// carries entries as copies with new ids. What was sent once can be taken
+    /// once, even if a trace now shows it beside its copy.
+    ///
+    /// A summary also names the entries it derives from, but it has a body of
+    /// its own.
+    fn take(&mut self, entry: EntryId, state: &SessionState) -> bool {
+        let find = |id| state.context.tree_containing(id)?.get(id);
+        let mut pending = vec![entry];
+        while let Some(id) = pending.pop() {
+            if self.0.remove(&id) {
+                return true;
+            }
+            let Some(copy) = find(id) else {
+                // A notice that is not committed yet.
+                continue;
+            };
+            let sources = copy.base.derived_from.iter().map(|source| source.entry_id);
+            pending.extend(sources.filter(|id| find(*id).is_some_and(|e| e.body == copy.body)));
+        }
+        false
+    }
+}
 
 enum AttemptResult {
     Output(Box<TurnOutput>),
@@ -213,7 +269,7 @@ impl AgentLoop {
                 }
                 AttemptResult::Pressure(_) => {
                     return Err(LoopError::Compaction(
-                        "the compacted context still exceeds the resolved model's limit".into(),
+                        "the compacted context still exceeds the resolved model's limit",
                     ));
                 }
                 AttemptResult::Changed => {
@@ -225,6 +281,10 @@ impl AgentLoop {
         Ok(None)
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "previous is checked in the match guard, and a provider becomes unavailable only after a failed dispatch sets previous"
+    )]
     async fn invoke_target(
         &mut self,
         invocations: &mut Vec<InvocationId>,
@@ -272,11 +332,13 @@ impl AgentLoop {
                 hard,
             } = self.prepare(&choice, &settings, compaction)?;
             if let Some(hard) = hard {
-                let plan = self.hard_pressure(&prepared, &estimate, hard)?;
+                let plan = self.hard_pressure(&prepared, &choice.provider, hard)?;
                 return Ok(AttemptResult::Pressure(Box::new(plan)));
             }
             let invocation = prepared.input.invocation_id;
-            let observations = prepared.observations(&self.session);
+            // Bind the offer before dispatch. A refresh while waiting for
+            // the reply cannot supply a different native contract (#1582).
+            let mut policy = TurnPolicy::new(&prepared, self);
             let cause = previous.take().map(|(event, _)| event);
             let dispatch =
                 self.record_prepared(&prepared, &choice, cause, None, compaction.is_some())?;
@@ -292,8 +354,7 @@ impl AgentLoop {
                 .await?;
             let failure = match result {
                 Ok(response) => {
-                    let policy =
-                        TurnPolicy::new(&prepared.request, observations, &response.response);
+                    policy.observe(&response.response);
                     let received = (prepared.input, response, observed, policy);
                     return Ok(AttemptResult::Output(Box::new(received)));
                 }
@@ -322,11 +383,11 @@ impl AgentLoop {
                 }
                 return Ok(AttemptResult::Interrupted);
             }
+            unavailable.extend(reason.failed_provider(choice.provider));
             let error = LoopError::Invocation { invocation, reason };
             if invocations.len() == limit || !can_fallback {
                 return Err(error);
             }
-            unavailable.insert(choice.provider);
             previous = Some((failed, error));
             // A fallback freezes a new invocation. Apply messages and controls
             // received during the preceding transport before preparing it.
@@ -342,44 +403,46 @@ impl AgentLoop {
         Ok(if compaction {
             RoleId::from(verona_context::compaction::ROLE)
         } else {
-            crate::commands::scope_role(&self.session)?
-                .unwrap_or_else(|| RoleId::from(settings.role.as_str()))
+            crate::commands::scope_role(&self.session)?.unwrap_or_else(|| settings.role.clone())
         })
     }
 
     pub(crate) fn input_estimate(
         &self,
         request: &CanonicalRequest,
-        provider: &str,
+        omitted: &OmittedBlocks,
+        provider: &ProviderId,
         adapter: &AdapterInfo,
         epoch_preamble: ObjectRef,
         auxiliary: bool,
     ) -> Result<InputEstimate, LoopError> {
-        let model = request.model.as_str();
-        let estimator = EstimatorRegistry::default().estimator_for(&adapter.id, model);
-        let baseline = self
+        let estimator =
+            EstimatorRegistry::default().estimator_for(&adapter.id, request.model.as_str());
+        let costs = self
             .request_counts
-            .measure(request, estimator.as_ref())
-            .total_tokens();
+            .measure(request, omitted, estimator.as_ref());
+        let baseline = costs.total_tokens();
         let mut estimate = InputEstimate {
-            provider: provider.to_owned(),
-            model: model.to_owned(),
+            provider: provider.clone(),
+            model: request.model.clone(),
             family: estimator.family().clone(),
             preamble_override: if auxiliary {
-                Some(self.session.put_json(&request.preamble)?.to_string())
+                let reference = self.session.put_json(&request.preamble)?;
+                Some((*reference.as_digest()).into())
             } else {
                 None
             },
             baseline,
-            estimated: baseline,
+            // No observation yet. `calibrate` below replaces this with the
+            // latest compatible one, if there is any.
+            estimated: baseline.as_uncalibrated_billed(),
         };
 
         // The epoch preamble fixes the tool set and the adapter version fixes the
         // lowering. Consult the latest comparable dispatch's durable observation
         // so opening the same session in a new process gives the same prediction.
-        let mut previous: BinaryHeap<_> = self
-            .session
-            .state()
+        let state = self.session.state();
+        let mut previous: Vec<_> = state
             .invocations
             .records()
             .filter(|record| {
@@ -391,21 +454,25 @@ impl AgentLoop {
                 Some((
                     record.input.observed_through_seq,
                     *record.transport_attempts.last()?,
+                    &record.input,
                 ))
             })
             .collect();
+        previous.sort_by_key(|(seq, reference, _)| (*seq, *reference));
         // Read newest first. A missing counter or an intervening model switch
         // must not mask an earlier observation for this provider and tokenizer.
-        while let Some((_, reference)) = previous.pop() {
-            let digest = verona_store::objects::Digest::from_bytes(*reference.digest());
+        while let Some((_, reference, input)) = previous.pop() {
             let object = self
                 .session
                 .store()
-                .get(&digest)
+                .get(reference.as_digest())
                 .map_err(crate::controls::SettingsError::from)?;
-            if let Some(sample) = TransportAttempt::reconciliation_from(&object.bytes)
-                && estimate.calibrate(&sample)
-            {
+            let Some(sample) = TransportAttempt::reconciliation_from(&object.bytes) else {
+                continue;
+            };
+            let mut sent = SentEntries::of(input);
+            let kept = costs.kept_tokens(|entry| sent.take(entry, state));
+            if estimate.calibrate(&sample, kept) {
                 break;
             }
         }
@@ -414,6 +481,8 @@ impl AgentLoop {
 
     /// Send a tool-free auxiliary invocation without changing the context
     /// head or turning a model proposal into another operation (#274).
+    /// Cancelling `owner`, the token of the tool call that asked for it, also
+    /// stops the invocation.
     pub(crate) async fn send_summary(
         &mut self,
         dispatch: Dispatch,
@@ -421,9 +490,17 @@ impl AgentLoop {
         provider: &RoleProvider,
         request: LoweredRequest,
         estimate: &InputEstimate,
+        owner: &CancellationToken,
     ) -> Result<(EventRef, Option<ReceivedOutput>), LoopError> {
         let (observed, result) = self
-            .send_with_retry(dispatch, &choice.provider, provider, request, estimate)
+            .send_owned_with_retry(
+                dispatch,
+                &choice.provider,
+                provider,
+                request,
+                estimate,
+                Some(owner),
+            )
             .await?;
         match result {
             Ok(output) => Ok((observed, Some(output))),
@@ -437,16 +514,35 @@ impl AgentLoop {
 
     async fn send_with_retry(
         &mut self,
-        mut dispatch: Dispatch,
+        dispatch: Dispatch,
         provider_id: &ProviderId,
         provider: &RoleProvider,
         request: LoweredRequest,
         estimate: &InputEstimate,
     ) -> Result<(EventRef, Result<ReceivedOutput, Box<FailedTransport>>), LoopError> {
+        self.send_owned_with_retry(dispatch, provider_id, provider, request, estimate, None)
+            .await
+    }
+
+    /// As [`Self::send_with_retry`]. When a tool call started the invocation,
+    /// `owner` is that call's token and each attempt listens on a child of it.
+    #[expect(
+        clippy::unreachable,
+        reason = "the schedule has one delay fewer than the policy has attempts, so the last attempt returns"
+    )]
+    async fn send_owned_with_retry(
+        &mut self,
+        mut dispatch: Dispatch,
+        provider_id: &ProviderId,
+        provider: &RoleProvider,
+        request: LoweredRequest,
+        estimate: &InputEstimate,
+        owner: Option<&CancellationToken>,
+    ) -> Result<(EventRef, Result<ReceivedOutput, Box<FailedTransport>>), LoopError> {
         let invocation = dispatch.invocation;
-        let recovery = self
-            .providers
-            .recovery(provider_id, self.session.env().clock.now());
+        let now = self.session.env().clock.now();
+        let recovery = self.providers.recovery(provider_id, now);
+        let early = matches!(&recovery, Some(change) if now < change.evidence().retry_at);
         let policy = RetryPolicy::default();
         let mut schedule = policy.schedule();
         let max_attempts = policy.attempts();
@@ -454,8 +550,8 @@ impl AgentLoop {
             self.enter(LoopState::Streaming);
             let started = Instant::now();
             let result = self
-                .stream(dispatch, request.clone(), provider_id, provider)
-                .await;
+                .stream(dispatch, request.clone(), provider_id, provider, owner)
+                .await?;
             let elapsed = started.elapsed();
             self.enter(LoopState::Committing);
             let attempt = |outcome, input_reconciliation, provider_health| TransportAttempt {
@@ -500,11 +596,23 @@ impl AgentLoop {
                 decision.err(),
                 &record,
             );
+            // The provider is still down, so a resumed session makes no other
+            // early call.
+            if early && health.is_some() {
+                self.providers.keep_cooldowns();
+            }
+            // A refused request starts no cooldown, so `health` says nothing
+            // about it. A fallback must not repeat output that already arrived.
+            let refused = record.partial.is_none()
+                && matches!(&reason, InvocationFailure::Provider(error)
+                    if crate::roles::HealthFailure::refused_request(error));
             let can_fallback = health.is_some()
+                || refused
                 || matches!(
                     decision,
                     Err(GiveUpReason::AttemptsExhausted | GiveUpReason::RetryAfterTooLong { .. })
-                );
+                )
+                || matches!(reason, InvocationFailure::SearchWithdrawn);
             let observed = self.observe(dispatch, &attempt(outcome, check, health))?;
             let Ok((delay, _)) = decision else {
                 let failed = FailedTransport {
@@ -578,7 +686,7 @@ impl AgentLoop {
 fn reconcile(estimate: &InputEstimate, response: &DecodedResponse) -> Option<Reconciliation> {
     response.usage.input_tokens?;
     let input = response.usage.total_input_tokens();
-    Some(estimate.reconcile(input, (input / 20).max(16)))
+    Some(estimate.reconcile(input, BilledTokens::new((input.get() / 20).max(16))))
 }
 
 #[cfg(test)]

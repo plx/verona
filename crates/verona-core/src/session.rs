@@ -48,35 +48,19 @@ use verona_model::epoch::{Epoch, EpochReason};
 use verona_model::event::{Attribution, DecodeError, JournalEvent, RawEvent, SessionEvent};
 use verona_model::id::{EventId, Id, IdGen, MessageId, ObjectRef, Seq, SessionId};
 use verona_model::message::MessageReceived;
-use verona_model::refs::{ActorRef, EventRef, SourceRef, Timestamp};
+use verona_model::refs::{ActorRef, EventRef, SourceRef};
 use verona_model::session::SessionCreated;
 use verona_model::state::SessionState;
 use verona_model::transition::{Append, NewEntry, TransitionError, append};
-use verona_protocol::command::CommandId as ClientCommandId;
-use verona_store::journal::{Journal, JournalError, UnixMillis};
-use verona_store::objects::{Digest, MediaType, ObjectError, ObjectStore};
+use verona_protocol::command::ClientCommandId;
+use verona_store::journal::{Journal, JournalError};
+use verona_store::layout::ProjectStore;
+use verona_store::objects::{FsObjectStore, ObjectError, ObjectStore};
 use verona_telemetry::export::{Batch, Writer};
+use verona_types::MediaType;
+use verona_types::time::{Clock, SystemClock};
 
 use crate::prepare::RequestPreamble;
-
-/// A source of the time an event is recorded at.
-///
-/// Event order never depends on it (spec 2): the journal's sequence numbers
-/// order events. It is a trait so that tests can fix the times they record.
-pub trait Clock: Send + Sync + fmt::Debug {
-    /// The current time.
-    fn now(&self) -> Timestamp;
-}
-
-/// The system's wall clock.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SystemClock;
-
-impl Clock for SystemClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(UnixMillis::now().0)
-    }
-}
 
 /// What a session needs from the world: where its events and objects go,
 /// where fresh ids come from, and the time.
@@ -101,6 +85,20 @@ impl SessionEnv {
             store,
             ids: Arc::new(verona_model::id::SystemIdGen),
             clock: Arc::new(SystemClock),
+        }
+    }
+
+    /// An environment over one project's sessions and objects that shares
+    /// the project store's id source and clock, so that the events a session
+    /// commits and the lifecycle events the store commits itself
+    /// (`verona_store::sessions`) take ids and times from one place.
+    #[must_use]
+    pub fn for_project(project: &Arc<ProjectStore>) -> Self {
+        Self {
+            journal: Arc::<ProjectStore>::clone(project),
+            store: Arc::<FsObjectStore>::clone(project.objects()),
+            ids: Arc::clone(project.ids()),
+            clock: Arc::clone(project.clock()),
         }
     }
 
@@ -133,7 +131,7 @@ impl fmt::Debug for SessionEnv {
 /// such as an epoch or a transition, name the event that defines them
 /// ([`Session::event_ref`]). The session adds the session id, the sequence
 /// number, the time, the kind, and the schema version.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventDraft {
     /// The event's id.
     pub id: EventId,
@@ -189,7 +187,7 @@ pub enum SessionError {
         actual: Seq,
     },
     /// The reducer refused an event, so nothing was appended.
-    #[error("the reducer refused event #{seq}: {source}")]
+    #[error("the reducer refused event #{seq}")]
     Refused {
         /// The event's sequence number.
         seq: Seq,
@@ -198,7 +196,7 @@ pub enum SessionError {
         source: ApplyError,
     },
     /// A journal event could not be read as this version's event.
-    #[error("event #{seq} could not be decoded: {source}")]
+    #[error("event #{seq} could not be decoded")]
     Decode {
         /// The event's sequence number.
         seq: Seq,
@@ -217,10 +215,10 @@ pub enum SessionError {
     #[error("the session has no epoch")]
     NoEpoch,
     /// A context transition was refused.
-    #[error("the transition was refused: {0}")]
+    #[error("the transition was refused")]
     Transition(#[from] TransitionError),
     /// The selected history could not be checked for notice placement.
-    #[error("could not check entry {entry} for notice placement: {source}")]
+    #[error("could not check entry {entry} for notice placement")]
     NoticeHistory {
         /// The unreadable entry.
         entry: verona_model::id::EntryId,
@@ -229,7 +227,7 @@ pub enum SessionError {
         source: crate::prepare::MaterializeError,
     },
     /// The recorded message object could not be decoded.
-    #[error("could not read message object {object}: {source}")]
+    #[error("could not read message object {object}")]
     InputObject {
         /// The frozen object.
         object: ObjectRef,
@@ -238,16 +236,27 @@ pub enum SessionError {
         source: serde_json::Error,
     },
     /// A value could not be encoded.
-    #[error("could not encode: {0}")]
+    #[error("could not encode")]
     Encode(#[source] serde_json::Error),
     /// A successful plan operation has invalid recorded arguments.
-    #[error("invalid recorded session plan: {0}")]
+    #[error("invalid recorded session plan")]
     Plan(#[source] verona_tools::result::ToolError),
+    /// A settlement needed to recover the plan could not be decoded.
+    #[error("could not recover the plan from operation {operation} (object {object})")]
+    PlanRecord {
+        /// The operation being replayed.
+        operation: verona_model::id::OperationId,
+        /// The unreadable result.
+        object: ObjectRef,
+        /// The decoding error.
+        #[source]
+        source: serde_json::Error,
+    },
     /// The object store failed.
-    #[error("the object store failed: {0}")]
+    #[error("the object store failed")]
     Store(#[from] ObjectError),
     /// The journal failed for another reason.
-    #[error("the journal failed: {0}")]
+    #[error("the journal failed")]
     Journal(#[source] JournalError),
 }
 
@@ -259,6 +268,12 @@ impl SessionError {
         matches!(self, Self::HeadMoved { .. })
     }
 }
+
+/// The envelope's extension field for the client's own command id. The
+/// generated `command_id` stands next to it (spec 3.2).
+/// [`Session::with_command`] stamps both on each commit, and a repeated
+/// command is found through this one.
+pub(crate) const CLIENT_COMMAND_ID: &str = "client_command_id";
 
 /// One session: the single writer of its journal, and the state derived
 /// from it (spec 3.1, 14.1).
@@ -272,6 +287,9 @@ pub struct Session {
     epoch: Option<Epoch>,
     pub(crate) notices: tokio::sync::broadcast::Sender<crate::api::Notice>,
     command: Option<(verona_model::id::CommandId, ClientCommandId)>,
+    /// Set once an engine owns this writer. Its commits then run only on
+    /// blocking threads, and debug builds check each one (#793).
+    pub(crate) off_workers: bool,
 }
 
 impl fmt::Debug for Session {
@@ -314,6 +332,7 @@ impl Session {
             archive: None,
             plan_cache: (Seq::ZERO, verona_tools_session::plan::Plan::default()),
             notices: tokio::sync::broadcast::channel(256).0,
+            off_workers: false,
         }
     }
 
@@ -340,6 +359,11 @@ impl Session {
 
     /// Opens a session by replaying its journal (spec 3.1).
     ///
+    /// Logs one warning if the recorded working directory is not an absolute
+    /// path here, because [`SessionInfo::working_directory`] then has none.
+    ///
+    /// [`SessionInfo::working_directory`]: verona_model::state::SessionInfo::working_directory
+    ///
     /// # Errors
     ///
     /// [`SessionError::NotFound`] when the journal holds no events for the
@@ -349,6 +373,12 @@ impl Session {
         session.catch_up()?;
         if session.state.applied_through_seq.is_none() {
             return Err(SessionError::NotFound(id));
+        }
+        let info = &session.state.session;
+        if info.recorded_working_directory().is_some() && info.working_directory().is_none() {
+            verona_log::warn!(
+                "ignoring the session's recorded working directory: it is not an absolute path here";
+                session = id);
         }
         Ok(session)
     }
@@ -381,6 +411,10 @@ impl Session {
         self.state = state;
         self.epoch = epoch;
         if count != 0 {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the send fails only when nobody listens"
+            )]
             let _ = self
                 .notices
                 .send(crate::api::Notice::Committed(self.head()));
@@ -413,6 +447,9 @@ impl Session {
         &mut self,
         drafts: Vec<EventDraft>,
     ) -> Result<Vec<RawEvent>, SessionError> {
+        if self.off_workers {
+            crate::api::assert_blocking_allowed();
+        }
         let expected = self.head();
         let mut spans = Batch::default();
         if self.trace.is_some() {
@@ -435,13 +472,15 @@ impl Session {
         self.epoch = epoch;
         if let Some(trace) = &mut self.trace {
             trace.commit(spans, |key| {
-                self.env
-                    .store
-                    .get(&Digest::from_bytes(*key.digest()))
-                    .ok()
-                    .map(|o| o.bytes)
+                // absent-ok: a trace can leave out a counter or a label, and
+                // the commit has succeeded.
+                self.env.store.get(key.as_digest()).ok().map(|o| o.bytes)
             });
         }
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the send fails only when nobody listens"
+        )]
         let _ = self
             .notices
             .send(crate::api::Notice::Committed(self.head()));
@@ -515,7 +554,7 @@ impl Session {
             let mut extensions = Map::new();
             let command_id = self.command.as_ref().map(|(model, client)| {
                 extensions.insert(
-                    "client_command_id".into(),
+                    CLIENT_COMMAND_ID.into(),
                     serde_json::Value::String(client.as_str().to_owned()),
                 );
                 *model
@@ -805,7 +844,7 @@ impl Session {
     /// When the store fails.
     pub fn put(&self, media_type: &MediaType, bytes: &[u8]) -> Result<ObjectRef, SessionError> {
         let outcome = self.env.store.put(media_type, bytes)?;
-        Ok(ObjectRef::from_digest(*outcome.meta.digest.as_bytes()))
+        Ok(outcome.meta.object_ref())
     }
 
     /// Stores the JSON of `value` and returns its reference.
@@ -820,8 +859,9 @@ impl Session {
 }
 
 /// Keeps the latest epoch record. The reducer keeps only the epoch's id, and
-/// preparing an invocation needs its preamble reference (spec 4.3).
-pub(crate) fn track_epoch(epoch: &mut Option<Epoch>, event: &AnyEvent) {
+/// preparing an invocation needs its preamble reference (spec 4.3). Call it
+/// for each event of a replay, in order.
+pub fn track_epoch(epoch: &mut Option<Epoch>, event: &AnyEvent) {
     let JournalEvent::Known(event) = event else {
         return;
     };
@@ -841,7 +881,7 @@ pub(crate) mod rebuild_tests;
 #[cfg(test)]
 mod tests {
     use verona_content::item::Role;
-    use verona_model::id::{IdGen, SequentialIdGen};
+    use verona_model::id::SequentialIdGen;
     use verona_model::session::SessionRenamed;
     use verona_store::journal::SqliteJournal;
     use verona_store::objects::MemoryObjectStore;
@@ -869,6 +909,72 @@ mod tests {
         let opened = Session::open(env, session.id()).expect("open");
         assert_eq!(opened.state(), session.state());
         assert_eq!(opened.epoch(), session.epoch());
+    }
+
+    /// Hosts can have recorded such a path before #770, and a session can come
+    /// from another operating system.
+    #[test]
+    fn a_working_directory_that_is_no_absolute_path_replays_with_one_warning() {
+        use crate::diagnostics::tests::{ALL_EVENTS, observe};
+        use serde_json::json;
+        use verona_model::session::RecordedWorkingDirectory;
+
+        for (dirs, warns) in [
+            (&["private/work"][..], true),
+            (&["private/work", "private/other"], true),
+            (&["C:\\private\\work"], true),
+            (&["private/work", "/work"], false),
+            (&["/work"], false),
+            (&[], false),
+        ] {
+            let env = env();
+            let mut session = Session::create(env.clone()).unwrap();
+            for dir in dirs {
+                let assigned = json!({
+                    "project_id": "p", "basis": "declared", "working_directory": dir,
+                });
+                let assigned = serde_json::from_value(assigned).unwrap();
+                let event = EventDraft::new(
+                    session.next_id(),
+                    ActorRef::Harness,
+                    Payload::SessionProjectAssigned(assigned),
+                );
+                session.commit(vec![event]).unwrap();
+            }
+            let title = "Later".to_owned();
+            let event = EventDraft::new(
+                session.next_id(),
+                ActorRef::User,
+                Payload::SessionRenamed(SessionRenamed { title }),
+            );
+            session.commit(vec![event]).unwrap();
+
+            let check = observe(ALL_EVENTS, "verona_core::session", "WARN");
+            let mut reopened = Session::open(env, session.id()).unwrap();
+            assert_eq!(reopened.catch_up().unwrap(), 0);
+            let warning = json!({
+                "message": "ignoring the session's recorded working directory: \
+                            it is not an absolute path here",
+                "session": session.id(),
+            });
+            check(
+                if warns {
+                    std::slice::from_ref(&warning)
+                } else {
+                    &[]
+                },
+                &["private"],
+            );
+
+            assert_eq!(reopened.state(), session.state());
+            let info = &reopened.state().session;
+            assert_eq!(info.title.as_deref(), Some("Later"));
+            let recorded = info
+                .recorded_working_directory()
+                .map(RecordedWorkingDirectory::as_str);
+            assert_eq!(recorded, dirs.last().copied());
+            assert_eq!(info.working_directory().is_none(), warns || dirs.is_empty());
+        }
     }
 
     #[test]
@@ -968,7 +1074,13 @@ mod tests {
         use verona_telemetry::LogConfig;
 
         let writes = Arc::new(AtomicUsize::new(0));
-        let count = writes.clone();
+        let memory = opentelemetry_sdk::trace::InMemorySpanExporter::default();
+        let exporter = verona_telemetry::export::Exporter::new(
+            opentelemetry_sdk::trace::SdkTracerProvider::builder()
+                .with_simple_exporter(memory.clone())
+                .build(),
+        );
+        let count = Arc::clone(&writes);
         let dispatch = LogConfig {
             filter: Some("verona_telemetry::span=info".into()),
             ..LogConfig::default()
@@ -986,7 +1098,8 @@ mod tests {
             let mut session = Session::create(env.clone()).unwrap();
             let mut other = Session::open(env, session.id()).unwrap();
             session.trace =
-                Writer::for_session(None, session.id(), ["read"].into_iter()).map(Box::new);
+                Writer::for_session(Some(&exporter), session.id(), ["read"].into_iter())
+                    .map(Box::new);
             assert!(session.trace.is_some());
 
             let request = session
@@ -1020,9 +1133,54 @@ mod tests {
             );
             assert_eq!(session.catch_up().unwrap(), 2);
             assert_eq!(writes.load(Ordering::SeqCst), 0);
+            assert_eq!(memory.get_finished_spans().unwrap().len(), 0);
             session.commit(pending).unwrap();
             assert_eq!(writes.load(Ordering::SeqCst), 1);
+            let spans = memory.get_finished_spans().unwrap();
+            assert_eq!(spans.len(), 1);
+            assert_eq!(spans[0].name, "execute_tool read");
         });
+    }
+
+    #[cfg(debug_assertions)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    #[expect(clippy::disallowed_methods, reason = "the test awaits each task")]
+    async fn an_engine_session_commits_only_where_blocking_is_allowed() {
+        fn rename(session: &mut Session, title: &str) {
+            session
+                .commit(vec![EventDraft::new(
+                    session.next_id(),
+                    ActorRef::User,
+                    Payload::SessionRenamed(SessionRenamed {
+                        title: title.into(),
+                    }),
+                )])
+                .unwrap();
+        }
+        let session = Session::create(env()).unwrap();
+        // The check skips a session no engine owns.
+        let mut session = tokio::spawn(async move {
+            let mut session = session;
+            rename(&mut session, "On a worker");
+            session
+        })
+        .await
+        .unwrap();
+        session.off_workers = true;
+        let mut session = tokio::task::spawn_blocking(move || {
+            rename(&mut session, "On a blocking thread");
+            session
+        })
+        .await
+        .unwrap();
+        let panic = tokio::spawn(async move { rename(&mut session, "On a worker again") })
+            .await
+            .unwrap_err()
+            .into_panic();
+        assert_eq!(
+            panic.downcast_ref::<&str>(),
+            Some(&"blocking store work ran on an async worker; run it in spawn_blocking")
+        );
     }
 
     #[test]
@@ -1053,10 +1211,7 @@ mod tests {
         ));
         assert_eq!(session.state(), &before);
         assert!(session.epoch().is_none());
-        assert_eq!(
-            env.journal.head(&session.id().to_string()).ok(),
-            Some(Seq::new(2))
-        );
+        assert_eq!(env.journal.head(&session.id()).ok(), Some(Seq::new(2)));
 
         assert_eq!(session.catch_up().expect("catch up"), 1);
         assert_eq!(session.state().session.title.as_deref(), Some("Elsewhere"));
@@ -1078,10 +1233,7 @@ mod tests {
             )])
             .expect_err("created twice");
         assert!(matches!(error, SessionError::Refused { .. }), "{error}");
-        assert_eq!(
-            env.journal.head(&session.id().to_string()).ok(),
-            Some(Seq::new(1))
-        );
+        assert_eq!(env.journal.head(&session.id()).ok(), Some(Seq::new(1)));
     }
 
     #[test]

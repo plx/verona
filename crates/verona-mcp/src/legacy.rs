@@ -20,7 +20,7 @@
 //! # Ok(())
 //! # }
 //! ```
-#![allow(
+#![expect(
     deprecated,
     reason = "Only this adapter speaks the deprecated MCP client methods"
 )]
@@ -42,7 +42,7 @@ use rmcp::{
         ListRootsResult, ProtocolVersion, Role, Root, RootsCapabilities, SamplingCapability,
         SamplingMessage, SamplingMessageContentBlock,
     },
-    service::{NotificationContext, RequestContext},
+    service::RequestContext,
 };
 use tokio::sync::{Mutex, MutexGuard, watch};
 use url::Url;
@@ -125,8 +125,8 @@ impl LegacyOptions {
         if !path.is_absolute() {
             return Err(ToolError::invalid_arguments("MCP roots must be absolute"));
         }
-        let root = path.canonicalize().map_err(|_| inaccessible())?;
-        std::fs::read_dir(&root).map_err(|_| inaccessible())?;
+        let root = path.canonicalize().map_err(|error| inaccessible(&error))?;
+        std::fs::read_dir(&root).map_err(|error| inaccessible(&error))?;
         if !self.roots.contains(&root) {
             self.roots.push(root);
         }
@@ -165,8 +165,9 @@ impl LegacyOptions {
     }
 }
 
-fn inaccessible() -> ToolError {
-    ToolError::invalid_arguments("MCP root is not an accessible directory")
+/// The system's error holds no path.
+fn inaccessible(error: &std::io::Error) -> ToolError {
+    ToolError::invalid_arguments(format!("MCP root is not an accessible directory: {error}"))
 }
 
 pub(super) struct Active<'a> {
@@ -181,25 +182,16 @@ impl Drop for Active<'_> {
 }
 
 pub(super) struct Handler {
-    changes: watch::Sender<()>,
     options: Arc<LegacyOptions>,
     timeout: Duration,
 }
 
 impl Handler {
-    pub(super) fn new(
-        changes: watch::Sender<()>,
-        options: Arc<LegacyOptions>,
-        timeout: Duration,
-    ) -> Self {
+    pub(super) fn new(options: Arc<LegacyOptions>, timeout: Duration) -> Self {
         if let Some(sampling) = &options.sampling {
             sampling.active.send_replace(None);
         }
-        Self {
-            changes,
-            options,
-            timeout,
-        }
+        Self { options, timeout }
     }
 }
 
@@ -226,10 +218,6 @@ impl ClientHandler for Handler {
         info
     }
 
-    async fn on_tool_list_changed(&self, _context: NotificationContext<RoleClient>) {
-        self.changes.send_replace(());
-    }
-
     async fn list_roots(
         &self,
         context: RequestContext<RoleClient>,
@@ -240,6 +228,7 @@ impl ClientHandler for Handler {
         let mut roots = Vec::new();
         for path in &self.options.roots {
             // Never follow a replacement symlink to a newly visible directory.
+            // absent-ok: a root that does not resolve is not offered either.
             if tokio::fs::canonicalize(path).await.as_ref().ok() == Some(path)
                 && tokio::fs::read_dir(path).await.is_ok()
                 && let Ok(uri) = Url::from_directory_path(path)
@@ -266,6 +255,10 @@ impl ClientHandler for Handler {
         let denied = || ErrorData::new(ErrorCode(-1), "Sampling declined", None);
         let mut active = sampling.active.subscribe();
         let tool = active.borrow_and_update().clone().ok_or_else(denied)?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the lock fails only while another sample runs, and the server learns only that this one is declined"
+        )]
         let _guard = sampling.in_flight.try_lock().map_err(|_| denied())?;
         let sample = checked_request(params, tool, sampling.limit)?;
         let request = sampling.host.sample(&sampling.role, sample);

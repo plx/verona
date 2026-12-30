@@ -1,21 +1,27 @@
-//! Project-specific journal reads and terminal outcomes for the ACP launcher (#287, #701).
+//! Project-specific journal reads and terminal outcomes for the ACP launcher (#287, #701, #793).
 use super::{Engine, ErrorInfo, ErrorKind, Host, SessionHandle, Subscribe, Subscription};
 use async_trait::async_trait;
-use std::{path::Path, time::Duration};
+use std::time::Duration;
 use verona_acp::{McpServers, Position, SessionHost, StopReason};
-use verona_core::r#loop::LoopStop;
+use verona_config::schema::MCP;
+use verona_core::{
+    api::{ApiError, SessionReader},
+    r#loop::LoopStop,
+};
 use verona_credentials::{environment::SecretEnvironment, resolve::CredentialsConfig};
 use verona_model::{
     id::{InvocationId, Seq},
     pressure::PressureTier,
     refs::SourceRef,
+    state::SessionState,
 };
 use verona_provider::event::StopReason as ProviderStop;
+use verona_types::{AbsolutePath, RoleId, error::ErrorChain};
 
 impl Host {
     fn client_mcp_environment(
         &self,
-        cwd: &Path,
+        cwd: &AbsolutePath,
         servers: &McpServers,
     ) -> anyhow::Result<SecretEnvironment> {
         let layout = super::StorageLayout::from_env()?;
@@ -27,18 +33,17 @@ impl Host {
         let allowed = config.execution_settings()?;
         let configured = allowed
             .values()
-            .get("mcp")
+            .get(MCP.name)
             .and_then(|mcp| mcp.get("servers"));
+        // An entry with only filters counts too. The editor's server would run
+        // without them, and they can keep a tool away from the model.
         anyhow::ensure!(
             !servers
                 .names()
-                .any(|name| configured.is_some_and(|entries| entries.get(name).is_some())),
+                .any(|name| configured.is_some_and(|entries| entries.get(name.as_str()).is_some())),
             "client MCP server conflicts with Verona configuration"
         );
-        let credentials = host
-            .section::<CredentialsConfig>("credentials")
-            .map_err(|_| anyhow::anyhow!("invalid host credential settings"))?
-            .unwrap_or_default();
+        let credentials = host.get_section::<CredentialsConfig>()?.unwrap_or_default();
         Ok(SecretEnvironment::from_config(&credentials))
     }
 }
@@ -48,22 +53,26 @@ impl SessionHost for Host {
     async fn open_with_mcp(
         &self,
         command: super::ClientCommand,
-        cwd: &Path,
+        cwd: &AbsolutePath,
         servers: &McpServers,
     ) -> Result<SessionHandle, ErrorInfo> {
         const DEADLINE: Duration = Duration::from_secs(30);
         let secrets = self
             .client_mcp_environment(cwd, servers)
-            .map_err(|e| ErrorInfo::new(ErrorKind::InvalidCommand, e.to_string()))?;
-        let engine = self.engine()?;
+            .map_err(|e| ErrorInfo::new(ErrorKind::InvalidCommand, format!("{e:#}")))?;
+        let engine = self.engine(&command).await?;
         if servers.names().any(|name| engine.has_mcp_server(name)) {
             return Err(ErrorInfo::new(
                 ErrorKind::InvalidCommand,
                 "client MCP server conflicts with a configured server",
             ));
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a timeout's error says only that it passed, which the message says"
+        )]
         tokio::time::timeout(DEADLINE, async {
-            let sources = servers.connect(cwd, &secrets, DEADLINE).await?;
+            let sources = servers.connect(cwd.as_path(), &secrets, DEADLINE).await?;
             engine
                 .open_with_client_mcp(command, sources)
                 .await
@@ -73,37 +82,31 @@ impl SessionHost for Host {
         .map_err(|_| ErrorInfo::new(ErrorKind::Internal, "client MCP startup timed out"))?
     }
 
-    fn position(&self, session: &SessionHandle) -> Result<Position, ErrorInfo> {
-        let state = session
-            .reader()
-            .state()
-            .map_err(|err| ErrorInfo::new(ErrorKind::Storage, err.to_string()))?;
+    async fn position(&self, session: &SessionHandle) -> Result<Position, ErrorInfo> {
+        let state = read_state(session, SessionReader::state).await?;
         Ok(Position {
             after: state.applied_through_seq.unwrap_or_default(),
             revision: state.head_revision_id,
         })
     }
-    fn history(&self, request: Subscribe) -> Result<Subscription<SessionHandle>, ErrorInfo> {
-        Engine::replay(&self.project, request)
+    async fn history(&self, request: Subscribe) -> Result<Subscription<SessionHandle>, ErrorInfo> {
+        Engine::replay(self.project.dir(), request).await
     }
 
-    fn internal_output(
+    async fn internal_output(
         &self,
         session: &SessionHandle,
         through: Seq,
         invocation: InvocationId,
-        role: &str,
+        role: &RoleId,
     ) -> Result<bool, ErrorInfo> {
-        if role != verona_context::compaction::ROLE {
+        if *role != RoleId::from(verona_context::compaction::ROLE) {
             return Ok(false);
         }
         // A user can select this role for ordinary conversation too. Only
         // the handoff request cites the hard measurement for its revision.
         // Use the start frontier even if the writer has since rebuilt it.
-        let state = session
-            .reader()
-            .state_at(through)
-            .map_err(|err| ErrorInfo::new(ErrorKind::Storage, err.to_string()))?;
+        let state = read_state(session, move |reader| reader.state_at(through)).await?;
         let record = state
             .invocations
             .get(invocation)
@@ -128,7 +131,7 @@ impl SessionHost for Host {
     }
     async fn wait_turn(&self, session: &SessionHandle) -> Result<StopReason, ErrorInfo> {
         let outcome = session
-            .wait_idle()
+            .wait_idle_for_client()
             .await?
             .ok_or_else(|| ErrorInfo::new(ErrorKind::InvalidCommand, "no prompt turn is active"))?;
         Ok(match outcome.stop {
@@ -141,9 +144,6 @@ impl SessionHost for Host {
             LoopStop::Stopped(ProviderStop::Refusal { .. } | ProviderStop::ContentFilter) => {
                 StopReason::Refusal
             }
-            LoopStop::Stopped(ProviderStop::StopSequence { .. } | ProviderStop::EndTurn) => {
-                StopReason::EndTurn
-            }
             LoopStop::Stopped(other) => {
                 return Err(ErrorInfo::new(
                     ErrorKind::Provider,
@@ -152,4 +152,17 @@ impl SessionHost for Host {
             }
         })
     }
+}
+
+/// Reduces the session's journal on a blocking thread. A long session takes
+/// a while, and the ACP connection's tasks share the runtime's workers.
+async fn read_state(
+    session: &SessionHandle,
+    read: impl FnOnce(&SessionReader) -> Result<SessionState, ApiError> + Send + 'static,
+) -> Result<SessionState, ErrorInfo> {
+    session
+        .reader()
+        .offload(read)
+        .await
+        .map_err(|err| ErrorInfo::new(ErrorKind::Storage, ErrorChain::new(&err).to_string()))
 }

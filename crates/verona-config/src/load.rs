@@ -11,7 +11,8 @@
 //! 4. the personal file, the person's own settings for this project, kept
 //!    outside it and shared by all its worktrees (see [`crate::personal`]),
 //! 5. the local file, `.verona/config.local.toml`, for one checkout,
-//! 6. `VERONA_*` environment variables,
+//! 6. `VERONA_*` environment variables, without the reserved names and the
+//!    provider keys (see [`crate::layer`]),
 //! 7. command-line overrides.
 //!
 //! A missing file is an absent layer, not an error.
@@ -36,24 +37,33 @@
 //!
 //! Loading fails with the file and line on invalid TOML, and when a known
 //! section is not a table. Unknown top-level keys only warn
-//! ([`Config::warnings`]) and stay in [`Config::values`]. A section's
-//! contents are checked when its owner reads it with [`Config::section`],
-//! whose errors also name the file and line of the offending key.
+//! ([`Config::warnings`]) and stay in [`Config::values`]. So do unknown keys
+//! in the tables that [`SectionSpec::known_keys`] lists, and so does a
+//! [host-only](crate::schema::SectionScope::HostOnly) section set in the
+//! project or checkout-local file, which its owner ignores there because it
+//! reads [`Config::host_settings`]. A section's contents are checked when its
+//! owner reads it with [`Config::section`] or [`Config::get_section`], whose
+//! errors also name the file and line of the offending key.
 //!
 //! Per the spec, the session receives configuration as recorded events; this
 //! module only loads and merges. [`Config::layers`] keeps each layer's own
 //! values for recording.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
+use toml::de::ValueDeserializer;
 use toml::{Table, Value};
+use verona_types::{ConfigRoot, escape::Escaped};
 
-use crate::layer::{KeyPath, Layer, LayerData, Origin, Source, key_at_offset};
-use crate::schema::{Schema, Section, TopLevel};
+use crate::layer::{
+    ENV_PREFIX, KeyPath, Layer, LayerData, Location, Origin, Override, Source, env_pair,
+    key_at_offset, key_starts_at,
+};
+use crate::schema::{CREDENTIALS, FREE_FORM, Schema, Section, SectionSpec, TopLevel};
 
 /// Selects the named profile when neither the loader nor a flag selected one.
 pub const PROFILE_ENV: &str = "VERONA_PROFILE";
@@ -79,29 +89,77 @@ pub fn local_file(root: &Path) -> PathBuf {
     root.join(PROJECT_DIR).join(LOCAL_FILE)
 }
 
+/// Whether `layer` is one that [`Config::host_settings`] keeps: every layer
+/// but the project file and the checkout-local file.
+pub(crate) fn is_host_layer(layer: Layer) -> bool {
+    !matches!(layer, Layer::Project | Layer::Local)
+}
+
+/// The variables that the host's layers name as provider keys, in the `env`
+/// list of a `credentials.<provider>` table.
+///
+/// The project and checkout-local files do not count. `credentials` is
+/// host-only, and a repository that could name any variable here could
+/// switch off one of the user's settings. A list that a higher layer
+/// replaces, or in a profile that is not selected, does count: its variable
+/// holds a key all the same. So does a single string, which the section's
+/// owner rejects.
+fn provider_key_vars<'a>(layers: impl Iterator<Item = &'a LayerData>) -> BTreeSet<&'a str> {
+    layers
+        .filter(|layer| is_host_layer(layer.layer()))
+        .map(LayerData::values)
+        .flat_map(|values| {
+            let profiles = values.get("profiles").and_then(Value::as_table);
+            let profiles = profiles.into_iter().flat_map(Table::values);
+            profiles.filter_map(Value::as_table).chain([values])
+        })
+        .filter_map(|values| values.get(CREDENTIALS.name).and_then(Value::as_table))
+        .flat_map(Table::values)
+        .filter_map(|provider| provider.get("env"))
+        .flat_map(|names| match names {
+            Value::Array(names) => names.as_slice(),
+            name => std::slice::from_ref(name),
+        })
+        .filter_map(Value::as_str)
+        .collect()
+}
+
 /// Why configuration could not be loaded or read.
+///
+/// The messages escape control characters and direction overrides in text
+/// that comes from a file, a variable or an argument. The fields keep it as
+/// it was written, except that a deserializer's `message` is already escaped
+/// when the key or value at fault holds a line break.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     /// A file exists but could not be read.
-    #[error("could not read {}: {source}", path.display())]
+    #[error("could not read {}", Escaped::line(path.display()))]
     Io {
+        /// The layer that the file holds.
+        layer: Layer,
         /// The file.
         path: PathBuf,
         /// The underlying error.
         source: io::Error,
     },
     /// A file is not valid TOML.
-    #[error("{}:{location}: {message}", path.display())]
+    #[error("{}:{location}: {}", Escaped::line(path.display()), Escaped::block(message))]
     Parse {
+        /// The layer that the file holds.
+        layer: Layer,
         /// The file.
         path: PathBuf,
         /// Where the parser stopped.
-        location: crate::layer::Location,
+        location: Location,
         /// The parser's message.
         message: String,
     },
     /// A command-line override is malformed.
-    #[error("invalid override `{text}`: {message}")]
+    #[error(
+        "invalid override `{}`: {}",
+        Escaped::line(text),
+        Escaped::block(message)
+    )]
     InvalidOverride {
         /// The override as given.
         text: String,
@@ -109,7 +167,7 @@ pub enum ConfigError {
         message: String,
     },
     /// Text that should be a dotted key is not one.
-    #[error("invalid key `{text}`: {message}")]
+    #[error("invalid key `{}`: {}", Escaped::line(text), Escaped::block(message))]
     InvalidKey {
         /// The text.
         text: String,
@@ -117,15 +175,160 @@ pub enum ConfigError {
         message: String,
     },
     /// A value has the wrong shape for its key.
-    #[error("{}key `{key}`: {message}", at.as_ref().map_or_default(|at| format!("{at}: ")))]
+    #[error(
+        "{}key `{key}`: {}",
+        at.as_ref().map_or_default(|at| format!("{at}: ")),
+        Escaped::block(message)
+    )]
     Invalid {
         /// The key whose value is wrong.
         key: KeyPath,
         /// Where the value was set, when it is known.
         at: Option<Source>,
-        /// What is wrong with it.
-        message: String,
+        /// What is wrong with it. Boxed, so that the error does not grow past
+        /// the size that Clippy allows in a `Result`.
+        message: Box<str>,
+        /// Whether `message` can quote the value, as a deserializer's own
+        /// message does. [`ConfigError::without_paths`] then leaves the
+        /// value out.
+        quotes_value: bool,
     },
+}
+
+impl ConfigError {
+    /// The message for a reader outside of the host, such as a client of a
+    /// server. It says which kind of file is wrong, and where in it, without
+    /// the file's path. It names the key and has no value and no `-c` argument.
+    #[must_use]
+    pub fn without_paths(&self) -> String {
+        match self {
+            Self::Io { layer, .. } => format!("could not read {}", file_of(*layer, None)),
+            Self::Parse {
+                layer,
+                location,
+                message,
+                ..
+            } => format!(
+                "{}: {}",
+                file_of(*layer, Some(*location)),
+                Escaped::block(message)
+            ),
+            Self::InvalidOverride { .. } => "invalid command-line override".into(),
+            Self::InvalidKey { .. } => "invalid configuration key".into(),
+            Self::Invalid {
+                key,
+                at,
+                message,
+                quotes_value,
+            } => {
+                let at = at.as_ref().map(Source::without_path);
+                let message = if *quotes_value {
+                    without_value(message)
+                } else {
+                    message.to_string()
+                };
+                format!(
+                    "{}key `{key}`: {}",
+                    at.map_or_default(|at| format!("{at}: ")),
+                    Escaped::block(message)
+                )
+            }
+        }
+    }
+
+    /// For [`Self::Invalid`], say that the message can quote the value.
+    #[must_use]
+    pub fn quoting_value(mut self) -> Self {
+        if let Self::Invalid { quotes_value, .. } = &mut self {
+            *quotes_value = true;
+        }
+        self
+    }
+
+    /// For [`Self::Invalid`], replace a diagnostic that may quote private
+    /// input with a fixed explanation. Keep the key and source, omitting
+    /// the original `-c` argument. Other variants pass through unchanged.
+    #[must_use]
+    pub fn redact_value(mut self, explanation: &'static str) -> Self {
+        if let Self::Invalid {
+            message,
+            quotes_value,
+            ..
+        } = &mut self
+        {
+            *message = explanation.into();
+            *quotes_value = false;
+        }
+        self.without_override_value()
+    }
+
+    /// Keep a section error's key and source without printing a `-c` value
+    /// that may contain credentials. Callers must also ensure their serde
+    /// diagnostic is safe to display.
+    #[must_use]
+    pub fn without_override_value(mut self) -> Self {
+        if let Self::Invalid { at, .. } = &mut self {
+            *at = at.take().map(Source::without_override_value);
+        }
+        self
+    }
+
+    /// For [`Self::Invalid`], keep the key, its source and what was expected
+    /// there, and leave out the rejected value and the `-c` argument. When a
+    /// `-c` argument or a variable lacks a closing brace, that value is its
+    /// whole text.
+    fn without_rejected_value(mut self) -> Self {
+        if let Self::Invalid {
+            message,
+            quotes_value,
+            ..
+        } = &mut self
+        {
+            *message = without_value(message).into();
+            *quotes_value = false;
+        }
+        self.without_override_value()
+    }
+}
+
+/// A deserializer's `message` without the value that it rejected: the name of
+/// a missing or unknown field, or else what was expected, if the message says.
+#[must_use]
+pub fn without_value(message: &str) -> String {
+    // These two messages name fields and quote no value.
+    if message.starts_with("missing field `") || message.starts_with("unknown field `") {
+        return message.to_owned();
+    }
+    match expected(message) {
+        Some(expected) => format!("invalid value, expected {expected}"),
+        None => "invalid value".into(),
+    }
+}
+
+/// What a deserializer's `message` says it expected, without the value it
+/// rejected. `None` when the message has neither known form, because it can
+/// quote the value anywhere, as a regex error does.
+fn expected(message: &str) -> Option<&str> {
+    /// How the messages of `serde::de::Error` about a value start. What was
+    /// expected comes last in them, after the value.
+    const REJECTED: [&str; 4] = [
+        "invalid type: ",
+        "invalid value: ",
+        "invalid length ",
+        "unknown variant `",
+    ];
+    // The `toml` crate's "wanted ..." messages quote no value.
+    let expected = message.strip_prefix("wanted ").or_else(|| {
+        let known = REJECTED.iter().any(|start| message.starts_with(start));
+        let (_, expected) = message.rsplit_once(", expected ")?;
+        known.then_some(expected)
+    })?;
+    // A derived type names itself, which tells a person nothing.
+    if expected == "a map" || expected.starts_with("struct ") {
+        Some("a table")
+    } else {
+        Some(expected)
+    }
 }
 
 /// A problem that does not stop configuration loading.
@@ -140,7 +343,11 @@ pub struct Warning {
 /// The kinds of [`Warning`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WarningKind {
-    /// A top-level key that no known section claims. Its value is kept.
+    /// A key that nothing reads: a top-level key that no known section
+    /// claims, or a key missing from the section's
+    /// [`SectionSpec::known_keys`]. Its value is kept in
+    /// [`Config::values`]. The warning's source names the layer without the
+    /// text of a `-c` argument, which can hold a misplaced credential.
     UnknownKey {
         /// The key.
         key: KeyPath,
@@ -152,6 +359,14 @@ pub enum WarningKind {
         /// Why it was ignored.
         reason: String,
     },
+    /// The project file or the checkout-local file sets a
+    /// [host-only](crate::schema::SectionScope::HostOnly) section, which has
+    /// no effect there. Each file warns once per section, where it sets the
+    /// section. The value is kept in [`Config::values`].
+    HostOnlySection {
+        /// The section.
+        section: SectionSpec,
+    },
 }
 
 impl fmt::Display for Warning {
@@ -161,9 +376,37 @@ impl fmt::Display for Warning {
                 write!(f, "{}: unknown configuration key `{key}`", self.source)
             }
             WarningKind::IgnoredEnvVar { var, reason } => {
+                let var = Escaped::line(var);
                 write!(f, "ignored environment variable {var}: {reason}")
             }
+            WarningKind::HostOnlySection { section } => write!(
+                f,
+                "{}: host-only section [{}] is ignored in the {} file; \
+                 set it in the user or personal configuration file",
+                self.source,
+                section.name,
+                file_kind(self.source.layer),
+            ),
         }
+    }
+}
+
+/// The configuration file of `layer`, and a place in it, without its path.
+pub(crate) fn file_of(layer: Layer, location: Option<Location>) -> String {
+    let kind = file_kind(layer);
+    match location {
+        Some(Location { line, column }) => {
+            format!("the {kind} configuration file, line {line}, column {column}")
+        }
+        None => format!("the {kind} configuration file"),
+    }
+}
+
+/// How the configuration reference names the file of `layer`.
+fn file_kind(layer: Layer) -> &'static str {
+    match layer {
+        Layer::Local => "checkout-local",
+        layer => layer.name(),
     }
 }
 
@@ -206,16 +449,57 @@ pub fn merge(base: &mut Table, overlay: &Table) {
 /// );
 /// # Ok::<(), verona_config::load::ConfigError>(())
 /// ```
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Loader {
     schema: Schema,
     defaults: Table,
     profile: Option<String>,
     user_file: Option<PathBuf>,
-    project_root: Option<PathBuf>,
+    project_root: Option<ConfigRoot>,
     personal_file: Option<PathBuf>,
     env: Vec<(String, String)>,
-    flags: Vec<String>,
+    flags: Vec<Flag>,
+}
+
+/// Leaves out the values of variables and overrides, which can be API keys.
+/// Of the variables, names only the `VERONA_*` ones, which are all the loader
+/// reads.
+impl fmt::Debug for Loader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names = self.env.iter().map(|(name, _)| name);
+        let env: Vec<_> = names.filter(|name| name.starts_with(ENV_PREFIX)).collect();
+        f.debug_struct("Loader")
+            .field("profile", &self.profile)
+            .field("user_file", &self.user_file)
+            .field("project_root", &self.project_root)
+            .field("personal_file", &self.personal_file)
+            .field("env", &env)
+            .field("flags", &self.flags)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A command-line override given to a [`Loader`], kept in the order given.
+#[derive(Clone)]
+enum Flag {
+    /// Text that the loader parses when it loads.
+    Text(String),
+    /// An override that was parsed already.
+    Parsed(Override),
+}
+
+impl fmt::Debug for Flag {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Text(text) => match Override::parse(text) {
+                Ok(parsed) => fmt::Debug::fmt(&parsed, f),
+                // Nothing marks where the value starts, so show none of the
+                // text. `Loader::load` reports the error.
+                Err(_) => f.debug_struct("Override").finish_non_exhaustive(),
+            },
+            Self::Parsed(parsed) => fmt::Debug::fmt(parsed, f),
+        }
+    }
 }
 
 impl Loader {
@@ -262,8 +546,8 @@ impl Loader {
     /// Reads the project and local layers from `<root>/.verona/`, if the
     /// files exist.
     #[must_use]
-    pub fn project_root(mut self, root: impl Into<PathBuf>) -> Self {
-        self.project_root = Some(root.into());
+    pub fn project_root(mut self, root: &ConfigRoot) -> Self {
+        self.project_root = Some(root.clone());
         self
     }
 
@@ -280,7 +564,10 @@ impl Loader {
     }
 
     /// Adds environment variables, as `(name, value)` pairs. Only
-    /// `VERONA_*` names are used.
+    /// `VERONA_*` names are used, except [the reserved ones] and those that
+    /// a host layer names as a provider key.
+    ///
+    /// [the reserved ones]: crate::layer::RESERVED_ENV_VARS
     #[must_use]
     pub fn env<I, K, V>(mut self, vars: I) -> Self
     where
@@ -288,35 +575,61 @@ impl Loader {
         K: Into<String>,
         V: Into<String>,
     {
-        self.env
-            .extend(vars.into_iter().map(|(k, v)| (k.into(), v.into())));
+        self.env.extend(
+            vars.into_iter()
+                .filter_map(|(k, v)| env_pair(k.into(), || Some(v.into()))),
+        );
         self
     }
 
     /// Adds this process's environment. Variables whose name or value is not
     /// Unicode are skipped.
     #[must_use]
-    pub fn process_env(self) -> Self {
-        let vars = std::env::vars_os()
-            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)));
-        self.env(vars)
-    }
-
-    /// Adds one command-line override, `key.path=value`.
-    #[must_use]
-    pub fn flag(mut self, text: impl Into<String>) -> Self {
-        self.flags.push(text.into());
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "verona-config owns the VERONA_* configuration layer"
+    )]
+    pub fn process_env(mut self) -> Self {
+        self.env.extend(
+            std::env::vars_os()
+                .filter_map(|(k, v)| env_pair(k.into_string().ok()?, || v.into_string().ok())),
+        );
         self
     }
 
-    /// Adds command-line overrides, applied in order.
+    /// Adds one command-line override, `key.path=value`. The loader parses
+    /// it with [`parse_override`] when it loads.
+    ///
+    /// [`parse_override`]: crate::layer::parse_override
+    #[must_use]
+    pub fn flag(mut self, text: impl Into<String>) -> Self {
+        self.flags.push(Flag::Text(text.into()));
+        self
+    }
+
+    /// Adds command-line overrides, applied in order. The loader parses them
+    /// as [`Self::flag`] does.
     #[must_use]
     pub fn flags<I, S>(mut self, texts: I) -> Self
     where
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        self.flags.extend(texts.into_iter().map(Into::into));
+        self.flags
+            .extend(texts.into_iter().map(|text| Flag::Text(text.into())));
+        self
+    }
+
+    /// Adds command-line overrides that were parsed already, such as the
+    /// CLI's `-c` arguments, applied in order. The loader does not parse
+    /// them again. It records each one's display (the key as written, `=`,
+    /// then the value) as the origin of the values it sets.
+    #[must_use]
+    pub fn overrides<I>(mut self, overrides: I) -> Self
+    where
+        I: IntoIterator<Item = Override>,
+    {
+        self.flags.extend(overrides.into_iter().map(Flag::Parsed));
         self
     }
 
@@ -339,12 +652,12 @@ impl Loader {
         [
             self.user_file.clone().map(|p| (Layer::User, p)),
             self.project_root
-                .as_deref()
-                .map(|root| (Layer::Project, project_file(root))),
+                .as_ref()
+                .map(|root| (Layer::Project, project_file(root.as_path()))),
             self.personal_file.clone().map(|p| (Layer::Personal, p)),
             self.project_root
-                .as_deref()
-                .map(|root| (Layer::Local, local_file(root))),
+                .as_ref()
+                .map(|root| (Layer::Local, local_file(root.as_path()))),
         ]
         .into_iter()
         .flatten()
@@ -357,26 +670,43 @@ impl Loader {
     ) -> Result<Config, ConfigError> {
         let mut layers = vec![LayerData::defaults(self.defaults.clone())];
         layers.extend(files);
-        layers.push(LayerData::from_env(self.env.iter().cloned()));
-        let mut flags = LayerData::from_flags(&self.flags)?;
+        let mut flags = LayerData::empty_flags();
+        for flag in &self.flags {
+            match flag {
+                Flag::Text(text) => flags.push_flag(text)?,
+                Flag::Parsed(parsed) => flags.push_override(parsed),
+            }
+        }
         let flag_profile = flags.take_profile_selector()?;
+        let source = |layer, origin| Some(Source { layer, origin });
         let selected = flag_profile
             .as_deref()
-            .or(self.profile.as_deref())
+            .map(|name| {
+                let text = String::new();
+                (name, source(Layer::Flags, Origin::Flag { text }))
+            })
+            .or_else(|| self.profile.as_deref().map(|name| (name, None)))
             .or_else(|| {
-                self.env
-                    .iter()
-                    .rev()
-                    .find(|(key, _)| key == PROFILE_ENV)
-                    .map(|(_, value)| value.as_str())
+                let (var, name) = self.env.iter().rev().find(|(key, _)| key == PROFILE_ENV)?;
+                let var = var.clone();
+                Some((name, source(Layer::Env, Origin::Env { var })))
             });
-        layers.push(flags);
+        // The environment can itself name a provider's key variable, so
+        // read it once for the names and again without those variables.
+        let all = LayerData::from_env(self.env.iter().cloned());
+        let keys = provider_key_vars(layers.iter().chain([&all, &flags]));
+        let settings = self
+            .env
+            .iter()
+            .filter(|(var, _)| !keys.contains(var.as_str()));
+        let env = LayerData::from_env(settings.cloned());
+        layers.extend([env, flags]);
         Config::from_profile_layers(self.schema.clone(), layers, selected)
     }
 }
 
 /// Merged configuration, with the provenance of every value.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Config {
     workspace_trusted: bool,
     selected_profile: Option<String>,
@@ -385,6 +715,19 @@ pub struct Config {
     values: Table,
     provenance: BTreeMap<KeyPath, Provenance>,
     warnings: Vec<Warning>,
+}
+
+/// Shows each key and where it was set. Leaves out the values, which can be
+/// secrets, such as the `env` table of an MCP server.
+impl fmt::Debug for Config {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Config")
+            .field("workspace_trusted", &self.workspace_trusted)
+            .field("selected_profile", &self.selected_profile)
+            .field("provenance", &self.provenance)
+            .field("warnings", &self.warnings)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Config {
@@ -402,8 +745,9 @@ impl Config {
     fn from_profile_layers(
         schema: Schema,
         raw: Vec<LayerData>,
-        selected: Option<&str>,
+        selected: Option<(&str, Option<Source>)>,
     ) -> Result<Self, ConfigError> {
+        let (selected, selected_at) = selected.unzip();
         let mut raw = raw;
         raw.sort_by_key(LayerData::layer);
         let mut found = false;
@@ -417,15 +761,30 @@ impl Config {
                 found = true;
                 base.apply_profile(overlay);
             }
+            // A file's base keys and its selected profile can both set a
+            // host-only section; the file warns once.
+            let mut host_only = BTreeSet::new();
             for piece in base.contributions() {
                 warnings.extend(piece.warnings().iter().cloned());
                 for key in piece.values().keys() {
-                    if !schema.is_known(key) {
-                        let key = KeyPath::new([key.as_str()]);
-                        warnings.push(Warning {
-                            source: piece.source_of(&key),
-                            kind: WarningKind::UnknownKey { key },
-                        });
+                    match schema.section(key) {
+                        None => {
+                            warnings.push(unknown_key(piece, KeyPath::new([key.as_str()])));
+                        }
+                        Some(spec) if spec.scope.admits(piece.layer()) => {
+                            warnings.extend(
+                                unknown_section_keys(spec, piece.values())
+                                    .map(|key| unknown_key(piece, key)),
+                            );
+                        }
+                        Some(spec) => {
+                            if host_only.insert(spec.name) {
+                                warnings.push(Warning {
+                                    source: piece.source_of(&spec.path()),
+                                    kind: WarningKind::HostOnlySection { section: *spec },
+                                });
+                            }
+                        }
                     }
                 }
                 merge_layer(
@@ -441,11 +800,7 @@ impl Config {
         if let Some(name) = selected
             && !found
         {
-            return Err(ConfigError::Invalid {
-                key: KeyPath::new(["profiles", name]),
-                at: None,
-                message: "unknown configuration profile".into(),
-            });
+            return Err(unknown_profile(name, selected_at.flatten()));
         }
         let config = Self {
             workspace_trusted: false,
@@ -457,16 +812,7 @@ impl Config {
             warnings,
         };
         for spec in config.schema.sections() {
-            let key = KeyPath::new([spec.name]);
-            if let Some(value) = config.values.get(spec.name)
-                && !value.is_table()
-            {
-                return Err(ConfigError::Invalid {
-                    at: config.locate(&key),
-                    message: format!("expected a table, found {}", value.type_str()),
-                    key,
-                });
-            }
+            config.section_table(spec)?;
         }
         Ok(config)
     }
@@ -494,7 +840,7 @@ impl Config {
             self.schema.clone(),
             self.layers
                 .iter()
-                .filter(|layer| !matches!(layer.layer(), Layer::Project | Layer::Local))
+                .filter(|layer| is_host_layer(layer.layer()))
                 .cloned()
                 .collect(),
         )?;
@@ -586,24 +932,67 @@ impl Config {
             .map(|layer| layer.source_of(key))
     }
 
-    /// Reads the section `name` as `T`. Returns `None` when no layer sets the
+    /// The error for a value at `key` that a reader cannot use. It says where
+    /// the value is set, as [`Self::locate`] does, without the text of a `-c`
+    /// argument. The caller keeps the value out of `message`, or adds
+    /// [`ConfigError::quoting_value`] if it need not be private from the person
+    /// who runs Verona.
+    #[must_use]
+    pub fn invalid(&self, key: KeyPath, message: impl Into<String>) -> ConfigError {
+        ConfigError::Invalid {
+            at: self.locate(&key).map(Source::without_override_value),
+            key,
+            message: message.into().into(),
+            quotes_value: false,
+        }
+    }
+
+    fn section_table(&self, spec: &SectionSpec) -> Result<Option<&Table>, ConfigError> {
+        match self.values.get(spec.name) {
+            None => Ok(None),
+            Some(Value::Table(table)) => Ok(Some(table)),
+            Some(other) => Err(self.invalid(
+                spec.path(),
+                format!("expected a table, found {}", other.type_str()),
+            )),
+        }
+    }
+
+    /// Reads the section `spec` as `T`. Returns `None` when no layer sets the
     /// section.
+    ///
+    /// The section is named by its [`SectionSpec`], such as
+    /// [`crate::schema::SANDBOX`], rather than by a string, so that every
+    /// section read is one the schema can know.
     ///
     /// # Errors
     ///
     /// [`ConfigError::Invalid`] when the section does not deserialize as
     /// `T`, naming the innermost key at fault and the file and line that set
-    /// it.
-    pub fn section<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>, ConfigError> {
-        let key = KeyPath::new([name]);
-        match self.values.get(name) {
-            None => Ok(None),
-            Some(Value::Table(table)) => self.deserialize_at(&key, table).map(Some),
-            Some(other) => Err(ConfigError::Invalid {
-                at: self.locate(&key),
-                message: format!("expected a table, found {}", other.type_str()),
-                key,
-            }),
+    /// it. The source quotes a `-c` argument only when the argument sets
+    /// nothing but the value at fault, and never when the key is unknown.
+    /// The deserializer's message can quote configured values. For every
+    /// reader, this method redacts [`CREDENTIALS`] errors, and in an error
+    /// about a section that can hold free-form values, such as
+    /// [`crate::schema::ROLES`], it keeps only what was expected. A type read
+    /// from such a section reports a refused value with
+    /// [`serde::de::Error::invalid_value`], or the error says only "invalid
+    /// value". Callers of other sensitive sections should use
+    /// [`ConfigError::redact_value`].
+    pub fn section<T: DeserializeOwned>(
+        &self,
+        spec: &'static SectionSpec,
+    ) -> Result<Option<T>, ConfigError> {
+        let Some(table) = self.section_table(spec)? else {
+            return Ok(None);
+        };
+        let result = self.deserialize_at(&spec.path(), table).map(Some);
+        if spec.name == CREDENTIALS.name {
+            result.map_err(|error| error.redact_value("invalid credential source settings"))
+        } else if FREE_FORM.iter().any(|known| known.name == spec.name) {
+            result.map_err(ConfigError::without_rejected_value)
+        } else {
+            result
         }
     }
 
@@ -613,7 +1002,7 @@ impl Config {
     ///
     /// As for [`Config::section`].
     pub fn get_section<S: Section>(&self) -> Result<Option<S>, ConfigError> {
-        self.section(S::NAME)
+        self.section(S::SPEC)
     }
 
     /// The typed top level. Keys outside the built-in sections are left out.
@@ -626,8 +1015,10 @@ impl Config {
     }
 
     /// Deserializes `table`, found at `prefix`, as `T`. On failure, renders
-    /// the table as TOML and deserializes that instead, to recover the span
-    /// of the fault and so the key and its source.
+    /// the table as an inline table and deserializes that instead, to recover
+    /// the span of the fault and so the key and its source. In a document, a
+    /// header such as `[a.b]` would be the span of `a` too, and an error about
+    /// `a` would name `a.b`.
     fn deserialize_at<T: DeserializeOwned>(
         &self,
         prefix: &KeyPath,
@@ -639,23 +1030,105 @@ impl Config {
         };
         let mut key = prefix.clone();
         let mut message = err.message().to_owned();
-        if let Ok(text) = toml::to_string(table)
-            && let Err(spanned) = toml::from_str::<T>(&text)
+        let mut unknown_key = false;
+        let text = Value::Table(table.clone()).to_string();
+        if let Ok(value) = ValueDeserializer::parse(&text)
+            && let Err(spanned) = T::deserialize(value)
         {
             spanned.message().clone_into(&mut message);
-            if let Some(relative) = spanned
-                .span()
-                .and_then(|span| key_at_offset(&text, span.start))
+            if let Some(offset) = spanned.span().map(|span| span.start)
+                && let Some(relative) = key_at_offset(&text, offset)
             {
                 key = prefix.join(&relative);
+                unknown_key = key_starts_at(&text, offset);
             }
         }
+        // The message can quote the key or the value at fault. Keep the line
+        // breaks that a deserializer writes, as a regex error has, but not
+        // one from the file, which could pass for a line of Verona's own.
+        if key.segments().iter().any(|name| name.contains('\n'))
+            || self.get(&key).is_none_or(has_line_break)
+        {
+            message = Escaped::line(message).to_string();
+        }
+        // Only a wrong value is part of the problem. The value of an unknown
+        // key can be anything, such as a credential under a mistyped name.
+        let at = self.locate(&key).map(|source| {
+            if unknown_key {
+                source.without_override_value()
+            } else {
+                source.for_value_at(&key)
+            }
+        });
         Err(ConfigError::Invalid {
-            at: self.locate(&key),
+            at,
             key,
-            message,
+            message: message.into(),
+            quotes_value: true,
         })
     }
+}
+
+/// The error for a selected profile that no layer defines. It quotes `name`
+/// only if it looks like one. Other text can be a table that lacks a brace,
+/// with a secret in it, so the error then says where it was set, `at`. A
+/// profile that is defined can have any name.
+fn unknown_profile(name: &str, at: Option<Source>) -> ConfigError {
+    let looks_like_a_name = name
+        .chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '));
+    let (key, at, message) = if looks_like_a_name {
+        let key = KeyPath::new(["profiles", name]);
+        (key, None, "unknown configuration profile")
+    } else {
+        let message = "unknown configuration profile. The value is left out, \
+                       because it can hold more than a name";
+        (KeyPath::new(["profile"]), at, message)
+    };
+    ConfigError::Invalid {
+        key,
+        at,
+        message: message.into(),
+        quotes_value: false,
+    }
+}
+
+/// Whether a string or a key in `value` holds a line break.
+fn has_line_break(value: &Value) -> bool {
+    match value {
+        Value::String(text) => text.contains('\n'),
+        Value::Array(items) => items.iter().any(has_line_break),
+        Value::Table(table) => table
+            .iter()
+            .any(|(name, value)| name.contains('\n') || has_line_break(value)),
+        _ => false,
+    }
+}
+
+/// The warning for a key of `piece` that nothing reads. It leaves out the text
+/// of a `-c` argument, which holds the value.
+fn unknown_key(piece: &LayerData, key: KeyPath) -> Warning {
+    Warning {
+        source: piece.source_of(&key).without_override_value(),
+        kind: WarningKind::UnknownKey { key },
+    }
+}
+
+/// The keys that `values` sets in the tables that [`SectionSpec::known_keys`]
+/// lists and that those lists leave out.
+fn unknown_section_keys<'a>(
+    spec: &'a SectionSpec,
+    values: &'a Table,
+) -> impl Iterator<Item = KeyPath> + 'a {
+    spec.known_keys.iter().flat_map(move |known| {
+        let path = spec.key(known.table.iter().copied());
+        path.lookup(values)
+            .and_then(Value::as_table)
+            .into_iter()
+            .flat_map(Table::keys)
+            .filter(|name| !known.keys.contains(&name.as_str()))
+            .map(move |name| path.child(name))
+    })
 }
 
 /// Merges one layer's table into `dst`, updating provenance. See the
@@ -742,6 +1215,32 @@ mod tests {
 
     fn key(text: &str) -> KeyPath {
         KeyPath::parse(text).expect("valid key")
+    }
+
+    #[test]
+    fn logging_disclosure_never_enters_the_loader_or_configuration() {
+        let vars = [
+            (verona_types::LOG_PRIVATE_ENV_VAR, "disclosure-fixture"),
+            ("VERONA_log_private", "case-fixture"),
+            ("VERONA_LOG_PRIVATE_OTHER", "ordinary"),
+        ];
+        let loader = Loader::new().env(vars);
+        let retained = |value: &str| loader.env.iter().any(|(_, v)| v == value);
+        assert!(!retained("disclosure-fixture"));
+        assert_eq!(retained("case-fixture"), !cfg!(windows));
+        let mut expected = table("log_private_other = 'ordinary'");
+        if !cfg!(windows) {
+            expected.insert("log_private".into(), "case-fixture".into());
+        }
+        assert_eq!(LayerData::from_env(vars).values(), &expected);
+        assert_eq!(loader.load().expect("loads").values(), &expected);
+    }
+
+    #[test]
+    fn disclosure_values_are_skipped_before_conversion() {
+        let name = verona_types::LOG_PRIVATE_ENV_VAR.to_owned();
+        let read = || panic!("converted the disclosure value");
+        assert!(env_pair(name, read).is_none());
     }
 
     #[test]

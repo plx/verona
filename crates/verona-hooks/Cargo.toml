@@ -10,9 +10,7 @@ publish.workspace = true
 
 [dependencies]
 async-trait = { workspace = true }
-futures = { workspace = true }
 regex = { workspace = true }
-reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -20,11 +18,14 @@ tokio = { workspace = true }
 verona-config = { workspace = true }
 verona-content = { workspace = true }
 verona-exec = { workspace = true }
+verona-log = { workspace = true }
 verona-model = { workspace = true }
 verona-provider = { workspace = true }
 verona-tools = { workspace = true }
+verona-types = { workspace = true }
 
 [dev-dependencies]
+verona-testkit = { workspace = true }
 wiremock = { workspace = true }
 proptest = { workspace = true }
 tempfile = { workspace = true }

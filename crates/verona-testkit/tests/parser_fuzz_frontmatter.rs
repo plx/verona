@@ -9,7 +9,7 @@ fn fuzz_frontmatter() {
         let wrapped = format!("---\nname: fixture\ndescription: example\n{text}\n---\nbody");
         for source in [text.as_ref(), &wrapped] {
             if let Ok(skill) = Skill::parse("fixture", source) {
-                assert_eq!(skill.metadata.name, "fixture");
+                assert_eq!(skill.metadata.name.as_str(), "fixture");
                 assert!(source.ends_with(&skill.body));
             }
         }

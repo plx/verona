@@ -1,0 +1,48 @@
+[package]
+name = "verona-log"
+description = "Typed privacy policies for logging."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+dev-disclosure = []
+http = ["dep:http"]
+model-ids = ["dep:verona-model"]
+uuid = ["dep:uuid"]
+test-support = ["verona-log-macros/test-support"]
+
+[dependencies]
+blake3 = { workspace = true, features = ["zeroize"] }
+getrandom.workspace = true
+http = { workspace = true, optional = true }
+log.workspace = true
+pin-project-lite.workspace = true
+secrecy.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid = { workspace = true, optional = true }
+verona-log-macros.workspace = true
+verona-model = { workspace = true, optional = true }
+verona-types.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+stats_alloc.workspace = true
+tracing-subscriber.workspace = true
+
+[[bench]]
+name = "timing"
+path = "benches/logging/timing.rs"
+harness = false
+
+[[bench]]
+name = "allocations"
+path = "benches/logging/allocations.rs"
+harness = false
+
+[lints]
+workspace = true

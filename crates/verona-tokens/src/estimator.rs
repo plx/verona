@@ -4,10 +4,12 @@
 //! Owned by #58: Token estimator trait, heuristic fallback, and count cache.
 //!
 //! Every token count in Verona goes through [`TokenEstimator`]. An estimator
-//! belongs to one [`TokenizerFamily`], counts text synchronously, and may
-//! also count a whole request asynchronously (for example through a
-//! provider's count endpoint). Each [`TokenEstimate`] carries a
-//! [`Precision`] so callers know how far to trust it.
+//! belongs to one [`TokenizerFamily`] and counts text synchronously. Each
+//! [`TokenEstimate`] carries a [`Precision`] so callers know how far to
+//! trust it. An estimator may also count a whole [`CountRequest`]
+//! asynchronously. The engine never does. Only the scheduled token drift
+//! check (`crates/verona-tokens/tests/token_drift.rs`) asks a provider's
+//! count endpoint for a reference count this way.
 //!
 //! [`EstimatorRegistry`] maps a provider and model to a tokenizer family, and
 //! a tokenizer family to an estimator, falling back to the conservative
@@ -21,6 +23,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+use verona_types::{AdapterId, BaselineTokens, ModelId};
 
 use crate::heuristic::HeuristicEstimator;
 
@@ -83,20 +86,25 @@ pub enum Precision {
 /// A token count together with how it was obtained.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TokenEstimate {
-    /// The number of tokens.
-    pub tokens: u64,
+    /// The number of tokens: a baseline count, even when the provider's
+    /// count endpoint gave it ([`Precision::Exact`]).
+    pub tokens: BaselineTokens,
     /// How the count was obtained.
     pub precision: Precision,
 }
 
 impl TokenEstimate {
-    /// Creates an estimate.
+    /// Creates an estimate of `tokens` baseline tokens.
     #[must_use]
     pub const fn new(tokens: u64, precision: Precision) -> Self {
-        Self { tokens, precision }
+        Self {
+            tokens: BaselineTokens::new(tokens),
+            precision,
+        }
     }
 
-    /// Whether this count came from the provider itself.
+    /// Whether this count came from the provider itself. The token drift
+    /// check uses it to accept only a provider's reference count.
     #[must_use]
     pub const fn is_exact(&self) -> bool {
         matches!(self.precision, Precision::Exact)
@@ -114,12 +122,15 @@ pub struct CountMessage {
 
 /// The parts of a model request that a whole-request count needs.
 ///
-/// This text-only shape supports local estimates. Use
-/// [`TokenEstimator::count_lowered`] for the full provider input.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// This shape is text only. The engine estimates its own requests from
+/// their fragments and never builds one. It exists for the scheduled token
+/// drift check (`crates/verona-tokens/tests/token_drift.rs`), which sends
+/// fixed messages to a provider's count endpoint through
+/// [`TokenEstimator::count_request`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CountRequest {
     /// The provider's model id.
-    pub model: String,
+    pub model: ModelId,
     /// The system prompt, if any.
     pub system: Option<String>,
     /// The conversation, oldest first.
@@ -130,7 +141,6 @@ pub struct CountRequest {
 
 /// Why a whole-request count failed.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum EstimateError {
     /// The estimator's backend, such as a count endpoint, failed.
     #[error("token count failed: {message}")]
@@ -159,7 +169,9 @@ pub trait TokenEstimator: fmt::Debug + Send + Sync {
     /// Counts a whole request, including any per-message and tool overhead.
     ///
     /// Returns `Ok(None)` when the estimator cannot count whole requests,
-    /// which is the default.
+    /// which is the default. The engine does not call this. The scheduled
+    /// token drift check (`crates/verona-tokens/tests/token_drift.rs`) uses
+    /// it to get a provider's reference count.
     ///
     /// # Errors
     ///
@@ -173,81 +185,113 @@ pub trait TokenEstimator: fmt::Debug + Send + Sync {
         Ok(None)
     }
 
-    /// Counts the provider's lowered input, including native blocks, tool schemas
-    /// and version headers. Returns `None` for offline-only estimators.
-    ///
-    /// # Errors
-    ///
-    /// When the input is invalid or the provider cannot return a count.
-    async fn count_lowered(
-        &self,
-        _request: crate::endpoint::LoweredCountRequest<'_>,
-    ) -> Result<Option<TokenEstimate>, EstimateError> {
-        Ok(None)
-    }
-
-    /// Returns the longest prefix of `text` that fits in `budget` tokens.
-    ///
-    /// See [`fit_to_budget`] for the guarantees.
-    fn fit_to_budget<'a>(&self, text: &'a str, budget: u64) -> &'a str {
+    /// Returns a prefix of `text` within `budget`. See [`fit_to_budget`]
+    /// for when the prefix is guaranteed to be the longest that fits.
+    fn fit_to_budget<'a>(&self, text: &'a str, budget: BaselineTokens) -> &'a str {
         fit_to_budget(self, text, budget)
     }
 }
 
-/// Returns a prefix of `text`, cut on a `char` boundary, whose count under
-/// `estimator` is at most `budget`.
+/// Returns a prefix of `text` ending on a `char` boundary within the
+/// baseline token budget.
 ///
-/// Estimators may return counts without token boundaries, so this searches
-/// on counts: a binary search over prefix lengths that only ever keeps a
-/// prefix it has counted and found within budget. The result therefore never
-/// exceeds the budget. When counts grow with prefix length, as they do for
-/// the heuristic, the result is also the longest prefix that fits; when they
-/// do not, it is still within budget but may be shorter than the best cut.
+/// The prefix is the longest that fits if appending characters never
+/// reduces the count. Otherwise it still fits but may be shorter. See
+/// [`fit_suffix`] for the corresponding cut from the other end.
 ///
-/// The empty prefix is assumed to fit, as every estimator counts the empty
-/// string as zero tokens.
-pub fn fit_to_budget<'a, E>(estimator: &E, text: &'a str, budget: u64) -> &'a str
+/// To fit text into room left under a billed limit, convert that difference
+/// with [`BilledTokens::as_marginal_baseline`](verona_types::BilledTokens::as_marginal_baseline).
+pub fn fit_to_budget<'a, E>(estimator: &E, text: &'a str, budget: BaselineTokens) -> &'a str
 where
     E: TokenEstimator + ?Sized,
 {
-    let fits = |end: usize| estimator.count_text(&text[..end]).tokens <= budget;
-    if fits(text.len()) {
-        return text;
+    Side::Prefix.fit(estimator, text, budget)
+}
+
+/// Returns a suffix of `text` starting on a `char` boundary within the
+/// baseline token budget.
+///
+/// The suffix is the longest that fits if prepending characters never
+/// reduces the count. Otherwise it still fits but may be shorter. See
+/// [`fit_to_budget`] for the corresponding prefix.
+pub fn fit_suffix<'a, E>(estimator: &E, text: &'a str, budget: BaselineTokens) -> &'a str
+where
+    E: TokenEstimator + ?Sized,
+{
+    Side::Suffix.fit(estimator, text, budget)
+}
+
+#[derive(Clone, Copy)]
+enum Side {
+    Prefix,
+    Suffix,
+}
+
+impl Side {
+    fn fit<'a>(
+        self,
+        estimator: &(impl TokenEstimator + ?Sized),
+        text: &'a str,
+        budget: BaselineTokens,
+    ) -> &'a str {
+        if estimator.count_text(text).tokens <= budget {
+            return text;
+        }
+        // The empty slice fits by contract. Keep one fitting boundary and
+        // one over budget, even when counts fall as the slice grows.
+        let (mut fits, mut over) = match self {
+            Self::Prefix => (0, text.len()),
+            Self::Suffix => (text.len(), 0),
+        };
+        loop {
+            let mid = self.probe(text, fits, over);
+            if mid == over {
+                return self.slice(text, fits);
+            }
+            if estimator.count_text(self.slice(text, mid)).tokens <= budget {
+                fits = mid;
+            } else {
+                over = mid;
+            }
+        }
     }
-    // Invariant: `text[..lo]` fits (or `lo` is zero), and `text[..hi]` does not.
-    let mut lo = 0;
-    let mut hi = text.len();
-    loop {
-        let mut mid = text.floor_char_boundary(lo + (hi - lo) / 2);
-        if mid <= lo {
-            mid = text.ceil_char_boundary(lo + 1);
-        }
-        if mid >= hi {
-            break;
-        }
-        if fits(mid) {
-            lo = mid;
-        } else {
-            hi = mid;
+
+    fn slice(self, text: &str, boundary: usize) -> &str {
+        match self {
+            Self::Prefix => &text[..boundary],
+            Self::Suffix => &text[boundary..],
         }
     }
-    &text[..lo]
+
+    // Round the byte midpoint down in both directions, then snap toward
+    // the fitting boundary. The order matters for nonmonotone counts.
+    fn probe(self, text: &str, fits: usize, over: usize) -> usize {
+        let mid = fits.midpoint(over);
+        let boundary = match self {
+            Self::Prefix => text.floor_char_boundary(mid),
+            Self::Suffix => text.ceil_char_boundary(mid),
+        };
+        if boundary != fits {
+            return boundary;
+        }
+        // Advance one character or reach the other boundary and stop.
+        match self {
+            Self::Prefix => text.ceil_char_boundary(fits + 1),
+            Self::Suffix => text.floor_char_boundary(fits - 1),
+        }
+    }
 }
 
 /// Maps providers and models to tokenizer families, and tokenizer families
 /// to estimators.
 ///
-/// Lookup for a provider and model tries, in order: an exact model mapping,
-/// the longest matching model prefix, then the provider's default family.
-/// The default registry also recognizes versioned Claude models and the
-/// names supported by its pinned OpenAI tokenizer. Unmapped models and unregistered families use the fallback.
+/// Lookup recognizes versioned Claude models and the names supported by the
+/// pinned OpenAI tokenizer, when their families are registered, as they are
+/// in the default registry. Other models use the fallback.
 #[derive(Debug, Clone)]
 pub struct EstimatorRegistry {
     fallback: Arc<dyn TokenEstimator>,
     estimators: HashMap<TokenizerFamily, Arc<dyn TokenEstimator>>,
-    models: HashMap<(String, String), TokenizerFamily>,
-    prefixes: Vec<(String, String, TokenizerFamily)>,
-    providers: HashMap<String, TokenizerFamily>,
 }
 
 impl Default for EstimatorRegistry {
@@ -270,9 +314,6 @@ impl EstimatorRegistry {
         Self {
             fallback,
             estimators,
-            models: HashMap::new(),
-            prefixes: Vec::new(),
-            providers: HashMap::new(),
         }
     }
 
@@ -284,70 +325,18 @@ impl EstimatorRegistry {
         self
     }
 
-    /// Maps one model of `provider` to `family`.
-    pub fn map_model(
-        &mut self,
-        provider: impl Into<String>,
-        model: impl Into<String>,
-        family: TokenizerFamily,
-    ) -> &mut Self {
-        self.models.insert((provider.into(), model.into()), family);
-        self
-    }
-
-    /// Maps every model of `provider` whose id starts with `prefix` to
-    /// `family`. When several prefixes match, the longest wins.
-    pub fn map_model_prefix(
-        &mut self,
-        provider: impl Into<String>,
-        prefix: impl Into<String>,
-        family: TokenizerFamily,
-    ) -> &mut Self {
-        let (provider, prefix) = (provider.into(), prefix.into());
-        self.prefixes
-            .retain(|(p, x, _)| !(p == &provider && x == &prefix));
-        self.prefixes.push((provider, prefix, family));
-        self
-    }
-
-    /// Maps every otherwise unmapped model of `provider` to `family`.
-    pub fn map_provider(
-        &mut self,
-        provider: impl Into<String>,
-        family: TokenizerFamily,
-    ) -> &mut Self {
-        self.providers.insert(provider.into(), family);
-        self
-    }
-
-    /// The tokenizer family mapped for `provider` and `model`, if any.
+    /// The registered tokenizer family for `adapter` and `model`, if any.
     #[must_use]
-    pub fn family_for(&self, provider: &str, model: &str) -> Option<&TokenizerFamily> {
-        if let Some(family) = self.models.get(&(provider.to_owned(), model.to_owned())) {
-            return Some(family);
-        }
-        let by_prefix = self
-            .prefixes
-            .iter()
-            .filter(|(p, prefix, _)| p == provider && model.starts_with(prefix.as_str()))
-            .max_by_key(|(_, prefix, _)| prefix.len())
-            .map(|(_, _, family)| family);
-        by_prefix
-            .or_else(|| self.providers.get(provider))
+    pub fn family_for(&self, adapter: &AdapterId, model: &str) -> Option<&TokenizerFamily> {
+        let family = crate::ctok::ClaudeEstimator::for_model(adapter, model)
+            .map(TokenEstimator::family)
             .or_else(|| {
-                let family = match provider {
-                    "anthropic" => {
-                        crate::ctok::ClaudeEstimator::for_model(provider, model)?.family()
-                    }
-                    "openai" => {
-                        crate::tiktoken::TiktokenEstimator::for_model(provider, model)?.family()
-                    }
-                    _ => return None,
-                };
-                self.estimators
-                    .get_key_value(family)
-                    .map(|(registered, _)| registered)
-            })
+                crate::tiktoken::TiktokenEstimator::for_model(adapter, model)
+                    .map(TokenEstimator::family)
+            })?;
+        self.estimators
+            .get_key_value(family)
+            .map(|(registered, _)| registered)
     }
 
     /// The estimator registered for `family`, if any.
@@ -356,11 +345,11 @@ impl EstimatorRegistry {
         self.estimators.get(family).cloned()
     }
 
-    /// The estimator to use for `provider` and `model`, falling back when
-    /// no family is mapped or no estimator is registered for it.
+    /// The estimator to use for `adapter` and `model`, falling back when
+    /// no registered family matches.
     #[must_use]
-    pub fn estimator_for(&self, provider: &str, model: &str) -> Arc<dyn TokenEstimator> {
-        self.family_for(provider, model)
+    pub fn estimator_for(&self, adapter: &AdapterId, model: &str) -> Arc<dyn TokenEstimator> {
+        self.family_for(adapter, model)
             .and_then(|family| self.estimator(family))
             .unwrap_or_else(|| Arc::clone(&self.fallback))
     }
@@ -375,23 +364,9 @@ impl EstimatorRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::PerChar;
 
-    /// Counts one token per `char`, like a tokenizer without merges.
-    #[derive(Debug)]
-    struct PerChar(TokenizerFamily);
-
-    impl TokenEstimator for PerChar {
-        fn family(&self) -> &TokenizerFamily {
-            &self.0
-        }
-
-        fn count_text(&self, text: &str) -> TokenEstimate {
-            TokenEstimate::new(text.chars().count() as u64, Precision::Offline)
-        }
-    }
-
-    /// Counts that are not monotonic in prefix length, like a BPE tokenizer
-    /// whose merges make a longer prefix cheaper.
+    /// A BPE merge can make a longer prefix or suffix cheaper.
     #[derive(Debug)]
     struct Bumpy;
 
@@ -408,110 +383,115 @@ mod tests {
         }
     }
 
-    fn per_char(id: &'static str) -> Arc<dyn TokenEstimator> {
-        Arc::new(PerChar(TokenizerFamily::from_static(id)))
-    }
-
     #[test]
     fn fit_returns_whole_text_when_it_fits() {
-        let est = PerChar(TokenizerFamily::from_static("c"));
-        assert_eq!(est.fit_to_budget("hello", 5), "hello");
-        assert_eq!(est.fit_to_budget("", 0), "");
+        let est = PerChar::new(TokenizerFamily::from_static("c"));
+        assert_eq!(est.fit_to_budget("hello", BaselineTokens::new(5)), "hello");
+        assert_eq!(est.fit_to_budget("", BaselineTokens::ZERO), "");
     }
 
-    #[test]
-    fn fit_finds_longest_prefix_for_monotonic_counts() {
-        let est = PerChar(TokenizerFamily::from_static("c"));
-        for chars in 0..12 {
-            let budget = u64::try_from(chars).expect("small");
-            let cut = est.fit_to_budget("héllo wörld", budget);
-            let expected: String = "héllo wörld".chars().take(chars).collect();
-            assert_eq!(cut, expected, "budget {budget}");
-        }
-    }
+    const TEXTS: &[&str] = &[
+        "",
+        "a",
+        "é",
+        "日",
+        "🙂",
+        "héllo wörld",
+        "e\u{301}x生日🙂",
+        "🙂aé日b🙂é",
+        "日本語のテキスト🙂と絵文字🎉",
+        "abcdefghijklmnopqrstuvwxyz0123456789",
+    ];
 
     #[test]
-    fn fit_cuts_on_char_boundaries() {
-        let est = HeuristicEstimator::new();
-        let text = "日本語のテキスト🙂と絵文字🎉";
-        for budget in 0..20 {
-            let cut = est.fit_to_budget(text, budget);
-            assert!(text.is_char_boundary(cut.len()));
+    fn monotone_fits_match_an_exhaustive_search_of_character_boundaries() {
+        let counters: [&dyn TokenEstimator; 2] = [&PerChar::default(), &HeuristicEstimator::new()];
+        for est in counters {
+            for &text in TEXTS {
+                for n in 0..=text.len() as u64 + 1 {
+                    let budget = BaselineTokens::new(n);
+                    let mut boundaries = text.char_indices().map(|(i, _)| i).chain([text.len()]);
+                    let end = boundaries
+                        .clone()
+                        .rfind(|&i| est.count_text(&text[..i]).tokens <= budget)
+                        .expect("the empty prefix fits");
+                    let start = boundaries
+                        .find(|&i| est.count_text(&text[i..]).tokens <= budget)
+                        .expect("the empty suffix fits");
+                    assert_eq!(
+                        (
+                            est.fit_to_budget(text, budget),
+                            fit_suffix(est, text, budget)
+                        ),
+                        (&text[..end], &text[start..]),
+                        "{est:?}, {text:?}, budget {budget}"
+                    );
+                }
+            }
         }
     }
 
     #[test]
     fn fit_never_exceeds_budget_for_non_monotonic_counts() {
-        let text = "abcdefghijklmnopqrstuvwxyz0123456789";
-        for budget in 0..40 {
-            let cut = Bumpy.fit_to_budget(text, budget);
-            assert!(Bumpy.count_text(cut).tokens <= budget, "budget {budget}");
+        for &text in TEXTS {
+            for n in 0..=text.len() as u64 + 1 {
+                let budget = BaselineTokens::new(n);
+                let head = Bumpy.fit_to_budget(text, budget);
+                let tail = fit_suffix(&Bumpy, text, budget);
+                assert!(text.starts_with(head) && text.ends_with(tail));
+                for cut in [head, tail] {
+                    assert!(
+                        Bumpy.count_text(cut).tokens <= budget,
+                        "{text:?}, budget {budget}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bumpy_keeps_the_original_midpoint_rounding_and_whole_text_check() {
+        // Captured from the separate searches before #1045. With five
+        // bytes the same midpoint probes two prefix bytes and three suffix
+        // bytes. Bumpy counts those slices as two tokens and one token.
+        for (text, n, head, tail) in [
+            ("aaaaa", 1, "a", "aaa"),
+            ("aaaa日", 4, "aaaa", "aaa日"),
+            ("aaaé日", 3, "aaa", "aé日"),
+            ("éééé", 3, "é", "é"),
+            ("aaéé", 3, "aaéé", "aaéé"),
+        ] {
+            let budget = BaselineTokens::new(n);
+            assert_eq!(Bumpy.fit_to_budget(text, budget), head);
+            assert_eq!(fit_suffix(&Bumpy, text, budget), tail);
         }
     }
 
     #[test]
     fn registry_falls_back_to_heuristic() {
         let registry = EstimatorRegistry::default();
-        let est = registry.estimator_for("anthropic", "claude-unknown");
-        assert_eq!(est.family(), &TokenizerFamily::HEURISTIC);
-        assert_eq!(registry.family_for("anthropic", "claude-unknown"), None);
-    }
-
-    #[test]
-    fn registry_prefers_exact_then_longest_prefix_then_provider() {
-        let mut registry = EstimatorRegistry::default();
-        registry
-            .register(per_char("opus-4-8"))
-            .register(per_char("claude-3"))
-            .register(per_char("exact"))
-            .map_provider("anthropic", TokenizerFamily::from_static("claude-3"))
-            .map_model_prefix(
-                "anthropic",
-                "claude-",
-                TokenizerFamily::from_static("claude-3"),
-            )
-            .map_model_prefix(
-                "anthropic",
-                "claude-opus-4-8",
-                TokenizerFamily::from_static("opus-4-8"),
-            )
-            .map_model(
-                "anthropic",
-                "claude-opus-4-8-special",
-                TokenizerFamily::from_static("exact"),
-            );
-
-        let family = |model: &str| registry.estimator_for("anthropic", model).family().clone();
-        assert_eq!(family("claude-opus-4-8-special").as_str(), "exact");
-        assert_eq!(family("claude-opus-4-8-20260101").as_str(), "opus-4-8");
-        assert_eq!(family("claude-haiku-3").as_str(), "claude-3");
-        assert_eq!(family("not-claude").as_str(), "claude-3");
-        assert_eq!(
-            registry.estimator_for("other-provider", "gpt-5").family(),
-            &TokenizerFamily::HEURISTIC
-        );
-    }
-
-    #[test]
-    fn registry_falls_back_when_family_has_no_estimator() {
-        let mut registry = EstimatorRegistry::default();
-        registry.map_provider("openai", TokenizerFamily::from_static("o200k"));
-        assert_eq!(
-            registry
-                .family_for("openai", "gpt-5")
-                .map(TokenizerFamily::as_str),
-            Some("o200k")
-        );
-        assert_eq!(
-            registry.estimator_for("openai", "gpt-5").family(),
-            &TokenizerFamily::HEURISTIC
-        );
+        for (adapter, model) in [
+            ("anthropic", "claude-unknown"),
+            ("bedrock", "claude-opus-4-7"),
+            ("vertex", "claude-opus-4-7"),
+            ("azure.r.d", "gpt-4o"),
+        ] {
+            let adapter = AdapterId::new(adapter);
+            assert_eq!(registry.family_for(&adapter, model), None);
+            let est = registry.estimator_for(&adapter, model);
+            assert_eq!(est.family(), &TokenizerFamily::HEURISTIC);
+        }
     }
 
     #[test]
     fn default_request_count_is_unsupported() {
-        let est = PerChar(TokenizerFamily::from_static("c"));
-        let request = CountRequest::default();
+        let est = PerChar::new(TokenizerFamily::from_static("c"));
+        let request = CountRequest {
+            model: "model-a".into(),
+            system: None,
+            messages: vec![],
+            tools: vec![],
+        };
         let result = futures::executor::block_on(est.count_request(&request));
         assert!(matches!(result, Ok(None)));
     }

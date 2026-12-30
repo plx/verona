@@ -73,6 +73,8 @@
 //! attempt, which close several levels at once, are built and checked by
 //! [`crate::unwind`] (#102).
 
+pub mod region;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -1486,6 +1488,15 @@ fn check_lifecycle(
     Ok(())
 }
 
+/// An unmet contract rejects the proposal before its attempt can close
+/// (spec 9.4). Each operation decides whether it requires an outcome.
+pub(crate) fn check_contract(outcome: &Outcome) -> Result<(), TransitionError> {
+    match outcome.contract_check.as_ref().map(|check| check.result) {
+        None | Some(ContractResult::Met | ContractResult::Waived) => Ok(()),
+        Some(ContractResult::Unmet) => Err(TransitionError::ContractUnmet(outcome.id)),
+    }
+}
+
 /// The shape each supported operation must have (spec 8.2, 8.4).
 #[expect(
     clippy::too_many_lines,
@@ -1577,15 +1588,7 @@ fn check_operation(
             if closure.outcome_id != Some(outcome.id) {
                 return Err(malformed("must close with its outcome"));
             }
-            // Spec 9.4: a draft outcome that does not meet its contract is a
-            // rejected proposal, not a closure.
-            if outcome
-                .contract_check
-                .as_ref()
-                .is_some_and(|check| check.result == ContractResult::Unmet)
-            {
-                return Err(TransitionError::ContractUnmet(outcome.id));
-            }
+            check_contract(outcome)?;
             if !matches!(entries.first().map(|e| &e.body),
                 Some(EntryBody::ScopeResult { represented_attempt_id, .. })
                     if *represented_attempt_id == top.attempt_id)
@@ -1951,25 +1954,53 @@ impl From<StackError> for TransitionError {
     }
 }
 
+/// Replay each contract result against the same otherwise valid closure.
+#[cfg(test)]
+pub(crate) fn assert_contract_results(before: &SessionState, mut transition: ContextTransition) {
+    use crate::outcome::ContractCheck;
+    use crate::refs::ActorRef;
+
+    let at = transition.revision.defined_by;
+    let id = transition.outcomes[0].id;
+    let check = |result| ContractCheck {
+        contract_ref: ObjectRef::of(b"contract"),
+        result,
+        checked_by: ActorRef::Harness,
+    };
+    for result in [
+        None,
+        Some(ContractResult::Met),
+        Some(ContractResult::Waived),
+    ] {
+        transition.outcomes[0].contract_check = result.map(check);
+        let mut state = before.clone();
+        apply_transition(&mut state, &transition, at).unwrap();
+        assert_eq!(state.context.outcome(id), Some(&transition.outcomes[0]));
+    }
+    transition.outcomes[0].contract_check = Some(check(ContractResult::Unmet));
+    let mut state = before.clone();
+    assert!(matches!(
+        apply_transition(&mut state, &transition, at),
+        Err(TransitionError::ContractUnmet(bad)) if bad == id
+    ));
+    assert_eq!(&state, before);
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::Map;
-    use uuid::Uuid;
 
     use super::*;
     use crate::apply::{AnyEvent, ApplyError, Payload, SCHEMA_VERSION};
     use crate::control::ApprovalMode;
     use crate::epoch::{Epoch, EpochReason};
     use crate::event::{JournalEvent, SessionEvent};
-    use crate::id::{Id, PolicyId, ProtocolGroupId, Seq, SequentialIdGen};
+    use crate::fold::harness::id;
+    use crate::id::{PolicyId, ProtocolGroupId, Seq, SequentialIdGen};
     use crate::operation::OperationRecord;
     use crate::outcome::{Elided, Projection, Rung};
     use crate::refs::{ActorRef, Timestamp};
     use crate::scope::{Declaration, ScopeDraft};
-
-    fn id<T: Id>(n: u128) -> T {
-        T::from_uuid(Uuid::from_u128(n))
-    }
 
     fn ses() -> SessionId {
         id(1)
@@ -2057,7 +2088,7 @@ mod tests {
                 session_id: ses(),
                 seq: Seq::new(seq),
                 recorded_at: Timestamp::from_millis(
-                    1_765_400_000_000 + i64::try_from(seq).unwrap(),
+                    1_765_400_000_000_i64.saturating_add_unsigned(seq),
                 ),
                 occurred_at: None,
                 kind: data.kind(),
@@ -2752,6 +2783,7 @@ mod tests {
         let p = s.work(2);
         let (a, _) = s.enter("goal");
         s.work(2);
+        let first = s.live()[p.len()..].to_vec();
         let before = s.state.context.stack().unwrap().top().copied().unwrap();
         let head_entry = s.state.context.head().unwrap().head_id();
 
@@ -2775,7 +2807,16 @@ mod tests {
         );
 
         s.work(1);
+        let both = s.live()[p.len()..].to_vec();
         s.finish();
+        assert_eq!(
+            s.state.covered_region(a),
+            Ok(region::CoveredRegion::Scope(first))
+        );
+        assert_eq!(
+            s.replay().covered_region(a2),
+            Ok(region::CoveredRegion::Scope(both))
+        );
         assert_eq!(s.stack(), Vec::<AttemptId>::new());
         let live = s.live();
         assert_eq!(&live[..2], p.as_slice());
@@ -3026,19 +3067,30 @@ mod tests {
     /// Spec 9.4: a draft outcome that does not meet its contract is a
     /// rejected proposal, not a closure.
     #[test]
-    fn unmet_contract_is_not_a_closure() {
+    fn finish_checks_the_contract_after_the_disposition() {
         let mut s = Session::new();
         s.work(1);
         s.enter("goal");
         let mut command = s.finish_command();
+        let valid = finish(&s.state, command.clone(), &Rules, &s.ids).unwrap();
+        assert_contract_results(&s.state, valid);
         command.outcome.contract_check = Some(crate::outcome::ContractCheck {
             contract_ref: obj("contract"),
             result: ContractResult::Unmet,
             checked_by: ActorRef::Harness,
         });
+        let id = command.outcome.id;
+        assert!(matches!(
+            finish(&s.state, command.clone(), &Rules, &s.ids),
+            Err(TransitionError::ContractUnmet(bad)) if bad == id
+        ));
+        command.disposition = ClosureDisposition::Unwound;
         assert!(matches!(
             finish(&s.state, command, &Rules, &s.ids),
-            Err(TransitionError::ContractUnmet(_))
+            Err(TransitionError::Malformed {
+                operation: TransitionOperation::Finish,
+                reason: "must close as completed, failed, or abandoned",
+            })
         ));
     }
 

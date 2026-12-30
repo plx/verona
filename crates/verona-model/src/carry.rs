@@ -139,14 +139,18 @@ pub struct CarryError {
 mod tests {
     use super::*;
     use crate::cut::CutError;
+    use crate::tree::EntryTree;
     use crate::tree::test_support::{Builder, CallAndResult, link};
-    use crate::tree::{EntryTree, Path};
 
     fn grow(tree: &mut EntryTree, from: &Path, entries: Vec<ContextEntry>) -> Path {
         let entries = link(entries, from.head_id());
         tree.extend(from, entries).unwrap()
     }
 
+    #[expect(
+        clippy::unwrap_in_result,
+        reason = "setup failures panic, so they are not mistaken for the error under test"
+    )]
     fn finish(
         tree: &EntryTree,
         live: &Path,

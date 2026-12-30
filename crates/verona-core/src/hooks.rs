@@ -1,13 +1,15 @@
 //! Journal-backed host lifecycle hooks on the ordinary agent loop (#261).
 
 mod events;
+mod failure;
 mod runner;
 
 use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 
+use failure::Failures;
 use runner::Directive;
 use verona_content::block::ToolCallBlock;
-use verona_hooks::{Event, Point, Registry, Stop};
+use verona_hooks::{Event, HandlerName, Point, Registry, Stop};
 use verona_model::{
     apply::Payload,
     id::{InvocationId, OperationId, Seq},
@@ -21,11 +23,28 @@ use crate::{
     session::EventDraft,
 };
 
+const HOOK_ACTOR_PREFIX: &str = "hook:";
+
+fn hook_actor(handler: &HandlerName) -> ActorRef {
+    ActorRef::External {
+        name: format!("{HOOK_ACTOR_PREFIX}{handler}"),
+    }
+}
+
+fn actor_handler(actor: &ActorRef) -> Option<HandlerName> {
+    let ActorRef::External { name } = actor else {
+        return None;
+    };
+    // External names are open. A blank suffix cannot name a registration.
+    HandlerName::new(name.strip_prefix(HOOK_ACTOR_PREFIX)?).ok()
+}
+
 #[derive(Debug)]
 pub(crate) struct Hooks {
     fresh: bool,
     registry: Option<Arc<Registry>>,
     cursor: Seq,
+    failures: Failures,
 }
 
 /// Only tentative turn endings can resume. Keep the allowance within
@@ -37,11 +56,12 @@ pub(crate) struct Stops {
 }
 
 impl Hooks {
-    pub(crate) const fn new(fresh: bool) -> Self {
+    pub(crate) fn new(fresh: bool) -> Self {
         Self {
             fresh,
             registry: None,
             cursor: Seq::ZERO,
+            failures: Failures::default(),
         }
     }
 
@@ -239,34 +259,46 @@ impl AgentLoop {
         Ok(true)
     }
 
+    /// Returns the calls whose arguments a hook replaced, each with the last
+    /// hook that changed them.
     pub(crate) async fn before_tool_hooks(
         &mut self,
         calls: &mut Cow<'_, [ToolCallBlock]>,
         invocation_id: InvocationId,
         cause: EventRef,
+        eligible: impl Fn(usize) -> bool,
         refusals: &mut BTreeMap<usize, String>,
-    ) -> Result<(), LoopError> {
+    ) -> Result<BTreeMap<usize, HandlerName>, LoopError> {
+        let mut edited = BTreeMap::new();
         if !self.hooks.observes(Point::BeforeTool) {
-            return Ok(());
+            return Ok(edited);
         }
         for i in 0..calls.len() {
             if self.steering.interrupted() {
                 break;
             }
+            if !eligible(i) {
+                continue;
+            }
             let mut event = Event::BeforeTool {
                 invocation_id,
                 call: calls[i].clone(),
             };
-            if let Directive::Refuse(reason) = self.notify(Some(cause), &mut event).await? {
+            let mut editor = None;
+            if let Directive::Refuse(reason) = self
+                .notify_editing(Some(cause), &mut event, &mut editor)
+                .await?
+            {
                 refusals.entry(i).or_insert(reason);
             }
             if let Event::BeforeTool { call, .. } = event
                 && call.arguments != calls[i].arguments
             {
                 calls.to_mut()[i].arguments = call.arguments;
+                edited.extend(editor.map(|hook| (i, hook)));
             }
         }
-        Ok(())
+        Ok(edited)
     }
 }
 

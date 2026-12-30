@@ -1,0 +1,7 @@
+{{ result.path | json }}
+{% if not result.source_stable %}Source changed during the scan.
+{% endif %}{% if not result.scan_complete %}Scanned {{ result.scanned_lines }} lines.
+{% endif %}{% for w in result.windows[:presentation.shown_windows] %}
+Lines {{ w.start_line }}–{{ w.end_line }} (hits {{ w.match_lines | join(', ') }})
+{{ w.text | fenced }}
+{% endfor %}

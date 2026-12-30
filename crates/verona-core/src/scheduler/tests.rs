@@ -1,12 +1,31 @@
 //! Scripted scheduling scenarios for #111.
 
+mod arguments;
 mod assessments;
+mod diagnostics;
+mod edit_tools;
+mod file_facts;
 mod handoff;
+mod hidden;
+mod instructions;
+#[cfg(unix)]
+mod links;
+#[cfg(unix)]
+mod native;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod packaged;
 mod progress;
+mod refusals;
+#[cfg(unix)]
+mod refused_paths;
 mod scripts;
 mod search;
 mod shadow_capture;
+mod stored_grants;
+mod symbols;
 mod web_deadline;
+mod web_search;
+mod web_summary_cost;
 
 use std::sync::Mutex;
 
@@ -14,7 +33,7 @@ use async_trait::async_trait;
 use serde_json::json;
 use tokio::sync::Notify;
 use verona_content::item::Role;
-use verona_context::spill::{SpillHandle, SpillLimits};
+use verona_context::spill::SpillLimits;
 use verona_exec::local::LocalEnvironment;
 use verona_model::id::Seq;
 use verona_model::operation::OperationState;
@@ -29,6 +48,8 @@ use verona_tools::meta::ToolMeta;
 use verona_tools::registry::ToolOrigin;
 use verona_tools::result::ToolError;
 use verona_tools::tool::Tool;
+use verona_types::secret::Secret;
+use verona_types::{BaselineTokens, Blake3Digest, ByteSize, SpillHandle};
 
 use super::*;
 use crate::r#loop::{LoopConfig, LoopSetup, LoopStop};
@@ -42,6 +63,7 @@ struct Timeline {
 }
 
 struct Probe {
+    meta: ToolMeta,
     name: &'static str,
     timeline: Arc<Timeline>,
 }
@@ -58,11 +80,7 @@ impl Tool for Probe {
         json!({"type":"object"})
     }
     fn meta(&self) -> ToolMeta {
-        if self.name == "change" {
-            ToolMeta::conservative()
-        } else {
-            ToolMeta::read_only()
-        }
+        self.meta
     }
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
         let label = args["label"].as_str().unwrap_or(self.name);
@@ -100,11 +118,16 @@ impl Tool for Probe {
 
 fn probes(timeline: &Arc<Timeline>) -> Vec<Arc<dyn Tool>> {
     ["probe", "change"]
-        .map(|name| {
+        .map(|name| -> Arc<dyn Tool> {
             Arc::new(Probe {
+                meta: if name == "change" {
+                    ToolMeta::conservative()
+                } else {
+                    ToolMeta::read_only()
+                },
                 name,
-                timeline: timeline.clone(),
-            }) as Arc<dyn Tool>
+                timeline: Arc::clone(timeline),
+            })
         })
         .into()
 }
@@ -165,10 +188,34 @@ fn two_turns(turn: Turn, last: &str) -> Script {
     )
 }
 
+fn unknown_recorded(agent: &AgentLoop, id: OperationId) -> Value {
+    use verona_model::apply::AnyEvent;
+    let events = agent
+        .session
+        .env()
+        .journal
+        .read_events(&agent.session.id(), Seq::ZERO)
+        .unwrap();
+    let reference = events
+        .into_iter()
+        .find_map(|row| {
+            if let AnyEvent::Known(event) = AnyEvent::from_raw(row).unwrap()
+                && let Payload::OperationOutcomeUnknown(reason) = event.data
+                && reason.operation_id == id
+            {
+                return reason.reason_ref;
+            }
+            None
+        })
+        .unwrap();
+    let object = agent.session.store().get(reference.as_digest()).unwrap();
+    serde_json::from_slice(&object.bytes).unwrap()
+}
+
 fn recorded(agent: &AgentLoop, id: OperationId) -> Value {
     let record = agent.session().state().operations.get(id).unwrap();
-    let digest = Digest::from_bytes(*record.result_ref.unwrap().digest());
-    let object = agent.session().store().get(&digest).unwrap();
+    let reference = record.result_ref.unwrap();
+    let object = agent.session().store().get(reference.as_digest()).unwrap();
     serde_json::from_slice(&object.bytes).unwrap()
 }
 
@@ -210,7 +257,7 @@ async fn reads_overlap_and_results_commit_in_call_order_across_write_barriers() 
             recorded(&agent, id)["content"][0]["text"]
                 .as_str()
                 .unwrap()
-                .to_string()
+                .to_owned()
         })
         .collect::<Vec<_>>();
     assert_eq!(ordered, ["first", "second", "change", "after"]);
@@ -348,7 +395,10 @@ async fn timeouts_cancel_the_tool_and_large_text_has_a_retrievable_handle() {
         .tool_call("c", "probe", json!({"label":"json"}));
     let mut agent = agent(two_turns(turn, "c"), probes(&trace), None);
     agent.scheduler.timeout = Duration::from_millis(25);
-    agent.scheduler.spill = SpillPolicy::new(SpillLimits::new(300, 1000));
+    agent.scheduler.spill = SpillPolicy::new(SpillLimits::new(
+        ByteSize::new(300),
+        BaselineTokens::new(1000),
+    ));
     let outcome = agent.run().await.unwrap();
     let timed = recorded(&agent, outcome.operations[0]);
     assert!(
@@ -364,7 +414,7 @@ async fn timeouts_cancel_the_tool_and_large_text_has_a_retrievable_handle() {
         serde_json::from_value(large["truncation"]["handle"].clone()).unwrap();
     assert!(kept.len() <= 300 && kept.contains(&handle.to_string()));
     let spiller = Spiller::new(
-        agent.session.env().store.clone(),
+        Arc::clone(&agent.session.env().store),
         Arc::new(HeuristicEstimator::default()),
         SpillPolicy::default(),
     );
@@ -380,14 +430,12 @@ async fn timeouts_cancel_the_tool_and_large_text_has_a_retrievable_handle() {
 
 #[tokio::test]
 async fn a_directory_search_and_a_direct_read_observe_the_same_protections() {
-    use verona_model::id::{IdGen, SessionId, SystemIdGen};
     use verona_tools_fs::{grep::GrepTool, read::ReadTool, state::FileStateTracker};
-    let unique: SessionId = SystemIdGen.next_id();
-    let dir = std::env::temp_dir().join(format!("verona-schedule-{unique}"));
-    std::fs::create_dir(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
     std::fs::write(dir.join("visible.txt"), "marker PUBLIC").unwrap();
     std::fs::write(dir.join("private.key"), "marker PRIVATE").unwrap();
-    let env: SharedEnvironment = Arc::new(LocalEnvironment::new(&dir).unwrap());
+    let env: SharedEnvironment = Arc::new(LocalEnvironment::new(dir).unwrap());
     let turn = Turn::new()
         .tool_call(
             "a",
@@ -413,7 +461,7 @@ async fn a_directory_search_and_a_direct_read_observe_the_same_protections() {
     let direct = recorded(&agent, outcome.operations[1]);
     assert_eq!(direct["is_error"], true);
     assert!(direct["denial"].as_str().unwrap().contains("protected"));
-    std::fs::remove_dir_all(dir).unwrap();
+    tmp.close().unwrap();
 }
 
 #[derive(Debug)]
@@ -563,7 +611,7 @@ async fn a_remembered_approval_authorizes_the_same_call_after_reopen() {
 #[tokio::test]
 async fn persistent_grants_authorize_new_sessions_according_to_their_scope_and_checkout_trust() {
     use verona_config::{
-        layer::KeyPath, load::Loader, paths::StorageLayout, personal::ProjectIdentity,
+        load::Loader, paths::StorageLayout, personal::ProjectIdentity, schema::PERMISSIONS,
     };
     use verona_permissions::approval::RememberScope;
     for (scope, trusted) in [
@@ -599,13 +647,13 @@ async fn persistent_grants_authorize_new_sessions_according_to_their_scope_and_c
         }
         assert!(result.get("approval").is_none());
         let config = Loader::new()
-            .user_file(home.config_dir().join("config.toml"))
+            .user_file(home.user_file())
             .personal_file(home.personal_file(&project))
-            .project_root(&root)
+            .project_root(&verona_testkit::checkout::config_root(&root))
             .load()
             .unwrap();
         let saved: Vec<Rule> = config
-            .get(&KeyPath::new(["permissions", "rules"]))
+            .get(&PERMISSIONS.key(["rules"]))
             .unwrap()
             .clone()
             .try_into()
@@ -630,7 +678,7 @@ async fn a_failed_config_write_keeps_the_recorded_decision_and_does_not_execute(
     let temp = tempfile::tempdir().unwrap();
     let home = StorageLayout::under_home(temp.path().join("home"));
     let project = ProjectIdentity::resolve(temp.path()).unwrap();
-    let file = home.config_dir().join("config.toml");
+    let file = home.user_file();
     std::fs::create_dir_all(home.config_dir()).unwrap();
     std::fs::write(&file, "[unfinished").unwrap();
     let trace = Arc::new(Timeline::default());
@@ -685,7 +733,7 @@ async fn spill_objects_and_journal_results_contain_only_redacted_output() {
     let trace = Arc::new(Timeline::default());
     let original = "0123456789".repeat(1000);
     let scrubbed = original.replace("3456", "[REDACTED]");
-    let handle = SpillHandle::from_digest(Digest::of(scrubbed.as_bytes()));
+    let handle = SpillHandle::from_digest(Blake3Digest::of(scrubbed.as_bytes()));
     let script = Script::new()
         .turn(Turn::new().tool_call("a", "probe", json!({"label":"large"})))
         .turn(
@@ -694,12 +742,19 @@ async fn spill_objects_and_journal_results_contain_only_redacted_output() {
                 .text("done"),
         );
     let mut agent = agent(script, probes(&trace), None);
-    agent.scheduler.secrets.add_credential("3456");
-    agent.scheduler.spill = SpillPolicy::new(SpillLimits::new(400, 200));
+    agent.scheduler.secrets.add_credential(&Secret::new("3456"));
+    agent.scheduler.spill = SpillPolicy::new(SpillLimits::new(
+        ByteSize::new(400),
+        BaselineTokens::new(200),
+    ));
     let outcome = agent.run().await.unwrap();
     let store = agent.session.store();
-    assert!(!store.exists(&Digest::of(original.as_bytes())).unwrap());
-    let bytes = store.get(&Digest::of(scrubbed.as_bytes())).unwrap();
+    assert!(
+        !store
+            .exists(&Blake3Digest::of(original.as_bytes()))
+            .unwrap()
+    );
+    let bytes = store.get(&Blake3Digest::of(scrubbed.as_bytes())).unwrap();
     assert_eq!(bytes.bytes.as_slice(), scrubbed.as_bytes());
     let stored = recorded(&agent, outcome.operations[0]);
     assert!(!stored.to_string().contains("0123456789"));
@@ -710,8 +765,8 @@ async fn spill_objects_and_journal_results_contain_only_redacted_output() {
 async fn the_model_can_page_its_spill_and_cannot_read_an_unissued_handle() {
     let trace = Arc::new(Timeline::default());
     let output = "0123456789".repeat(1000);
-    let handle = SpillHandle::from_digest(Digest::of(output.as_bytes()));
-    let other = SpillHandle::from_digest(Digest::of(b"unrelated stored object"));
+    let handle = SpillHandle::from_digest(Blake3Digest::of(output.as_bytes()));
+    let other = SpillHandle::from_digest(Blake3Digest::of(b"unrelated stored object"));
     let script = Script::new()
         .turn(
             Turn::new()
@@ -744,11 +799,14 @@ async fn the_model_can_page_its_spill_and_cannot_read_an_unissued_handle() {
     agent
         .session
         .put(
-            &verona_store::objects::MediaType::TEXT_UTF8,
+            &verona_types::MediaType::TEXT_UTF8,
             b"unrelated stored object",
         )
         .unwrap();
-    agent.scheduler.spill = SpillPolicy::new(SpillLimits::new(300, 1000));
+    agent.scheduler.spill = SpillPolicy::new(SpillLimits::new(
+        ByteSize::new(300),
+        BaselineTokens::new(1000),
+    ));
     let outcome = agent.run().await.unwrap();
     assert_eq!(outcome.stop, LoopStop::EndTurn);
     assert_eq!(
@@ -756,6 +814,128 @@ async fn the_model_can_page_its_spill_and_cannot_read_an_unissued_handle() {
         "345678901234"
     );
     assert_eq!(recorded(&agent, outcome.operations[2])["is_error"], true);
+}
+
+#[test]
+fn a_resumed_spill_reader_keeps_the_frozen_description() {
+    let (mut session, setup) = loop_fixture(
+        Script::new(),
+        probes(&Arc::default()),
+        None,
+        RequestPreamble::assemble,
+    );
+    let mut old = setup.clone();
+    install_spill_reader(&mut old, true).unwrap();
+    let reader = old
+        .preamble
+        .base
+        .tools
+        .iter_mut()
+        .find(|tool| tool.spec.name() == "read_spill")
+        .unwrap();
+    let ToolSpec::Function { description, .. } = &mut reader.spec else {
+        panic!("expected a function tool");
+    };
+    assert!(description.contains("UTF-8 character boundary") && description.contains("32 KiB"));
+    *description = "Read a bounded UTF-8 page from a spill: handle in a tool result. Supply a byte offset (zero for the beginning) and a positive length. Each page contains up to 32 KiB. To continue, advance the offset by the byte length of the returned text.".into();
+    session.start_epoch(&old.preamble).unwrap();
+    let cold = Session::open(session.env().clone(), session.id()).unwrap();
+    let resumed = AgentLoop::start(cold, setup).unwrap();
+    assert_eq!(resumed.setup.preamble, old.preamble);
+    assert!(resumed.setup.tools.contains("read_spill"));
+}
+
+struct SpillSession {
+    agent: AgentLoop,
+    provider: Arc<ScriptedProvider>,
+    handle: SpillHandle,
+}
+
+impl SpillSession {
+    async fn new(text: &str) -> Self {
+        let (session, mut setup) = loop_fixture(
+            Script::new(),
+            probes(&Arc::default()),
+            None,
+            RequestPreamble::assemble,
+        );
+        let provider = Arc::new(ScriptedProvider::new(Script::new()));
+        setup.adapter = Arc::<ScriptedProvider>::clone(&provider);
+        setup.config.max_iterations = std::num::NonZeroUsize::MIN;
+        let mut agent = AgentLoop::start(session, setup).unwrap();
+        // Force a real spill even for short examples. Only the reader's
+        // own page ceiling limits the follow-up calls.
+        agent.scheduler.spill = SpillPolicy::new(SpillLimits::UNLIMITED).with_override(
+            "probe",
+            SpillLimits::new(ByteSize::new(1), BaselineTokens::new(1000)),
+        );
+        agent
+            .submit(&Item::text(Role::User, "Page the output."))
+            .unwrap();
+        provider.push(Turn::new().tool_call("save", "probe", json!({"label":text})));
+        let saved = agent.run().await.unwrap();
+        let handle = serde_json::from_value(
+            recorded(&agent, saved.operations[0])["truncation"]["handle"].clone(),
+        )
+        .unwrap();
+        Self {
+            agent,
+            provider,
+            handle,
+        }
+    }
+
+    async fn read(&mut self, offset: u64, length: u64) -> ToolResult {
+        self.provider.push(Turn::new().tool_call(
+            format!("page-{offset}"),
+            "read_spill",
+            json!({"handle":self.handle,"offset":offset,"length":length}),
+        ));
+        let run = self.agent.run().await.unwrap();
+        serde_json::from_value(recorded(&self.agent, run.operations[0])).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn read_spill_rejects_interior_bytes_and_reports_the_character_start() {
+    let mut session = SpillSession::new("éAB中🦀").await;
+    for (offset, start) in [(1, 0), (5, 4), (6, 4), (8, 7), (9, 7), (10, 7)] {
+        let result = session.read(offset, 1).await;
+        assert!(result.is_error, "{offset} returned {result:?}");
+        let message = result.joined_text();
+        assert!(message.starts_with("Invalid arguments:"), "{message}");
+        assert!(
+            message.contains("UTF-8") && message.contains(&format!("use offset {start}")),
+            "{message}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn read_spill_continues_by_returned_bytes_even_at_the_page_ceiling() {
+    const CAP_BYTES: usize = 32 * 1024;
+    let straddling = format!("{}🦀end", "a".repeat(CAP_BYTES - 1));
+    for (output, length) in [("éAB", 1), ("é中🦀", 1), (straddling.as_str(), u64::MAX)] {
+        let mut session = SpillSession::new(output).await;
+        let mut joined = String::new();
+        while joined.len() < output.len() {
+            let page = session.read(joined.len() as u64, length).await;
+            assert!(!page.is_error, "{page:?}");
+            let text = page.joined_text();
+            assert!(
+                !text.is_empty() && text.len() <= CAP_BYTES,
+                "{} bytes",
+                text.len()
+            );
+            joined.push_str(&text);
+            assert!(output.starts_with(&joined));
+        }
+        assert_eq!(joined, output);
+        let end = output.len() as u64;
+        for offset in [end, end + 1, u64::MAX] {
+            assert_eq!(session.read(offset, 1).await, ToolResult::text(""));
+        }
+    }
 }
 
 #[tokio::test]
@@ -898,7 +1078,7 @@ async fn an_unresponsive_tool_has_an_unknown_outcome_and_a_model_visible_answer(
         None,
     );
     let after = agent.session.head();
-    let mut live = agent.session.reader().subscribe(after).unwrap();
+    let mut live = agent.session.reader().subscribe(after).await.unwrap();
     let steer = agent.steering();
     let (outcome, _) = tokio::join!(agent.run(), async {
         while trace.seen.lock().unwrap().is_empty() {
@@ -918,9 +1098,15 @@ async fn an_unresponsive_tool_has_an_unknown_outcome_and_a_model_visible_answer(
             .state,
         OperationState::Unknown
     );
+    assert!(
+        unknown_recorded(&agent, outcome.operations[0])["is_error"]
+            .as_bool()
+            .unwrap()
+    );
     let mut replay = crate::api::SessionReader::open(agent.session.env(), agent.session.id())
         .unwrap()
         .subscribe(after)
+        .await
         .unwrap();
     let mut finishes = Vec::new();
     for stream in [&mut live, &mut replay] {
@@ -986,8 +1172,10 @@ async fn interrupts_and_mode_changes_take_effect_while_waiting_for_approval() {
             None,
         );
         let approver = Arc::new(DelayedApproval::default());
-        agent.scheduler.approvals =
-            ApprovalFlow::interactive(ApprovalConfig::default(), approver.clone());
+        agent.scheduler.approvals = ApprovalFlow::interactive(
+            ApprovalConfig::default(),
+            Arc::<DelayedApproval>::clone(&approver),
+        );
         let steer = agent.steering();
         let (run, ()) = tokio::join!(agent.run(), async {
             approver.waiting.notified().await;
@@ -1027,12 +1215,10 @@ async fn interrupts_and_mode_changes_take_effect_while_waiting_for_approval() {
 #[tokio::test]
 async fn a_reaped_shell_keeps_the_output_captured_before_an_interrupt() {
     use verona_exec::shell_tool::ShellTool;
-    use verona_model::id::{IdGen, SessionId, SystemIdGen};
-    let unique: SessionId = SystemIdGen.next_id();
-    let dir = std::env::temp_dir().join(format!("verona-interrupt-{unique}"));
-    std::fs::create_dir(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
     let environment: SharedEnvironment = Arc::new(
-        LocalEnvironment::new(&dir)
+        LocalEnvironment::new(dir)
             .unwrap()
             .with_shell(verona_exec::process::Shell::system()),
     );
@@ -1072,19 +1258,17 @@ async fn a_reaped_shell_keeps_the_output_captured_before_an_interrupt() {
     );
     assert_eq!(recorded(&agent, id)["structured"]["output"], "started\n");
     assert_eq!(agent.run().await.unwrap().stop, LoopStop::EndTurn);
-    std::fs::remove_dir_all(dir).unwrap();
+    tmp.close().unwrap();
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn shell_dispatch_requires_permission_for_every_command_before_any_member_runs() {
     use verona_exec::{process::Shell, shell_tool::ShellTool};
-    use verona_model::id::{IdGen, SessionId, SystemIdGen};
     use verona_permissions::rule::ArgPattern;
 
-    let id: SessionId = SystemIdGen.next_id();
-    let dir = std::env::temp_dir().join(format!("verona-shell-permission-{id}"));
-    std::fs::create_dir(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
     for (shell, line, expected) in [
         (
             Shell::system(),
@@ -1101,7 +1285,7 @@ async fn shell_dispatch_requires_permission_for_every_command_before_any_member_
         ),
     ] {
         let environment: SharedEnvironment =
-            Arc::new(LocalEnvironment::new(&dir).unwrap().with_shell(shell));
+            Arc::new(LocalEnvironment::new(dir).unwrap().with_shell(shell));
         let mut agent = agent(
             two_turns(
                 Turn::new().tool_call("shell", "shell", json!({"command":line})),
@@ -1134,7 +1318,8 @@ async fn shell_dispatch_requires_permission_for_every_command_before_any_member_
             assert!(!dir.join("marker").exists());
         }
     }
-    std::fs::remove_dir(dir).unwrap();
+    // No command wrote anything, so the directory is still empty.
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
 }
 
 #[cfg(unix)]
@@ -1171,16 +1356,16 @@ async fn redacted_numeric_tokens_preserve_check_failure_and_success_transitions(
                 .unwrap(),
         )
         .unwrap();
-    agent.scheduler.secrets.add_credential("1");
-    agent.scheduler.secrets.add_credential("0");
+    agent.scheduler.secrets.add_credential(&Secret::new("1"));
+    agent.scheduler.secrets.add_credential(&Secret::new("0"));
     // Reuse the same bytes from a prior text object (#664). The check's
     // projection remains a canonical item even when the store deduplicates it.
     let line = "Check passed: test -f marker";
     agent
         .session()
         .put(
-            &verona_store::objects::MediaType::TEXT_UTF8,
-            &serde_json::to_vec(&verona_content::item::Item::text(Role::User, line)).unwrap(),
+            &verona_types::MediaType::TEXT_UTF8,
+            &serde_json::to_vec(&Item::text(Role::User, line)).unwrap(),
         )
         .unwrap();
     let outcome = agent.run().await.unwrap();
@@ -1196,7 +1381,7 @@ async fn redacted_numeric_tokens_preserve_check_failure_and_success_transitions(
     // #664. A check stores a canonical item. The client gets its one line.
     let s = agent.session();
     let reader = crate::api::SessionReader::open(s.env(), s.id()).unwrap();
-    let mut stream = reader.subscribe(Seq::ZERO).unwrap();
+    let mut stream = reader.subscribe(Seq::ZERO).await.unwrap();
     let mut closed = Vec::new();
     while let Some(event) = stream.try_next().await.unwrap() {
         if let ClientEvent::Durable(row) = event

@@ -1,0 +1,42 @@
+# Review notes: verona-tools-web
+
+Apply the [root checklist](../../REVIEW.md) first. These items are specific
+to `verona-tools-web`.
+
+- `web_fetch` sends one request, to the URL that
+  `verona_permissions::domain::destination` parses, the parser the domain rules
+  match. `HttpClient::single_request` follows no redirect and does not retry,
+  so approving one URL never approves a second.
+- `web_fetch` and `web_search` send data to an outside service, so their
+  `ToolMeta` keeps `conservative()` and is never `read_only`: each call needs
+  an approval or a rule. Only `destructive`, `idempotent` and `concurrency` are
+  relaxed.
+- Web content reaches the model only as untrusted data. Text results say so,
+  and `structured` carries `"trusted": false`. A prompted fetch hands the page
+  to the summarizer through `SummaryInput` and clears the result's content, so
+  the page never enters the tool result. Errors do not quote the response body
+  or the query (`max_error_body_bytes = 0`), as a test in `src/search/tests.rs`
+  checks.
+- Every size is bounded. Downloads stop at 1 MiB, checked against
+  `Content-Length` and while streaming. Markdown is cut at 64 KiB on a
+  character boundary. `select` (`src/fetch.rs`) checks HTML depth and node
+  count without recursion before the recursive conversion, which runs in
+  `spawn_blocking` under a two-permit semaphore. `prompt` and `query` are
+  checked in characters, as their schemas' `maxLength` counts. Messages format
+  each limit from its constant, a byte limit through `ByteSize`, never as a
+  literal.
+  ([GLOSSARY.md](../../GLOSSARY.md#bytes-characters-and-lines))
+- Only the host's `[web_search]` settings choose the SearXNG endpoint.
+  `SearchEndpoint` in `src/search.rs` checks the web tools' URL length,
+  control characters and host syntax. Require HTTPS off loopback and
+  reject credentials, queries and fragments. Tool arguments carry only the query.
+- `Registration` is frozen in each epoch (`RequestPreamble.web_search`,
+  `crates/verona-core/src/prepare.rs`). `SearchEndpointDigest` covers the
+  bytes of the parsed URL's `as_str()` for resume checks. Keep its 32-integer
+  array, `null` for absence and the original field order.
+- `hosted_tool` offers provider search by adapter id (`anthropic`, `openai`)
+  and by model tables (`claude_search`, `responses_search`). The native tool
+  carries the corresponding `BindingNamespace`. A model added to a table
+  gets a case in
+  `only_supported_adapters_with_a_surviving_approved_tool_offer_native_search`.
+  ([GLOSSARY.md](GLOSSARY.md))

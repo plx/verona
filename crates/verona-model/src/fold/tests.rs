@@ -98,6 +98,15 @@ fn stumble() -> Stumble {
     }
 }
 
+#[test]
+fn fold_checks_the_retroactive_outcome_contract() {
+    let mut s = Session::new();
+    let after = s.work(2)[0];
+    let command = command(&s, after, None, vec![s.projection(Rung::RESULT)]);
+    let t = fold(&s.state, command, &Rules, &s.ids).unwrap();
+    crate::transition::assert_contract_results(&s.state, t);
+}
+
 /// Worked example 15.5: folding a stumble.
 #[test]
 fn folding_a_stumble() {
@@ -228,6 +237,12 @@ fn a_fold_in_the_middle_copies_what_came_after() {
         })
     );
     assert!(!s.live().contains(&x1));
+    assert_eq!(
+        s.replay().covered_region(f),
+        Ok(crate::transition::region::CoveredRegion::Fold(vec![
+            x1, user_id, x2
+        ]))
+    );
     assert_eq!(t.cost.unwrap().tokens_billed_again, 120);
     assert_eq!(s.replay(), s.state);
 

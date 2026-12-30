@@ -2,7 +2,7 @@
 
 use super::lifecycle::{DraftError, ScopeAction, ScopeCall};
 use super::materialize::StoreMaterializer;
-use super::retry::handles;
+use super::retry::named;
 use crate::session::{EventDraft, Session};
 use std::collections::BTreeMap;
 use verona_model::apply::Payload;
@@ -25,13 +25,18 @@ impl ScopeCall<'_> {
         let raiser = top.ok_or_else(|| {
             DraftError::Refuse("There is no open attempt to raise a signal from.".into())
         })?;
-        let finding = args["finding"].as_str().expect("validated finding");
+        let finding = args["finding"]
+            .as_str()
+            .ok_or_else(|| DraftError::Refuse("Supply the finding as a string.".into()))?;
         let signal_id = s.next_id();
         let signal_event = s.event_ref(s.next_id());
         let requested_receiver = receiver(s, raiser, args["requested_receiver"].as_str())?;
         let signal = Signal {
             id: signal_id,
-            kind: args["kind"].as_str().expect("validated kind").into(),
+            kind: args["kind"]
+                .as_str()
+                .ok_or_else(|| DraftError::Refuse("Supply the signal kind as a string.".into()))?
+                .into(),
             raised_by: raiser,
             payload_ref: s.put_json(&finding)?,
             requested_receiver,
@@ -52,6 +57,7 @@ impl ScopeCall<'_> {
         let receiver = match resolution.verdict {
             ResolutionVerdict::UnwindTo { receiver } => Some(receiver),
             ResolutionVerdict::Escalate => None,
+            #[expect(clippy::unreachable, reason = "`resolve_default` never resumes")]
             ResolutionVerdict::Resume { .. } => unreachable!("default resolver never resumes"),
         };
         events.push(EventDraft::new(
@@ -70,6 +76,10 @@ impl ScopeCall<'_> {
         };
         let state = s.preview(&events)?;
         let stack = state.context.stack()?;
+        #[expect(
+            clippy::expect_used,
+            reason = "the receiver is a proper ancestor of the raising attempt, so a frame follows it on the stack"
+        )]
         let child = stack
             .frames()
             .windows(2)
@@ -118,14 +128,7 @@ fn receiver(
     raiser: AttemptId,
     handle: Option<&str>,
 ) -> Result<Option<AttemptId>, DraftError> {
-    let requested_receiver = handle
-        .map(|handle| {
-            handles(s)
-                .get(handle)
-                .copied()
-                .ok_or_else(|| DraftError::Refuse(format!("Unknown receiver handle {handle}.")))
-        })
-        .transpose()?;
+    let requested_receiver = handle.map(|handle| named(s, handle)).transpose()?;
     if let Some(receiver) = requested_receiver {
         let stack = s.state().context.stack()?;
         if receiver == raiser || !stack.is_open(receiver) {

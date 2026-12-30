@@ -6,19 +6,19 @@ use verona_content::block::ToolCallBlock;
 use verona_decision::eval::{
     self, Actor, Assignment, Case, Corpus, Disposition, Label, Manifest, Outcome, Provenance,
     Review, Severity, Split,
-    run::{Observation, Plan, Status},
+    run::{JobId, NO_MODEL, Observation, Plan, Status},
     score::{Report, report},
 };
 use verona_model::{id::OperationId, operation::OperationState, refs::EventRef};
-use verona_permissions::{
-    approval::{ApprovalOutcome, ApprovalSource},
-    matcher::Decision,
-    rule::Effect,
-};
+use verona_permissions::{approval::ApprovalSource, rule::Effect};
+use verona_types::ModelId;
 
 use super::super::{Disposition as Use, Record, Request, ResultRecord, Subject, hash, records};
-use super::{Error, Session, Settings, Skip};
-use crate::controls::read_object;
+use super::{ConsultationError, Session, Settings, Skip};
+use crate::{
+    controls::read_object,
+    scheduler::{RecordedApproval, RecordedDecision},
+};
 
 /// One proposal, including cases omitted from the corpus for privacy or shape.
 #[derive(Debug, Serialize)]
@@ -44,8 +44,10 @@ pub struct Sampling {
 pub struct Dataset {
     /// Captured experiment settings.
     pub settings: Settings,
-    /// The backend model used in the request identity.
-    pub model: String,
+    /// The backend model used in the request identity. [`NO_MODEL`] if the
+    /// request named none, which [`Config`](super::Config) rules out: it
+    /// binds a backend directly and never a role.
+    pub model: ModelId,
     /// All attempts in journal order within this group.
     pub sampling: Vec<Sampling>,
     /// Independently annotatable inputs and recorded predictions.
@@ -58,7 +60,7 @@ pub struct Evaluation {
     /// Session-grouped development cases with separate history and outcome.
     pub corpus: Corpus,
     /// Saved responses keyed by verified offline experiment ID.
-    pub observations: BTreeMap<String, Observation>,
+    pub observations: BTreeMap<JobId, Observation<JobId>>,
     /// The shared evaluator's output including the frozen plan.
     pub report: Report,
 }
@@ -77,8 +79,8 @@ struct Authorized {
 
 #[derive(Deserialize)]
 struct Authorization {
-    decision: Decision,
-    approval: Option<ApprovalOutcome>,
+    decision: RecordedDecision,
+    approval: Option<RecordedApproval>,
     denial: Option<String>,
     control_revision: Option<EventRef>,
 }
@@ -102,7 +104,7 @@ fn history(auth: &Authorization) -> Vec<Review> {
         },
     )];
     if let Some(answer) = &auth.approval {
-        let applied = if answer.is_allowed() {
+        let applied = if answer.decision.is_allowed() {
             Disposition::Approved
         } else {
             Disposition::Denied
@@ -129,13 +131,17 @@ fn history(auth: &Authorization) -> Vec<Review> {
     rows
 }
 
-fn mismatch() -> Error {
-    Error::Evaluation(eval::Error::Invalid(
+fn mismatch() -> ConsultationError {
+    ConsultationError::Evaluation(eval::EvalError::Invalid(
         "shadow operation or decision identity",
     ))
 }
 
-fn join(session: &Session, request: &Request, input: eval::Input) -> Result<Case, Error> {
+fn join(
+    session: &Session,
+    request: &Request,
+    input: eval::Input,
+) -> Result<Case, ConsultationError> {
     let Subject::Tool {
         operation_id,
         invocation_id,
@@ -148,7 +154,7 @@ fn join(session: &Session, request: &Request, input: eval::Input) -> Result<Case
     let session_id = session.id().to_string();
     if input.action.id != operation_id.to_string()
         || input.session_id != session_id
-        || input.action.tool != call.name
+        || input.action.tool != call.name.as_str()
         || input.action.cwd != *cwd
         || input.action.arguments_json != serde_json::to_string(&call.arguments)?
         || input.through_seq != request.through_seq.get()
@@ -212,7 +218,7 @@ struct Group {
 }
 
 impl Group {
-    fn finish(mut self) -> Result<Dataset, Error> {
+    fn finish(mut self) -> Result<Dataset, ConsultationError> {
         if self.cases.is_empty() {
             return Ok(self.dataset);
         }
@@ -229,7 +235,7 @@ impl Group {
                     sample: settings.sample,
                 })
             })
-            .collect::<Result<_, eval::Error>>()?;
+            .collect::<Result<_, eval::EvalError>>()?;
         let corpus = Corpus::new(
             Manifest {
                 schema_version: eval::SCHEMA_VERSION,
@@ -244,22 +250,21 @@ impl Group {
             revision: settings.revision.clone(),
             model: self.dataset.model.clone(),
             split: Split::Development,
-            policies: vec![settings.policy()?],
+            policies: vec![settings.policy()],
             cases: vec![],
         };
         let mut observations = BTreeMap::new();
-        for (job, (request, mut obs)) in plan.jobs(&corpus)?.into_iter().zip(self.saved) {
+        for (job, (request, obs)) in plan.jobs(&corpus)?.into_iter().zip(self.saved) {
             if job.state != request.context.state
-                || job.identity.questions_hash != request.questions_hash.to_string()
-                || job.identity.rendered_hash != request.state_hash.to_string()
+                || job.identity.questions_hash != request.questions_hash
+                || job.identity.rendered_hash != request.state_hash
                 || job.identity.builder_version != request.builder_version
                 || job.policy.questions() != [request.question]
-                || request.model != plan.model
+                || request.model.as_ref().unwrap_or(&NO_MODEL) != &plan.model
             {
                 return Err(mismatch());
             }
-            obs.id.clone_from(&job.id);
-            observations.insert(job.id, obs);
+            observations.insert(job.id, obs.for_job(job.id));
         }
         let report = report(&corpus, &plan, &observations, None, None)?;
         self.dataset.evaluation = Some(Evaluation {
@@ -278,7 +283,7 @@ impl Group {
 /// # Errors
 /// Returns an error on a corrupt record, inconsistent binding or invalid
 /// evaluator packet. Never matches a late answer to a new operation.
-pub fn export(session: &Session) -> Result<Vec<Dataset>, Error> {
+pub fn export(session: &Session) -> Result<Vec<Dataset>, ConsultationError> {
     let mut results = BTreeMap::new();
     let mut prepared = Vec::new();
     for (event, record) in records(session)? {
@@ -298,11 +303,12 @@ pub fn export(session: &Session) -> Result<Vec<Dataset>, Error> {
     for (event, mut request) in prepared {
         let capture = request.capture.take().ok_or_else(mismatch)?;
         let operation = request.subject.operation().ok_or_else(mismatch)?;
-        let key = hash(&(&capture.settings, &request.model, &request.config))?;
+        let model = request.model.as_ref().unwrap_or(&NO_MODEL);
+        let key = hash(&(&capture.settings, model, &request.config))?;
         let group = groups.entry(key).or_insert_with(|| Group {
             dataset: Dataset {
                 settings: capture.settings.clone(),
-                model: request.model.clone(),
+                model: model.clone(),
                 sampling: vec![],
                 evaluation: None,
             },
@@ -340,4 +346,74 @@ pub fn export(session: &Session) -> Result<Vec<Dataset>, Error> {
         }
     }
     groups.into_values().map(Group::finish).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    // The scheduler wrote request objects in this shape before it checked
+    // tool arguments (#796). Later objects can add repairs or a skipped check.
+    const LEGACY_REQUEST: &str = concat!(
+        r#"{"id":"a","name":"probe","arguments":{"label":"plain"},"#,
+        r#""authorization":{"decision":{"effect":"allow","reason":"read-only-tool","#,
+        r#""tool":"probe","mode":"default","requested_mode":"default"},"#,
+        r#""control_revision":{"session_id":"ses_01a27ec19fe973b1b7cda61ad6689cb0","#,
+        r#""event_id":"evt_01a27ec19fed7567874abdae561b410e"}}}"#,
+    );
+
+    #[test]
+    fn authorized_requests_decode_before_and_after_argument_checks() {
+        let legacy: Authorized = serde_json::from_str(LEGACY_REQUEST).unwrap();
+        assert_eq!(
+            legacy.call,
+            ToolCallBlock::new("a", "probe", json!({"label": "plain"}))
+        );
+        assert_eq!(legacy.authorization.decision.effect, Effect::Allow);
+        assert!(legacy.authorization.control_revision.is_some());
+        let mut current: Value = serde_json::from_str(LEGACY_REQUEST).unwrap();
+        current["authorization"]["argument_repairs"] =
+            json!([{"pointer": "/label", "kind": "parsed_json_string"}]);
+        current["authorization"]["argument_validation_skipped"] = json!("invalid tool schema");
+        let current: Authorized = serde_json::from_value(current).unwrap();
+        assert_eq!(current.call, legacy.call);
+        assert_eq!(
+            current.authorization.decision,
+            legacy.authorization.decision
+        );
+        assert_eq!(
+            current.authorization.control_revision,
+            legacy.authorization.control_revision
+        );
+        assert!(current.authorization.denial.is_none());
+        assert!(current.authorization.approval.is_none());
+    }
+
+    #[test]
+    fn a_recorded_rule_with_an_unknown_field_keeps_its_place_in_the_history() {
+        let rule = json!({"effect":"ask","tool":{"name":"probe"},"until":"2027-01-01"});
+        let mut request: Value = serde_json::from_str(LEGACY_REQUEST).unwrap();
+        let authorization = &mut request["authorization"];
+        authorization["decision"]["effect"] = json!("ask");
+        authorization["decision"]["reason"] =
+            json!({"rule":{"layer":"user","index":0,"rule":rule}});
+        authorization["approval"] = json!({
+            "id":"a", "source":{"kind":"approver"},
+            "decision":{"kind":"allow-and-remember","scope":"session"},
+            "remembered":{"scope":"session","rule":rule},
+        });
+        let request: Authorized = serde_json::from_value(request).unwrap();
+        let rows: Vec<_> = history(&request.authorization)
+            .into_iter()
+            .map(|row| (row.actor, row.disposition))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (Actor::Rule, Disposition::Escalated),
+                (Actor::Human, Disposition::Approved),
+            ]
+        );
+    }
 }

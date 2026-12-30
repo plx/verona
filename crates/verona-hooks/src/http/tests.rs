@@ -1,10 +1,13 @@
 //! Native protocol round trips and bounded transport failures (#277).
 
+use std::net::SocketAddr;
+
 use super::*;
 use crate::Event;
-use proptest::prelude::*;
 use serde_json::json;
+use tokio::net::TcpListener;
 use verona_model::id::{IdGen, SequentialIdGen};
+use verona_types::error::ErrorChain;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{header, method, path},
@@ -13,7 +16,7 @@ use wiremock::{
 fn request() -> Request {
     Request {
         session_id: SequentialIdGen::default().next_id(),
-        handler: "fixture".into(),
+        handler: "fixture".parse().unwrap(),
         source: None,
         event: Event::SessionStart,
     }
@@ -25,16 +28,21 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 fn config_and_diagnostics_exclude_endpoint_details() {
     assert_eq!(FailurePolicy::default(), FailurePolicy::Block);
     for endpoint in [
-        "relative",
+        "reports/hook",
         "file:///report",
         "http://user@localhost",
         "https://host/hook#secret",
     ] {
         let err = HttpHook::new(endpoint, TIMEOUT, FailurePolicy::Block).unwrap_err();
-        assert!(!err.contains(endpoint));
+        assert!(matches!(err, SetupError::Url(_)), "{err:?}");
+        let text = format!("{} {err:?}", ErrorChain::new(&err));
+        assert!(!text.contains(endpoint), "{text}");
     }
     for timeout in [Duration::ZERO, Duration::MAX] {
-        assert!(HttpHook::new("https://example.org", timeout, FailurePolicy::Block).is_err());
+        assert!(matches!(
+            HttpHook::new("https://example.org", timeout, FailurePolicy::Block),
+            Err(SetupError::Timeout(HandlerKind::Http))
+        ));
     }
     let hook = HttpHook::new(
         "https://example.org/test?note=private",
@@ -97,11 +105,61 @@ async fn no_retry_or_redirect_and_no_response_body_in_errors() {
         )
         .unwrap();
         assert_eq!(
-            hook.run(&request()).await.unwrap_err(),
+            hook.run(&request()).await.unwrap_err().to_string(),
             format!("HTTP hook returned status {code}")
         );
     }
     assert_eq!(server.received_requests().await.unwrap().len(), 3);
+}
+
+/// Accepts one request, answers with `reply` and hangs up.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the server answers one request and ends, at the latest with the test's runtime"
+)]
+async fn answering(reply: &'static [u8]) -> SocketAddr {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut received = Vec::new();
+        // Read the whole request, so that closing does not reset the reply.
+        while !received.ends_with(br#""point":"session_start"}}"#) {
+            assert_ne!(stream.read_buf(&mut received).await.unwrap(), 0);
+        }
+        stream.write_all(reply).await.unwrap();
+    });
+    address
+}
+
+/// The client's error quotes the URL, whose path or query can hold a token.
+#[tokio::test]
+async fn a_failed_exchange_keeps_its_cause_without_the_url() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let refused = listener.local_addr().unwrap();
+    drop(listener);
+    let silent = answering(b"").await;
+    let cut_short = answering(b"HTTP/1.1 200 OK\r\ncontent-length: 99\r\n\r\n{").await;
+    for (address, message) in [
+        (refused, "HTTP hook request failed: could not connect: "),
+        (silent, "HTTP hook request failed: HTTP transport error: "),
+        (
+            cut_short,
+            "could not read HTTP hook reply: HTTP transport error: ",
+        ),
+    ] {
+        let hook = HttpHook::new(
+            &format!("http://{address}/private?token=private"),
+            TIMEOUT,
+            FailurePolicy::Block,
+        )
+        .unwrap();
+        let error = hook.run(&request()).await.unwrap_err();
+        let chain = ErrorChain::new(&error).to_string();
+        assert!(chain.starts_with(message), "{chain}");
+        assert!(!format!("{chain} {error:?}").contains("private"), "{chain}");
+    }
 }
 
 #[tokio::test]
@@ -151,20 +209,41 @@ async fn an_applicable_json_object_must_arrive_in_full_and_in_time() {
         )
         .unwrap();
         let error = hook.run(&request()).await.unwrap_err();
-        assert!(error.contains(diagnostic), "{error}");
+        assert!(error.to_string().contains(diagnostic), "{error}");
     }
 }
 
-proptest! {
-    #[test]
-    fn reply_limit_sums_chunks_and_preserves_the_previous_body(
-        size in 0..=MAX_REPLY_BYTES, final_chunk in 0..=MAX_REPLY_BYTES
-    ) {
-        let mut bytes = vec![0; size];
-        let result = append_chunk(&mut bytes, &vec![1; final_chunk]);
-        let accepted = size + final_chunk <= MAX_REPLY_BYTES;
-        prop_assert_eq!(result.is_ok(), accepted);
-        prop_assert_eq!(bytes.len(), if accepted {size + final_chunk} else {size});
-        prop_assert!(bytes.len() <= MAX_REPLY_BYTES);
+#[tokio::test]
+async fn the_reply_limit_admits_exactly_its_byte_count() {
+    // A valid reply padded with trailing whitespace to the limit, then to
+    // one byte past it. verona-provider's bounded reader tests how chunks
+    // sum toward the limit.
+    let server = MockServer::start().await;
+    for (endpoint, len, accepted) in [
+        ("/at", MAX_REPLY_BYTES, true),
+        ("/over", MAX_REPLY_BYTES + 1, false),
+    ] {
+        let mut reply = br#"{"outcome":"continue"}"#.to_vec();
+        reply.resize(len, b' ');
+        Mock::given(method("POST"))
+            .and(path(endpoint))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(reply))
+            .mount(&server)
+            .await;
+        let hook = HttpHook::new(
+            &format!("{}{endpoint}", server.uri()),
+            TIMEOUT,
+            FailurePolicy::Block,
+        )
+        .unwrap();
+        let result = hook.run(&request()).await;
+        if accepted {
+            assert_eq!(result.unwrap(), Outcome::Continue {});
+        } else {
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                "HTTP hook reply exceeded the byte limit"
+            );
+        }
     }
 }

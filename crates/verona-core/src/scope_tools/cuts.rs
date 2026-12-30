@@ -7,7 +7,7 @@ use super::{
 };
 use crate::controls::read_object;
 use crate::r#loop::LoopError;
-use crate::session::Session;
+use crate::session::{Session, SessionError};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use verona_content::block::ToolCallBlock;
@@ -52,7 +52,7 @@ impl ScopeCall<'_> {
             serde_json::to_value(Offers {
                 scope_cut_offers: choices,
             })
-            .expect("cut receipt serializes"),
+            .map_err(SessionError::Encode)?,
         ))
     }
 
@@ -187,7 +187,9 @@ impl ScopeCall<'_> {
     }
 
     fn selected(&self, s: &Session) -> Result<Offer, DraftError> {
-        let sought = self.call.arguments["cut"].as_str().expect("validated cut");
+        let sought = self.call.arguments["cut"]
+            .as_str()
+            .ok_or_else(|| DraftError::Refuse("Supply the cut to select.".into()))?;
         let current = self
             .offers(s)
             .map_err(|e| DraftError::Engine(Box::new(e)))?;
@@ -207,7 +209,9 @@ impl ScopeCall<'_> {
                     continue;
                 };
                 let request: serde_json::Value = read_object(s, record.request_ref)?;
-                if request["name"] != self.call.name || request["arguments"].get("cut").is_some() {
+                if request["name"] != self.call.name.as_str()
+                    || request["arguments"].get("cut").is_some()
+                {
                     continue;
                 }
                 let value: serde_json::Value = read_object(s, reference)?;

@@ -63,8 +63,8 @@ async fn an_approval_changes_only_the_reviewed_session_and_survives_a_cold_resum
         let summary = question["summary"].as_str().unwrap();
         assert!(summary.contains("Write a small fixture") && summary.contains("accept-edits"));
         assert!(question["suggested_rule"].is_null());
-        assert!(!fixture.0.join("file-0").exists());
-        assert!(!fixture.0.join("file-3").exists());
+        assert!(!fixture.root.join("file-0").exists());
+        assert!(!fixture.root.join("file-3").exists());
         let answer = if allow {
             json!({"kind":"allow_once"})
         } else {
@@ -93,7 +93,7 @@ async fn an_approval_changes_only_the_reviewed_session_and_survives_a_cold_resum
                 .unwrap()
                 .success()
         );
-        assert_eq!(fixture.0.join("file-3").exists(), allow);
+        assert_eq!(fixture.root.join("file-3").exists(), allow);
         let resume = fixture
             .subcommand(&model.uri(), "sessions")
             .args([
@@ -111,7 +111,7 @@ async fn an_approval_changes_only_the_reviewed_session_and_survives_a_cold_resum
             "{}",
             String::from_utf8_lossy(&resume.stderr)
         );
-        assert_eq!(fixture.0.join("file-5").exists(), allow);
+        assert_eq!(fixture.root.join("file-5").exists(), allow);
         let requests = model.received_requests().await.unwrap();
         let first: Value = requests[0].body_json().unwrap();
         assert!(

@@ -1,4 +1,4 @@
-//! A scripted model delegates, steers and collects a detached task (#291).
+//! A scripted model delegates, steers and collects a detached task (#291, #744).
 use super::*;
 use std::sync::Mutex;
 use verona_commands::agent::Agent;
@@ -22,7 +22,7 @@ fn ask_for_task(tx: tokio::sync::oneshot::Sender<MessageId>) -> Matcher {
             .items
             .iter()
             .flat_map(|i| i.item.tool_results())
-            .find(|r| r.call_id == "spawn")
+            .find(|r| r.call_id.as_str() == "spawn")
         else {
             return false;
         };
@@ -40,6 +40,10 @@ fn ask_for_task(tx: tokio::sync::oneshot::Sender<MessageId>) -> Matcher {
             return false;
         };
         if let Some(tx) = tx.lock().expect("test sender lock").take() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a test that has ended does not wait for the ID"
+            )]
             let _ = tx.send(id);
         }
         true
@@ -99,7 +103,7 @@ async fn parent_spawns_named_agent_sends_guidance_and_uses_the_returned_result()
             ),
     );
     let engine = delegated_engine(&f, p.clone(), worker.clone(), child_profile());
-    let parent = engine.open(start()).unwrap();
+    let parent = engine.open(start()).await.unwrap();
     parent.submit(message(&parent)).await.unwrap();
     let task = tokio::time::timeout(Duration::from_secs(15), rx)
         .await
@@ -137,8 +141,8 @@ async fn parent_spawns_named_agent_sends_guidance_and_uses_the_returned_result()
                 .any(|block| block.text.contains("observable facts"))
         );
     }
-    assert!(!f.0.join("effects").exists());
-    let state = parent.reader().state().unwrap();
+    assert!(!f.root.join("effects").exists());
+    let state = replayed(&parent).await;
     let child = state.outbox.get(task).unwrap().sent.target_session_id;
     let returns = state
         .inbox
@@ -168,6 +172,7 @@ async fn check_after_restart(f: &Fixture, child: SessionId) {
             "resume",
             Command::ResumeSession { session: child },
         ))
+        .await
         .expect("resume detached child");
     resumed
         .submit(message(&resumed))
@@ -199,7 +204,7 @@ async fn check_after_restart(f: &Fixture, child: SessionId) {
 }
 
 #[tokio::test]
-async fn model_tools_reject_unknown_profiles_and_another_parents_task() {
+async fn model_tools_reject_unknown_or_malformed_profiles_and_another_parents_task() {
     let f = Fixture::new();
     let task: MessageId = SystemIdGen.next_id();
     let provider = ScriptedProvider::new(
@@ -218,6 +223,17 @@ async fn model_tools_reject_unknown_profiles_and_another_parents_task() {
             .turn(
                 Turn::new()
                     .expect(Matcher::contains_text("unknown child agent typo"))
+                    .tool_call(
+                        "malformed",
+                        "child_spawn",
+                        json!({"agent":"two words","task":"work"}),
+                    ),
+            )
+            .turn(
+                Turn::new()
+                    .expect(Matcher::contains_text(
+                        "Invalid arguments: use an agent name",
+                    ))
                     .text("No child was started."),
             ),
     );
@@ -230,7 +246,7 @@ async fn model_tools_reject_unknown_profiles_and_another_parents_task() {
         .config(config)
         .with_child_tools([child_profile()])
         .build();
-    let first = engine.open(start()).unwrap();
+    let first = engine.open(start()).await.unwrap();
     let child = engine
         .spawn_child(&first, task, "private task")
         .await
@@ -244,11 +260,12 @@ async fn model_tools_reject_unknown_profiles_and_another_parents_task() {
                 controls: vec![],
             },
         ))
+        .await
         .unwrap();
     other.submit(message(&other)).await.unwrap();
     other.wait_idle().await.unwrap();
     provider.assert_finished();
-    let state = other.reader().state().unwrap();
+    let state = replayed(&other).await;
     assert!(state.session.children.is_empty());
     for req in provider.canonical_requests().iter().skip(1) {
         assert!(
@@ -288,8 +305,8 @@ async fn cancelling_child_wait_releases_only_the_waiter_and_join_can_be_retried(
             ),
     );
     let engine = delegated_engine(&f, model.clone(), worker.clone(), child_profile());
-    let parent = engine.open(start()).unwrap();
-    let mut events = parent.reader().subscribe(Seq::ZERO).unwrap();
+    let parent = engine.open(start()).await.unwrap();
+    let mut events = parent.reader().subscribe(Seq::ZERO).await.unwrap();
     parent.submit(message(&parent)).await.unwrap();
     let task = rx.await.unwrap();
     model.push(Turn::new().tool_call("first-wait", "child_wait", json!({"task_id":task})));
@@ -315,7 +332,7 @@ async fn cancelling_child_wait_releases_only_the_waiter_and_join_can_be_retried(
     })
     .await
     .expect("the wait must not outlast the interruption");
-    let state = parent.reader().state().unwrap();
+    let state = replayed(&parent).await;
     assert_eq!(
         state.operations.get(interrupted).unwrap().state,
         verona_model::operation::OperationState::Cancelled
@@ -345,7 +362,7 @@ async fn cancelling_child_wait_releases_only_the_waiter_and_join_can_be_retried(
     parent.wait_idle().await.unwrap();
     model.assert_finished();
     worker.assert_finished();
-    let state = parent.reader().state().unwrap();
+    let state = replayed(&parent).await;
     assert_eq!(
         state
             .inbox
@@ -354,4 +371,149 @@ async fn cancelling_child_wait_releases_only_the_waiter_and_join_can_be_retried(
             .count(),
         1
     );
+}
+
+/// The parent's file tools, with both editing interfaces.
+fn file_tools() -> ToolRegistry {
+    use verona_tools_fs::{
+        edit::{EditTool, MultiEditTool},
+        read::ReadTool,
+        state::FileStateTracker,
+        write::WriteTool,
+    };
+    let files = Arc::new(FileStateTracker::new());
+    let mut tools = ToolRegistry::new();
+    let builtins: [Arc<dyn Tool>; 5] = [
+        Arc::new(ReadTool::new(Arc::clone(&files))),
+        Arc::new(EditTool::new(Arc::clone(&files))),
+        Arc::new(MultiEditTool::new(Arc::clone(&files))),
+        Arc::new(WriteTool::new(Arc::clone(&files))),
+        Arc::new(verona_tools_patch::tool::PatchTool::new(files)),
+    ];
+    for tool in builtins {
+        tools
+            .register(ToolOrigin::Builtin, tool)
+            .expect("register file tool");
+    }
+    tools
+}
+
+/// A Claude agent that disallows `Edit`, imported against the parent's tools.
+fn reviewer_without_edit(tools: &ToolRegistry) -> Agent {
+    use verona_commands::{
+        agent::ModelPin,
+        claude::{Sources, agent},
+    };
+    let mut sources = Sources {
+        tools: tools.names().map(str::to_owned).collect(),
+        ..Sources::default()
+    };
+    sources.models.insert(
+        "worker".into(),
+        ModelPin {
+            provider: "worker".into(),
+            model: "auditor-model".into(),
+        },
+    );
+    agent(
+        std::path::Path::new("reviewer.md"),
+        "---\nname: reviewer\ndescription: Reviews without editing.\nmodel: worker\ndisallowedTools: Edit\n---\nReport problems only.",
+        &sources,
+    )
+    .expect("import Claude agent")
+    .value
+}
+
+/// A child model that tries to add a file with `apply_patch` and reports the refusal.
+fn patching_worker() -> ScriptedProvider {
+    let patch = "*** Begin Patch\n*** Add File: notes.txt\n+patched\n*** End Patch";
+    ScriptedProvider::new(
+        Script::new()
+            .adapter_info(AdapterInfo::new("worker", "1"))
+            .turn(Turn::new().tool_call("patch", "apply_patch", json!({"patch":patch})))
+            .turn(
+                Turn::new()
+                    .expect(Matcher::new("apply_patch was refused", |request| {
+                        request
+                            .items
+                            .iter()
+                            .flat_map(|i| i.item.tool_results())
+                            .any(|r| r.call_id.as_str() == "patch" && r.is_error)
+                    }))
+                    .expect(Matcher::contains_text("unknown tool apply_patch"))
+                    .text("I could not edit the file."),
+            ),
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_claude_agent_without_edit_cannot_patch_files() {
+    let f = Fixture::new();
+    let tools = file_tools();
+    let profile = reviewer_without_edit(&tools);
+    let allowed = profile.metadata.tools.clone().expect("frozen tool ceiling");
+    for removed in ["edit", "multi_edit", "apply_patch"] {
+        assert!(!allowed.contains(removed), "{removed} stays allowed");
+    }
+    assert!(allowed.contains("write") && allowed.contains("read"));
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let parent = ScriptedProvider::new(
+        Script::new()
+            .turn(Turn::new().tool_call(
+                "spawn",
+                "child_spawn",
+                json!({"task":"Review notes.txt.","agent":"reviewer"}),
+            ))
+            .turn(Turn::new().expect(ask_for_task(tx)).text("Started.")),
+    );
+    let worker = patching_worker();
+    let mut roles =
+        RoleProviders::new(verona_catalog::snapshot::bundled().expect("bundled catalog"));
+    roles.register("worker", Arc::new(worker.clone()), Credentials::None);
+    // Bypass mode would allow the patch, so only the tool ceiling can refuse it.
+    let config = verona_config::load::Loader::new()
+        .flag("permissions.default_mode=bypass")
+        .load()
+        .expect("host config");
+    let engine = f
+        .builder_with_tools(parent.clone(), tools, false, &[], None)
+        .config(config)
+        .roles(roles)
+        .with_child_tools([profile])
+        .build();
+    let handle = engine.open(start()).await.unwrap();
+    handle.submit(message(&handle)).await.unwrap();
+    let task = tokio::time::timeout(Duration::from_secs(15), rx)
+        .await
+        .unwrap()
+        .unwrap();
+    handle.wait_idle().await.unwrap();
+    parent.push(Turn::new().tool_call("await", "child_wait", json!({"task_id":task})));
+    parent.push(
+        Turn::new()
+            .expect(Matcher::contains_text("I could not edit the file."))
+            .text("The reviewer made no edits."),
+    );
+    handle
+        .submit(ClientCommand::new(
+            "collect",
+            Command::SendMessage {
+                session: handle.id(),
+                content: vec![InputPart::text("Collect the review.")],
+            },
+        ))
+        .await
+        .unwrap();
+    handle.wait_idle().await.unwrap();
+    parent.assert_finished();
+    worker.assert_finished();
+    let offered = worker.canonical_requests()[0]
+        .preamble
+        .tools
+        .iter()
+        .map(|t| t.spec.name().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(offered, ["read", "write"]);
+    assert!(!f.root.join("notes.txt").exists());
 }

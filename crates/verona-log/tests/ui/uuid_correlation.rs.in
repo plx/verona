@@ -1,0 +1,9 @@
+//! A bare UUID has no approved correlation domain, even with a reason (#1061).
+
+use __FACADE__::{Context, render_as};
+
+fn main() {
+    let ctx = Context::strict();
+    let raw = uuid::Uuid::nil();
+    let _ = render_as!(ctx, fallback!(raw, correlate, "Link attempts")); //~ E0277 does not permit
+}

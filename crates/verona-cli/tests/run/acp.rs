@@ -1,9 +1,23 @@
 //! Editor protocol exercised through the installed CLI invocation (#287).
+#[path = "acp_approval_timeout.rs"]
+mod approval_timeout;
 #[path = "acp_compaction.rs"]
 mod compaction;
+#[path = "acp_errors.rs"]
+mod errors;
 #[path = "acp_mcp.rs"]
 mod mcp;
-use super::{Fixture, Mock, MockServer, ResponseTemplate, method, response, response_with};
+#[cfg(unix)]
+#[path = "acp_notices.rs"]
+mod notices;
+#[path = "acp_second_approval.rs"]
+mod second_approval;
+#[path = "acp_setup_errors.rs"]
+mod setup_errors;
+use super::{
+    Fixture, Mock, MockServer, ResponseTemplate, method, response, response_with,
+    stop_sequence_response,
+};
 use mcp::{assert_client_tools, mcp_fixture, trust};
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
@@ -18,6 +32,7 @@ struct Editor {
     stdin: ChildStdin,
     lines: Lines<BufReader<ChildStdout>>,
     updates: Vec<Value>,
+    withdrawals: Vec<Value>,
 }
 
 impl Editor {
@@ -40,16 +55,21 @@ impl Editor {
     }
 
     fn start(fixture: &Fixture, url: &str) -> Self {
-        let mut child = fixture
-            .subcommand(url, "serve")
-            .arg("--acp")
-            .spawn()
-            .expect("launch ACP agent");
+        Self::start_with(fixture, url, &[])
+    }
+
+    fn start_with(fixture: &Fixture, url: &str, args: &[&str]) -> Self {
+        Self::launch(fixture.subcommand(url, "serve").arg("--acp").args(args))
+    }
+
+    fn launch(command: &mut tokio::process::Command) -> Self {
+        let mut child = command.spawn().expect("launch ACP agent");
         Self {
             stdin: child.stdin.take().expect("piped input"),
             lines: BufReader::new(child.stdout.take().expect("piped output")).lines(),
             child,
             updates: vec![],
+            withdrawals: vec![],
         }
     }
 
@@ -60,13 +80,13 @@ impl Editor {
             .expect("send ACP frame");
     }
 
-    async fn until(&mut self, test: impl Fn(&Value) -> bool) -> Value {
+    async fn until(&mut self, test: impl Fn(&Value) -> bool + Send + Sync) -> Value {
         let frame = self.until_or_error(test).await;
         assert!(frame.get("error").is_none(), "{frame}");
         frame
     }
 
-    async fn until_or_error(&mut self, test: impl Fn(&Value) -> bool) -> Value {
+    async fn until_or_error(&mut self, test: impl Fn(&Value) -> bool + Send + Sync) -> Value {
         timeout(Duration::from_secs(20), async {
             loop {
                 let line = self
@@ -78,6 +98,9 @@ impl Editor {
                 let frame: Value = serde_json::from_str(&line).expect("ACP stdout is JSON-RPC");
                 if frame["method"] == "session/update" {
                     self.updates.push(frame["params"]["update"].clone());
+                }
+                if frame["method"] == "$/cancel_request" {
+                    self.withdrawals.push(frame["params"]["requestId"].clone());
                 }
                 if test(&frame) || frame.get("error").is_some() {
                     return frame;
@@ -138,17 +161,29 @@ fn policy(cwd: &Path) {
     .expect("ask before writes");
 }
 
+// Asks to write a file, then greets once the request carries the tool's result.
+fn write_turn(request: &wiremock::Request) -> ResponseTemplate {
+    let payload: Value = request.body_json().expect("provider request");
+    let messages = payload["messages"].as_array().expect("messages");
+    let sse = if messages.len() == 1 {
+        response_with(
+            &json!({"type":"tool_use","id":"edit-1","name":"write","input":{}}),
+            &json!({"type":"input_json_delta","partial_json":json!({"path":"hello.txt","content":"hello\n"}).to_string()}),
+            "tool_use",
+        )
+    } else {
+        response()
+    };
+    ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream")
+}
+
 async fn write_provider(requests: u64) -> MockServer {
     let provider = MockServer::start().await;
-    Mock::given(method("POST")).respond_with(|request:&wiremock::Request|{
-        let payload:Value=request.body_json().expect("provider request");
-        let messages=payload["messages"].as_array().expect("messages");
-        let sse=if messages.len()==1 {
-            response_with(&json!({"type":"tool_use","id":"edit-1","name":"write","input":{}}),
-              &json!({"type":"input_json_delta","partial_json":json!({"path":"hello.txt","content":"hello\n"}).to_string()}),"tool_use")
-        } else {response()};
-        ResponseTemplate::new(200).set_body_raw(sse,"text/event-stream")
-    }).expect(requests).mount(&provider).await;
+    Mock::given(method("POST"))
+        .respond_with(write_turn)
+        .expect(requests)
+        .mount(&provider)
+        .await;
     provider
 }
 
@@ -186,8 +221,8 @@ async fn invalid_frames_and_unadvertised_methods_leave_the_connection_usable() {
 async fn editor_can_approve_an_actual_tool_see_its_diff_and_reload_the_saved_session() {
     let provider = write_provider(2).await;
     let fixture = Fixture::new();
-    policy(&fixture.0);
-    let cwd = fixture.0.canonicalize().unwrap();
+    policy(&fixture.root);
+    let cwd = fixture.root.canonicalize().unwrap();
     let mut editor = Editor::start(&fixture, &provider.uri());
     editor.init().await;
     let opened = editor
@@ -270,12 +305,40 @@ async fn editor_can_approve_an_actual_tool_see_its_diff_and_reload_the_saved_ses
     restored.close().await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn an_editor_session_goes_without_files_that_read_could_not_show_unasked() {
+    use super::serve::startup_instructions::{check, plant};
+
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .expect(1)
+        .mount(&provider)
+        .await;
+    let fixture = Fixture::new();
+    let outside = tempfile::tempdir().unwrap();
+    plant(&fixture.root, outside.path());
+    let cwd = fixture.root.canonicalize().unwrap();
+    let mut editor = Editor::start(&fixture, &provider.uri());
+    editor.init().await;
+    let opened = editor
+        .request(2, "session/new", json!({"cwd":cwd,"mcpServers":[]}))
+        .await;
+    let prompt = json!([{"type":"text","text":"Greet me."}]);
+    let prompt = json!({"sessionId":opened["sessionId"],"prompt":prompt});
+    editor.request(3, "session/prompt", prompt).await;
+    editor.close().await;
+    let requests = provider.received_requests().await.unwrap();
+    check(&requests[0].body_json().unwrap());
+}
+
 #[tokio::test]
 async fn editor_cancel_settles_the_prompt_while_the_permission_dialog_is_open() {
     let provider = write_provider(1).await;
     let fixture = Fixture::new();
-    policy(&fixture.0);
-    let cwd = fixture.0.canonicalize().unwrap();
+    policy(&fixture.root);
+    let cwd = fixture.root.canonicalize().unwrap();
     let mut editor = Editor::start(&fixture, &provider.uri());
     editor.init().await;
     let session = editor
@@ -301,9 +364,10 @@ async fn editor_cancel_settles_the_prompt_while_the_permission_dialog_is_open() 
 #[tokio::test]
 #[ignore = "just acp-conformance builds the pinned SDK in its own Cargo workspace"]
 async fn pinned_official_editor() {
-    let provider = write_provider(2).await;
+    // An approved turn, then a cancelled turn whose dialog Verona withdraws.
+    let provider = write_provider(3).await;
     let fixture = Fixture::new();
-    policy(&fixture.0);
+    policy(&fixture.root);
     trust(&fixture, "--yes").await;
     let client = std::env::var_os("VERONA_ACP_TEST_CLIENT").expect("path to pinned ACP SDK client");
     let mut command = fixture.process(&provider.uri(), &client);
@@ -323,7 +387,7 @@ async fn pinned_official_editor() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(
-        std::fs::read_to_string(fixture.0.join("hello.txt")).unwrap(),
+        std::fs::read_to_string(fixture.root.join("hello.txt")).unwrap(),
         "hello\n"
     );
     for request in provider.received_requests().await.unwrap() {
@@ -332,12 +396,42 @@ async fn pinned_official_editor() {
 }
 
 #[tokio::test]
+async fn a_stop_sequence_ends_the_editor_turn() {
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(stop_sequence_response(), "text/event-stream"),
+        )
+        .expect(1)
+        .mount(&provider)
+        .await;
+    let fixture = Fixture::new();
+    let cwd = fixture.root.canonicalize().unwrap();
+    let mut editor = Editor::start(&fixture, &provider.uri());
+    editor.init().await;
+    let session = editor
+        .request(2, "session/new", json!({"cwd":cwd,"mcpServers":[]}))
+        .await["sessionId"]
+        .clone();
+    let reply = editor
+        .request(
+            3,
+            "session/prompt",
+            json!({"sessionId":session,"prompt":[{"type":"text","text":"Greet the fixture."}]}),
+        )
+        .await;
+    assert_eq!(reply["stopReason"], "end_turn");
+    assert_eq!(editor.text().matches("Hello.").count(), 1);
+    editor.close().await;
+}
+
+#[tokio::test]
 async fn denied_and_unrecognized_permission_choices_leave_the_workspace_untouched() {
     let provider = write_provider(4).await;
     for option in ["deny", "unknown"] {
         let fixture = Fixture::new();
-        policy(&fixture.0);
-        let cwd = fixture.0.canonicalize().unwrap();
+        policy(&fixture.root);
+        let cwd = fixture.root.canonicalize().unwrap();
         let mut editor = Editor::start(&fixture, &provider.uri());
         editor.init().await;
         let session = editor
@@ -381,7 +475,7 @@ async fn slow_attachment_can_be_cancelled_while_the_same_editor_opens_another_se
     let provider = write_provider(0).await;
     let attachment = MockServer::start().await;
     let requested = std::sync::Arc::new(tokio::sync::Notify::new());
-    let started = requested.clone();
+    let started = std::sync::Arc::clone(&requested);
     Mock::given(method("GET"))
         .respond_with(move |_: &wiremock::Request| {
             started.notify_one();
@@ -393,7 +487,7 @@ async fn slow_attachment_can_be_cancelled_while_the_same_editor_opens_another_se
         .mount(&attachment)
         .await;
     let fixture = Fixture::new();
-    let cwd = fixture.0.canonicalize().unwrap();
+    let cwd = fixture.root.canonicalize().unwrap();
     let mut editor = Editor::start(&fixture, &provider.uri());
     editor.init().await;
     let session = editor

@@ -13,6 +13,19 @@
 //!   for the mistakes models commonly make, and reports each fix it kept as a
 //!   [`Repair`]. A repair is kept only when the repaired arguments then pass
 //!   validation in full.
+//! - [`SchemaCache::native`] opts new declarations into a closed, offline
+//!   profile. [`NativeSchema`] checks strictly at every boundary (#1581).
+//!
+//! The `verona-core` scheduler is where model tool calls are checked. While
+//! it resolves a response's calls, after fallback dispatch and before the
+//! `BeforeTool` hooks and permission checks, it validates each local call
+//! against the input schema its invocation presented, with one
+//! [`SchemaCache`] per agent loop. It runs repaired calls with the repaired
+//! arguments and gives the model [`Checked::note`] with the result. It
+//! refuses calls that still fail, with the [`ArgumentErrors`] text. A hook's
+//! rewrite is checked again with [`CompiledSchema::validate`], without
+//! repair. Scope tools, script calls and structured output keep their own
+//! checks, and a schema that does not compile leaves its calls unchecked.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::{self, Write as _};
@@ -24,6 +37,12 @@ use jsonschema::{JsonType, JsonTypeSet, ValidationError, Validator};
 use serde_json::Value;
 
 use crate::schema::SchemaError;
+
+mod native;
+pub use native::{
+    NativeJsonError, NativeSchema, NativeSchemaError, SchemaBoundary, SchemaIssue,
+    decode_native_json,
+};
 
 /// The most repair rounds one call makes. Each round can expose problems
 /// inside a value the previous round parsed, so a few rounds are needed for
@@ -354,7 +373,7 @@ fn coerce_string(text: &str, expected: JsonTypeSet) -> Option<(Value, RepairKind
 }
 
 /// Arguments that passed validation, possibly after repair.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Checked {
     /// The arguments to give the tool.
     pub arguments: Value,
@@ -373,6 +392,10 @@ impl Checked {
     /// The text of a note telling the model what was repaired, or `None`
     /// when nothing was.
     #[must_use]
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     pub fn note(&self) -> Option<String> {
         if self.repairs.is_empty() {
             return None;
@@ -445,8 +468,11 @@ impl fmt::Display for Repair {
 }
 
 /// The kinds of fix the repair pass makes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
+///
+/// It serializes in snake case, such as `"parsed_json_string"`, which is how
+/// an operation's authorization records a repair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RepairKind {
     /// A string holding a JSON object or array, where the schema expects an
     /// object or array, was parsed.
@@ -524,19 +550,19 @@ impl fmt::Display for ArgumentIssue {
 }
 
 /// What `error` expected, and what it received when that helps.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "fmt::Write for String cannot fail"
+)]
 fn describe(error: &ValidationError<'_>) -> String {
     let instance = error.instance();
     match error.kind() {
         ValidationErrorKind::Type { kind } => {
-            let expected = match kind {
-                TypeKind::Single(single) => single.as_str().to_owned(),
-                TypeKind::Multiple(set) => set
-                    .iter()
-                    .map(JsonType::as_str)
-                    .collect::<Vec<_>>()
-                    .join(" or "),
-            };
-            format!("expected {expected}, got {}", received(instance))
+            format!(
+                "expected {}, got {}",
+                expected_type(kind),
+                received(instance)
+            )
         }
         ValidationErrorKind::Required { property } => {
             format!("missing required property {property}")
@@ -595,6 +621,17 @@ fn describe(error: &ValidationError<'_>) -> String {
     }
 }
 
+fn expected_type(kind: &TypeKind) -> String {
+    match kind {
+        TypeKind::Single(single) => single.as_str().to_owned(),
+        TypeKind::Multiple(set) => set
+            .iter()
+            .map(JsonType::as_str)
+            .collect::<Vec<_>>()
+            .join(" or "),
+    }
+}
+
 /// The type of `value` and an abbreviated rendering of it.
 fn received(value: &Value) -> String {
     let kind = match value {
@@ -624,6 +661,10 @@ fn preview(value: &Value) -> String {
 /// `location` written as the model would write it: `arguments`, then
 /// `.name` for each identifier-like property, `["name"]` for any other
 /// property, and `[index]` for array items.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "fmt::Write for String cannot fail"
+)]
 fn display_path(location: &Location) -> String {
     let mut path = String::from("arguments");
     for segment in location.segments() {
@@ -653,6 +694,10 @@ fn is_identifier(name: &str) -> bool {
 }
 
 /// The JSON Pointer for `segments`.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "fmt::Write for String cannot fail"
+)]
 fn pointer_of(segments: &[LocationSegment<'_>]) -> String {
     let mut pointer = String::new();
     for segment in segments {
@@ -683,6 +728,7 @@ fn pointer_of(segments: &[LocationSegment<'_>]) -> String {
 #[derive(Debug, Default)]
 pub struct SchemaCache {
     compiled: RwLock<HashMap<String, Arc<CompiledSchema>>>,
+    native: native::Cache,
 }
 
 impl SchemaCache {
@@ -723,6 +769,7 @@ impl SchemaCache {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .len()
+            + self.native.len()
     }
 
     /// Whether nothing has been compiled yet.
@@ -1091,5 +1138,24 @@ mod tests {
         assert_eq!(cache.len(), 2);
         assert!(cache.get_or_compile(&json!({"type": 1})).is_err());
         assert_eq!(cache.len(), 2);
+    }
+
+    #[test]
+    fn repair_kinds_serialize_in_snake_case() {
+        let kinds = [
+            RepairKind::ParsedJsonString,
+            RepairKind::NumberFromString,
+            RepairKind::BooleanFromString,
+            RepairKind::DroppedNull,
+        ];
+        assert_eq!(
+            serde_json::to_value(kinds).unwrap(),
+            json!([
+                "parsed_json_string",
+                "number_from_string",
+                "boolean_from_string",
+                "dropped_null"
+            ])
+        );
     }
 }

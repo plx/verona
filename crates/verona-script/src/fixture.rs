@@ -5,16 +5,20 @@
 //! passed to the next call or returned from the script. There is one script
 //! frame. The fixture charges the program strings, call slots and input bytes
 //! against its memory limit. It never dispatches a tool or performs I/O.
+//!
+//! It charges the time each step takes against the execution-time limit by
+//! tokio's clock. The script tool runs each step on tokio's blocking pool
+//! (`crates/verona-script/src/tools.rs`), so a host test that pauses time
+//! sees the fixture spend none.
 
 use crate::{
     HostCall, HostReply, Limits, Resource, Runtime, RuntimeError, Snapshot, Step, Suspension,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{
-    mem::size_of,
-    time::{Duration, Instant},
-};
+use std::time::Duration;
+use tokio::time::Instant;
+use verona_types::ToolName;
 
 const ID: &str = "verona-test-pipeline";
 const VERSION: &str = "1";
@@ -25,7 +29,7 @@ pub struct MemoryRuntime;
 
 #[derive(Serialize, Deserialize)]
 struct State {
-    calls: Vec<String>,
+    calls: Vec<ToolName>,
     index: usize,
     arguments: Value,
     limits: Limits,
@@ -38,9 +42,9 @@ impl Runtime for MemoryRuntime {
         if source.len() > limits.memory_bytes {
             return Err(RuntimeError::Limit(Resource::Memory));
         }
-        let calls: Vec<String> =
+        let calls: Vec<ToolName> =
             serde_json::from_str(source).map_err(|err| RuntimeError::Script(err.to_string()))?;
-        if calls.iter().any(String::is_empty) {
+        if calls.iter().any(|name| name.as_str().is_empty()) {
             return Err(RuntimeError::Script("tool name must not be empty".into()));
         }
         let state = State {
@@ -66,10 +70,14 @@ impl Runtime for MemoryRuntime {
         if snapshot.bytes.len() > ceiling.memory_bytes.saturating_mul(6).saturating_add(512) {
             return Err(RuntimeError::Limit(Resource::Memory));
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "serde's error can quote the script's values"
+        )]
         let mut state: State =
             serde_json::from_slice(&snapshot.bytes).map_err(|_| RuntimeError::InvalidSnapshot)?;
         if state.index >= state.calls.len()
-            || state.calls.iter().any(String::is_empty)
+            || state.calls.iter().any(|name| name.as_str().is_empty())
             || !state.arguments.as_object().is_some_and(|args| {
                 args.len() == 1 && args.get("input").is_some_and(Value::is_string)
             })
@@ -94,7 +102,7 @@ impl State {
             .calls
             .iter()
             .fold(
-                self.calls.capacity().saturating_mul(size_of::<String>()),
+                self.calls.capacity().saturating_mul(size_of::<ToolName>()),
                 |n, name| n.saturating_add(name.capacity()),
             )
             .saturating_add(match &self.arguments["input"] {
@@ -142,6 +150,10 @@ impl Suspension for State {
         self.advance(started)
     }
 
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the state is text, numbers and JSON, so it always serializes"
+    )]
     fn snapshot(&self) -> Result<Option<Snapshot>, RuntimeError> {
         Ok(Some(Snapshot {
             runtime: ID.into(),

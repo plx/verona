@@ -3,16 +3,24 @@
 //! Discovery reads metadata only. It never loads weights, sends a chat
 //! request, follows a redirect, or persists a server's model list.
 
-use std::{collections::BTreeMap, net::IpAddr, str::FromStr, time::Duration};
+use std::{collections::BTreeMap, str::FromStr, time::Duration};
 
-use futures::StreamExt;
-use reqwest::{Method, Url};
+use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
-use verona_provider::http::{HttpClient, HttpConfig, ProxyConfig};
+use verona_provider::http::{
+    BodyError, HttpClient, HttpConfig, HttpError, ProxyConfig, is_refused,
+};
+use verona_types::{
+    ByteSize, HttpEndpoint, InvalidEndpoint,
+    endpoint::{ApiRoot, IntoEndpoint, LocalApiRoot},
+};
 
 use super::{ChatClient, ClientError};
+
+/// The most bytes of one metadata response that discovery reads.
+const MAX_METADATA_BYTES: usize = 1024 * 1024;
 
 /// The dialect spoken by an explicitly configured local deployment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +40,10 @@ impl FromStr for LocalServer {
     type Err = DiscoveryError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "Profile lists the profiles, as serde's error does"
+        )]
         serde_json::from_value(Value::String(value.into())).map_err(|_| DiscoveryError::Profile)
     }
 }
@@ -64,71 +76,88 @@ pub enum DiscoveryError {
     Profile,
     /// The URL must identify a local OpenAI-compatible API root.
     #[error("supply a loopback HTTP(S) API root ending in /v1")]
-    Endpoint,
-    /// The server could not be reached or rejected the metadata request.
-    #[error("local model discovery failed while requesting metadata")]
-    Request,
+    Endpoint(#[from] InvalidEndpoint),
+    /// The HTTP client could not be built.
+    #[error("cannot initialize the HTTP client for local model discovery")]
+    Http(#[source] HttpError),
+    /// The server could not be reached or rejected the metadata request. This
+    /// holds why, without the URL or the text of the server.
+    #[error("local model discovery failed while requesting metadata: {0}")]
+    Request(String),
     /// A response exceeded the one MiB metadata limit.
-    #[error("local model metadata exceeds 1 MiB")]
+    #[error(
+        "local model metadata exceeds {}",
+        ByteSize::from_len(MAX_METADATA_BYTES)
+    )]
     TooLarge,
     /// A list, identity, or context length was malformed.
     #[error("invalid or ambiguous local model metadata")]
     Invalid,
 }
 
-fn root(base: &str) -> Result<Url, DiscoveryError> {
-    let mut url = Url::parse(base).map_err(|_| DiscoveryError::Endpoint)?;
-    if !matches!(url.scheme(), "http" | "https")
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || !matches!(url.path(), "/v1" | "/v1/")
-    {
-        return Err(DiscoveryError::Endpoint);
-    }
-    if url.host_str() == Some("localhost") {
-        url.set_ip_host(IpAddr::from([127, 0, 0, 1]))
-            .map_err(|()| DiscoveryError::Endpoint)?;
-    }
-    if !url
-        .host_str()
-        .and_then(|host| host.trim_matches(['[', ']']).parse::<IpAddr>().ok())
-        .is_some_and(|ip| ip.is_loopback())
-    {
-        return Err(DiscoveryError::Endpoint);
-    }
-    Ok(url)
+fn root(base: impl IntoEndpoint<LocalApiRoot>) -> Result<HttpEndpoint<ApiRoot>, InvalidEndpoint> {
+    base.into_endpoint()?.try_into()
 }
 
-fn transport() -> Result<HttpClient, ClientError> {
+/// Why a metadata request failed. The texts of [`HttpError`] and its cause can
+/// quote the URL and the server's answer.
+fn failed(error: &HttpError) -> DiscoveryError {
+    const TOO_LATE: &str = "the server did not answer in time";
+    let why = match error {
+        HttpError::Status(response) => {
+            return DiscoveryError::Request(format!("HTTP {}", response.status));
+        }
+        HttpError::FirstByteTimeout { .. } | HttpError::IdleTimeout { .. } => TOO_LATE,
+        HttpError::Connect(cause) | HttpError::Transport { source: cause, .. }
+            if cause.is_timeout() =>
+        {
+            TOO_LATE
+        }
+        HttpError::Connect(cause) if is_refused(cause) => "connection refused",
+        HttpError::Connect(_) => "could not connect",
+        HttpError::Transport { .. } => "the connection failed",
+        HttpError::Request(_) | HttpError::Config(_) | HttpError::ProxyAddress => {
+            "the request could not be built"
+        }
+        // This client ignores the proxy variables.
+        HttpError::Proxy(_) => "a proxy variable cannot be read",
+        HttpError::Admission(_) => "a local quota refused the request",
+    };
+    DiscoveryError::Request(why.to_owned())
+}
+
+fn transport() -> Result<HttpClient, HttpError> {
     HttpClient::single_request(HttpConfig {
         proxy: ProxyConfig::Disabled,
         ..HttpConfig::default()
     })
-    .map_err(ClientError::Http)
 }
 
-async fn read(http: &HttpClient, root: &Url, path: &str) -> Result<Value, DiscoveryError> {
-    let endpoint = root.join(path).map_err(|_| DiscoveryError::Endpoint)?;
+async fn read(
+    http: &HttpClient,
+    root: &HttpEndpoint<ApiRoot>,
+    path: &str,
+) -> Result<Value, DiscoveryError> {
+    let endpoint = root.as_url().join(path).map_err(InvalidEndpoint::Parse)?;
     let request = http
         .request(Method::GET, endpoint)
         .timeout(Duration::from_secs(5))
         .build()
-        .map_err(|_| DiscoveryError::Request)?;
-    let mut stream = http
+        .map_err(|error| failed(&HttpError::Request(error)))?;
+    let bytes = http
         .execute(request)
         .await
-        .map_err(|_| DiscoveryError::Request)?
-        .into_byte_stream();
-    let mut bytes = Vec::new();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|_| DiscoveryError::Request)?;
-        if bytes.len().saturating_add(chunk.len()) > 1024 * 1024 {
-            return Err(DiscoveryError::TooLarge);
-        }
-        bytes.extend_from_slice(&chunk);
-    }
+        .map_err(|error| failed(&error))?
+        .bytes_limited(MAX_METADATA_BYTES)
+        .await
+        .map_err(|error| match error {
+            BodyError::TooLarge { .. } => DiscoveryError::TooLarge,
+            BodyError::Read(error) => failed(&error),
+        })?;
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "serde's error can quote the server's answer"
+    )]
     serde_json::from_slice(&bytes).map_err(|_| DiscoveryError::Invalid)
 }
 
@@ -138,9 +167,16 @@ impl LocalServer {
     ///
     /// # Errors
     /// Returns a client error for invalid provider names, URLs or transports.
-    pub fn client(self, provider: &str, base_url: &str) -> Result<ChatClient, ClientError> {
-        let url = root(base_url).map_err(|_| ClientError::Endpoint)?;
-        let mut client = ChatClient::with_http(provider, url.as_str(), transport()?)?;
+    pub fn client(
+        self,
+        provider: impl Into<verona_types::AdapterId>,
+        base_url: impl IntoEndpoint<LocalApiRoot>,
+    ) -> Result<ChatClient, ClientError> {
+        let mut client = ChatClient::with_http(
+            provider,
+            root(base_url)?,
+            transport().map_err(ClientError::Http)?,
+        )?;
         client.local = Some(self);
         Ok(client)
     }
@@ -160,9 +196,12 @@ impl LocalServer {
     /// # Errors
     /// Rejects non-loopback endpoints, failed or oversized responses and
     /// malformed model lists.
-    pub async fn discover(self, base_url: &str) -> Result<Vec<LocalModel>, DiscoveryError> {
+    pub async fn discover(
+        self,
+        base_url: impl IntoEndpoint<LocalApiRoot>,
+    ) -> Result<Vec<LocalModel>, DiscoveryError> {
         let url = root(base_url)?;
-        let http = transport().map_err(|_| DiscoveryError::Request)?;
+        let http = transport().map_err(DiscoveryError::Http)?;
         let (path, key) = match self {
             Self::Ollama => ("/api/ps", "models"),
             Self::LmStudio => ("/api/v1/models", "models"),

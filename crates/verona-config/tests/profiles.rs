@@ -1,23 +1,19 @@
 //! Profile authority, load order, and effective change notifications (#192).
 
+#![cfg(test)]
+
+#[path = "../../verona-testkit/tests/layered-config/mod.rs"]
+mod fixture;
+
 use std::fs;
-use std::path::{Path, PathBuf};
 
 use proptest::prelude::*;
 use verona_config::layer::{KeyPath, Layer, Origin};
 use verona_config::load::{Config, Loader, local_file, project_file};
 use verona_config::watch::ConfigWatcher;
+use verona_testkit::checkout::config_root;
 
-fn scratch(name: &str) -> PathBuf {
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("profile-watch")
-        .join(name);
-    if path.exists() {
-        fs::remove_dir_all(&path).expect("clear previous test files");
-    }
-    fs::create_dir_all(path.join(".verona")).expect("create test configuration directory");
-    path
-}
+use fixture::{scratch, write};
 
 fn key(path: &str) -> KeyPath {
     KeyPath::parse(path).expect("valid fixture key")
@@ -25,15 +21,20 @@ fn key(path: &str) -> KeyPath {
 
 #[test]
 fn profiles_keep_source_lines_and_layer_precedence_including_host_only_remerges() {
-    let base = scratch("sources");
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
+    let base = tmp.path();
     let user = base.join("user.toml");
-    fs::write(&user,"[permissions]\nmode='base'\n[profiles.'fast.v1'.permissions]\nmode='user-fast'\nextra=true\n[profiles.other.permissions]\nmode='user-other'\n").unwrap();
-    fs::write(
-        project_file(&base),
+    write(
+        &user,
+        "[permissions]\nmode='base'\n[profiles.'fast.v1'.permissions]\nmode='user-fast'\nextra=true\n[profiles.other.permissions]\nmode='user-other'\n",
+    );
+    write(
+        &project_file(base),
         "[permissions]\nmode='project'\n[profiles.'fast.v1'.permissions]\nmode='project-fast'\n",
-    )
-    .unwrap();
-    let loader = Loader::new().project_root(&base).user_file(&user);
+    );
+    let loader = Loader::new()
+        .project_root(&config_root(base))
+        .user_file(&user);
     let selected = loader
         .clone()
         .env([("VERONA_PROFILE", "fast.v1")])
@@ -103,17 +104,124 @@ fn profiles_keep_source_lines_and_layer_precedence_including_host_only_remerges(
             .to_string()
             .contains("unknown configuration profile")
     );
-    fs::write(&user, "[profiles]\nbroken=1\n").unwrap();
+    write(&user, "[profiles]\nbroken=1\n");
     let err = loader.load().unwrap_err().to_string();
     assert!(err.contains("profiles.broken") && err.contains("user.toml:2:"));
 }
 
+/// A profile holds whole sections, and a missing brace turns it into one string
+/// (#1267).
+#[test]
+fn an_invalid_profile_is_reported_without_the_override_value() {
+    let unclosed = "{lsp={servers={x={settings={token='sentinel'}}}}";
+    for (at, value, message) in [
+        ("profiles", unclosed, "expected a table of named profiles"),
+        ("profiles.p", unclosed, "expected a profile table"),
+        ("profiles.p", "['sentinel']", "expected a profile table"),
+        (
+            "profiles.p.profiles",
+            "sentinel",
+            "a profile cannot define nested profiles",
+        ),
+    ] {
+        let variable = format!("VERONA_{}", at.replace('.', "__").to_uppercase());
+        for (loader, source) in [
+            (
+                Loader::new().flag(format!("{at}={value}")),
+                "command-line overrides (flags layer)".to_owned(),
+            ),
+            (
+                Loader::new().env([(variable.as_str(), value)]),
+                format!("environment variable {variable} (env layer)"),
+            ),
+        ] {
+            let error = loader.load().unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("{source}: key `{at}`: {message}")
+            );
+            assert!(!format!("{error:?}").contains("sentinel"), "{error:?}");
+        }
+    }
+}
+
+/// A table that lacks a brace is a string, and so a profile's name.
+#[test]
+fn an_unknown_profile_is_named_only_if_the_text_looks_like_a_name() {
+    let env = |value: &str| Loader::new().env([("VERONA_PROFILE", value)]);
+    let flag = |value: &str| Loader::new().flag(format!("profile={value}"));
+    let host = |value: &str| Loader::new().profile(value);
+    for (name, shown) in [
+        ("fats", "fats"),
+        ("fast-2_b", "fast-2_b"),
+        ("fast.v1", "'fast.v1'"),
+        ("my fats", "'my fats'"),
+        ("büro", "'büro'"),
+    ] {
+        for loader in [flag(name), env(name), host(name)] {
+            let error = loader.load().unwrap_err();
+            let expected = format!("key `profiles.{shown}`: unknown configuration profile");
+            assert_eq!(error.to_string().replace('"', "'"), expected);
+            assert_eq!(error.without_paths(), error.to_string());
+        }
+    }
+    let message = "key `profile`: unknown configuration profile. The value is left out, \
+                   because it can hold more than a name";
+    for value in [
+        "{mcp={servers={x={env={T='sentinel'}}}}",
+        "mcp={servers={x={env={T='sentinel'}}}}",
+        " {T='sentinel'",
+        "[{T='sentinel'}",
+        "T='sentinel'}",
+        "T: sentinel",
+        "work\nsentinel",
+        "https://sentinel@example.invalid",
+        "/home/sentinel",
+    ] {
+        for (loader, source) in [
+            (flag(value), "command-line overrides (flags layer): "),
+            (
+                env(value),
+                "environment variable VERONA_PROFILE (env layer): ",
+            ),
+            (host(value), ""),
+        ] {
+            let error = loader.load().unwrap_err();
+            assert_eq!(error.to_string(), format!("{source}{message}"));
+            assert_eq!(error.without_paths(), error.to_string());
+            assert!(!format!("{error:?}").contains("sentinel"), "{error:?}");
+        }
+    }
+}
+
+/// The rule for an error is no rule for a name.
+#[test]
+fn a_defined_profile_can_have_any_name() {
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
+    let user = tmp.path().join("user.toml");
+    for name in ["team/eu: a=b", "{x", "[x]", "a@b", "a\nb", "it's"] {
+        let quoted = KeyPath::new([name]).to_string();
+        write(&user, &format!("[profiles.{quoted}.sample]\nvalue=1\n"));
+        let loader = Loader::new().user_file(&user);
+        for loader in [
+            loader.clone().env([("VERONA_PROFILE", name)]),
+            loader.clone().profile(name),
+            loader.flag(format!("profile={quoted}")),
+        ] {
+            let config = loader.load().unwrap();
+            assert_eq!(config.selected_profile(), Some(name));
+            assert_eq!(config.get(&key("sample.value")), Some(&1.into()));
+        }
+    }
+}
+
 #[test]
 fn a_file_can_appear_be_replaced_go_invalid_recover_and_disappear() {
-    let dir = scratch("changes");
-    let path = project_file(&dir);
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
+    let dir = tmp.path();
+    let path = project_file(dir);
     let loader = Loader::new()
-        .project_root(&dir)
+        .project_root(&config_root(dir))
         .defaults(toml::toml! {[sample] masked=0})
         .flag("sample.masked=9");
     let mut watch = ConfigWatcher::new(loader).unwrap();
@@ -141,7 +249,7 @@ fn a_file_can_appear_be_replaced_go_invalid_recover_and_disappear() {
     fs::write(&path, "[invalid").unwrap();
     let diagnostic = watch.poll().unwrap_err().to_string();
     assert!(watch.poll().unwrap().is_none());
-    fs::write(local_file(&dir), "# unrelated edit").unwrap();
+    fs::write(local_file(dir), "# unrelated edit").unwrap();
     assert!(watch.poll().unwrap().is_none());
     // A valid edit, even a semantic no-op, re-arms the original diagnostic.
     fs::write(&path, "[sample]\na=2\nb=[{ x=nan }]\nmasked=3\n").unwrap();
@@ -157,7 +265,7 @@ fn a_file_can_appear_be_replaced_go_invalid_recover_and_disappear() {
         watch.poll().unwrap().unwrap().effective_keys,
         [key("sample.a"), key("sample.a.nested"), key("sample.b")]
     );
-    fs::write(local_file(&dir), "[sample.a]\nnested=true\n").unwrap();
+    fs::write(local_file(dir), "[sample.a]\nnested=true\n").unwrap();
     assert_eq!(
         watch.poll().unwrap().unwrap().effective_keys,
         [key("sample.a.nested")]
@@ -166,7 +274,7 @@ fn a_file_can_appear_be_replaced_go_invalid_recover_and_disappear() {
     let shadowed = watch.poll().unwrap().unwrap();
     assert_eq!(shadowed.keys, [key("sample.a.nested")]);
     assert_eq!(shadowed.effective_keys, Vec::<KeyPath>::new());
-    fs::remove_file(local_file(&dir)).unwrap();
+    fs::remove_file(local_file(dir)).unwrap();
     assert_eq!(
         watch.poll().unwrap().unwrap().effective_keys,
         [key("sample.a.nested")]
@@ -175,13 +283,14 @@ fn a_file_can_appear_be_replaced_go_invalid_recover_and_disappear() {
 
 #[test]
 fn restoring_an_empty_table_reports_both_the_table_and_removed_child() {
-    let dir = scratch("empty");
-    let path = project_file(&dir);
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
+    let dir = tmp.path();
+    let path = project_file(dir);
     fs::write(&path, "[sample]\nchild=1\n").unwrap();
     let mut watch = ConfigWatcher::new(
         Loader::new()
             .defaults(toml::toml! {[sample]})
-            .project_root(&dir),
+            .project_root(&config_root(dir)),
     )
     .unwrap();
     fs::remove_file(path).unwrap();
@@ -192,12 +301,13 @@ fn restoring_an_empty_table_reports_both_the_table_and_removed_child() {
 
 #[test]
 fn filtered_remerges_preserve_intermediate_scalar_replacements_and_their_provenance() {
-    let dir = scratch("replacement");
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
+    let dir = tmp.path();
     let user = dir.join("user.toml");
     let personal = dir.join("personal.toml");
     fs::write(&user, "[credentials.anthropic]\nhelper=['fixture']\n").unwrap();
     fs::write(
-        project_file(&dir),
+        project_file(dir),
         "[credentials.anthropic]\nproject_only=true\n",
     )
     .unwrap();
@@ -207,7 +317,7 @@ fn filtered_remerges_preserve_intermediate_scalar_replacements_and_their_provena
     )
     .unwrap();
     let config = Loader::new()
-        .project_root(&dir)
+        .project_root(&config_root(dir))
         .user_file(user)
         .personal_file(&personal)
         .profile("safe")
@@ -241,7 +351,7 @@ fn filtered_remerges_preserve_intermediate_scalar_replacements_and_their_provena
 
     let mut watcher = ConfigWatcher::new(
         Loader::new()
-            .project_root(&dir)
+            .project_root(&config_root(dir))
             .personal_file(&personal)
             .profile("safe"),
     )

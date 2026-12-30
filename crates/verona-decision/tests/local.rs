@@ -1,5 +1,7 @@
 //! Keyless HTTP fixtures for private decision model endpoints (#163).
 
+#![cfg(test)]
+
 use serde_json::{Value, json};
 use verona_decision::{
     backend::{DecisionBackend, DecisionError},
@@ -12,9 +14,32 @@ use wiremock::{
     matchers::{method, path},
 };
 
-fn backend(server: &MockServer) -> LocalBackend {
+#[test]
+fn endpoints_are_checked_before_building_a_client() {
+    let configured = |endpoint: &str| {
+        serde_json::from_value::<LocalConfig>(json!({
+            "endpoint": endpoint, "model": "classifier"
+        }))
+    };
+    for url in [
+        "http://private.example/chat",
+        "https://example.org/proxy/chat",
+    ] {
+        assert_eq!(configured(url).unwrap().endpoint.as_str(), url);
+    }
+    for url in [
+        "file:///private",
+        "https://user:private@example.org/",
+        "https://example.org/?private",
+        "http://localhost/chat#private",
+    ] {
+        assert!(!configured(url).unwrap_err().to_string().contains("private"));
+    }
+}
+
+fn backend(base: &str) -> LocalBackend {
     let config: LocalConfig = serde_json::from_value(json!({
-        "endpoint": format!("{}/private/v1/chat/completions", server.uri()), "model":"fixture-classifier",
+        "endpoint": format!("{base}/private/v1/chat/completions"), "model":"fixture-classifier",
         "user_template":"{{ question }}\n{{ options }}\n{{ state }}", "system_prompt":"Pick one letter.",
         "chat_template_kwargs":{"enable_thinking":false}
     })).expect("fixture configuration");
@@ -24,6 +49,40 @@ fn backend(server: &MockServer) -> LocalBackend {
     )
     .expect("local backend")
 }
+
+#[tokio::test]
+async fn a_bad_prompt_template_is_named_by_kind_and_line_without_its_text() {
+    // The server is never called.
+    let templated = |template: &str| {
+        let config = json!({
+            "endpoint": "http://127.0.0.1:1/unused", "model": "fixture", "user_template": template
+        });
+        LocalBackend::new(
+            serde_json::from_value(config).expect("fixture configuration"),
+            HttpClient::new(HttpConfig::default()).expect("HTTP client"),
+        )
+    };
+    let error = templated("{{ question }}\n{{ private private }}").unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "invalid user prompt template: syntax error on line 2"
+    );
+
+    let backend = templated("{{ question }}\n\n{{ private }}").expect("a template that parses");
+    let question = DecisionQuestion::yes_no("Continue?").unwrap();
+    let error = backend
+        .answer(&DecisionState::builder().build(), &[question])
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        DecisionError::Unsupported {
+            message: "could not render the configured decision prompt: undefined value on line 3"
+                .into()
+        }
+    );
+}
+
 fn token(t: &str, weight: f64) -> Value {
     json!({"token":t,"logprob":weight.ln()})
 }
@@ -43,7 +102,7 @@ async fn chat_requests_score_each_question_and_normalize_only_the_offered_option
         .expect(2)
         .mount(&server)
         .await;
-    let model = backend(&server);
+    let model = backend(&server.uri());
     let questions = [
         DecisionQuestion::yes_no("Is the file present?").unwrap(),
         DecisionQuestion::choice(
@@ -88,7 +147,7 @@ async fn chat_requests_score_each_question_and_normalize_only_the_offered_option
 #[tokio::test]
 async fn missing_scores_and_invalid_responses_escalate_without_a_partial_batch() {
     let server = MockServer::start().await;
-    let model = backend(&server);
+    let model = backend(&server.uri());
     let q = DecisionQuestion::yes_no("Continue?").unwrap();
     for body in [
         response(&json!({"token":"A","logprob":-0.3,"top_logprobs":[token("A",0.8)]})),
@@ -124,7 +183,7 @@ async fn missing_scores_and_invalid_responses_escalate_without_a_partial_batch()
 #[tokio::test]
 async fn empty_batches_and_too_many_options_do_not_send_a_request() {
     let server = MockServer::start().await;
-    let model = backend(&server);
+    let model = backend(&server.uri());
     let state = DecisionState::builder().build();
     assert_eq!(model.answer(&state, &[]).await.unwrap().answers, []);
     let q = DecisionQuestion::choice(
@@ -137,4 +196,19 @@ async fn empty_batches_and_too_many_options_do_not_send_a_request() {
         Err(DecisionError::Unsupported { .. })
     ));
     assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_redirect_never_receives_the_decision_state() {
+    let question = [DecisionQuestion::yes_no("Continue?").unwrap()];
+    let errors = verona_testkit::redirect::refused(async |base: String| {
+        backend(&base)
+            .answer(&DecisionState::builder().build(), &question)
+            .await
+    })
+    .await;
+    for (status, error) in errors {
+        assert!(matches!(error, DecisionError::Unavailable { .. }));
+        assert!(error.to_string().contains(status.as_str()), "{error}");
+    }
 }

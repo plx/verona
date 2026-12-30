@@ -1,6 +1,6 @@
 //! Bounded retrieval of indexed text by its original receipt (#272).
 
-use super::{ArchiveHit, SearchError, snapshot};
+use super::{ArchiveHit, ArchiveRecordKind, SearchError, snapshot};
 use crate::{
     journal::{Journal, Seq},
     layout::ProjectStore,
@@ -9,7 +9,10 @@ use crate::{
 };
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use verona_model::{id::SessionId, refs::EventRef};
+use verona_model::{
+    id::{ProjectId, SessionId},
+    refs::EventRef,
+};
 
 /// Identifies a specific searchable record. Several records may share an event.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,7 +21,7 @@ pub struct ArchiveHandle {
     /// The recording event, including the originating session.
     pub event: EventRef,
     /// The indexed record family, such as `note` or `outcome`.
-    pub kind: String,
+    pub kind: ArchiveRecordKind,
     /// The stable ID within that family.
     pub record_id: String,
 }
@@ -29,7 +32,7 @@ impl ArchiveHit {
     pub fn handle(&self) -> ArchiveHandle {
         ArchiveHandle {
             event: self.event,
-            kind: self.kind.clone(),
+            kind: self.kind,
             record_id: self.record_id.clone(),
         }
     }
@@ -56,13 +59,13 @@ impl ProjectStore {
     /// is missing, or the offset is invalid.
     pub fn archive_page(
         &self,
-        project: &str,
+        project: &ProjectId,
         session: SessionId,
         handle: &ArchiveHandle,
         offset: u64,
     ) -> Result<Option<ArchivePage>, SearchError> {
         let key = session.to_string();
-        if handle.event.session_id != session || self.head(&key)? == Seq::ZERO {
+        if handle.event.session_id != session || self.head(&session)? == Seq::ZERO {
             return Ok(None);
         }
         let start = offset
@@ -81,9 +84,9 @@ impl ProjectStore {
              WHERE r.session=?1 AND s.project_id=?2 AND r.event=?3 AND r.kind=?4 AND r.id=?5",
                 params![
                     key,
-                    project,
+                    project.as_str(),
                     handle.event.event_id.to_string(),
-                    handle.kind,
+                    handle.kind.as_str(),
                     handle.record_id,
                     start
                 ],
@@ -102,6 +105,10 @@ impl ProjectStore {
         if incomplete {
             return Err(SearchError::Incomplete);
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the conversion error says only that the number does not fit, which SQLite's error says with the number"
+        )]
         let length = u64::try_from(length)
             .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, length))?;
         decode_page(offset, length, bytes).map(Some)
@@ -120,6 +127,10 @@ fn decode_page(offset: u64, length: u64, mut bytes: Vec<u8>) -> Result<ArchivePa
         bytes.truncate(error.valid_up_to());
     }
     let end = offset + bytes.len() as u64;
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the bytes are UTF-8 here: the check above cut a scalar that the page limit split"
+    )]
     Ok(ArchivePage {
         text: String::from_utf8(bytes).map_err(|_| SearchError::InvalidOffset)?,
         next_offset: (end < length).then_some(end),

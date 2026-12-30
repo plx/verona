@@ -42,17 +42,16 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use verona_model::id::OperationId;
 use verona_tools::context::{Progress, ToolContext};
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
+use verona_types::{BuiltinTool, ByteSize, Millis};
 
 use crate::env::{EnvError, Environment, Roots};
 use crate::output::{CaptureMode, CapturedOutput, CapturedStreams, OutputLimit};
 use crate::process::{CommandSpec, Outcome, ProcessExit, ProcessOutput};
-
-/// The name the model calls the tool by.
-pub const SHELL_TOOL_NAME: &str = "shell";
 
 /// How long a command may run when the call does not say: two minutes.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -62,7 +61,7 @@ pub const DEFAULT_MAX_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// The default cap on captured output: 32 KiB of stdout and stderr together,
 /// half from the start and half from the end.
-pub const DEFAULT_OUTPUT_LIMIT: usize = 32 * 1024;
+pub const DEFAULT_OUTPUT_LIMIT: ByteSize = ByteSize::from_kib(32);
 
 /// How long a command that timed out or was cancelled gets to exit after
 /// `SIGTERM` before it is killed, so a program such as git can remove its
@@ -89,13 +88,13 @@ pub trait ShellEgress: std::fmt::Debug + Send + Sync {
     /// Fail before launching the worker if the proxy cannot be installed.
     fn open(
         &self,
-        operation: &str,
+        operation: OperationId,
         worker: &mut crate::process::Shell,
     ) -> std::io::Result<ProxyService>;
 }
 
 /// Proxy service polled alongside one shell command. It never runs detached.
-pub type ProxyService = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+pub type ProxyService = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// An approved call that must go through the host's single-use sandbox worker.
 /// The command line is appended as one argument, as for an ordinary shell.
@@ -112,16 +111,17 @@ pub struct ConfinedShell {
 }
 
 /// The model's arguments to the shell tool.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ShellArgs {
     command: String,
     #[serde(default)]
     cwd: Option<String>,
     #[serde(default)]
-    timeout_ms: Option<u64>,
-    #[serde(default)]
-    description: Option<String>,
+    timeout_ms: Option<Millis<1>>,
+    // Validate the user-facing description without logging it.
+    #[serde(default, rename = "description")]
+    _description: Option<String>,
     #[serde(default)]
     egress: Option<String>,
 }
@@ -137,10 +137,11 @@ struct ShellArgs {
 ///
 /// use verona_exec::shell_tool::ShellTool;
 /// use verona_tools::tool::Tool;
+/// use verona_types::ByteSize;
 ///
 /// let tool = ShellTool::new()
 ///     .with_timeouts(Duration::from_secs(30), Duration::from_secs(300))
-///     .with_output_limit(16 * 1024);
+///     .with_output_limit(ByteSize::from_kib(16));
 /// assert_eq!(tool.name(), "shell");
 /// assert_eq!(tool.input_schema()["properties"]["timeout_ms"]["maximum"], 300_000);
 /// assert!(tool.meta().open_world && !tool.meta().read_only);
@@ -149,22 +150,20 @@ struct ShellArgs {
 pub struct ShellTool {
     default_timeout: Duration,
     max_timeout: Duration,
-    output_limit: usize,
-    kill_grace: Duration,
+    output_limit: ByteSize,
     env: Vec<(OsString, OsString)>,
     description: String,
     egress: bool,
 }
 
 impl ShellTool {
-    /// A shell tool with the default timeouts, output cap and kill grace.
+    /// A shell tool with the default timeouts and output cap.
     #[must_use]
     pub fn new() -> Self {
         Self {
             default_timeout: DEFAULT_TIMEOUT,
             max_timeout: DEFAULT_MAX_TIMEOUT,
             output_limit: DEFAULT_OUTPUT_LIMIT,
-            kill_grace: DEFAULT_KILL_GRACE,
             env: Vec::new(),
             description: String::new(),
             egress: false,
@@ -195,17 +194,9 @@ impl ShellTool {
     /// Sets the cap on captured output, in bytes of stdout and stderr
     /// together.
     #[must_use]
-    pub fn with_output_limit(mut self, max_bytes: usize) -> Self {
+    pub fn with_output_limit(mut self, max_bytes: ByteSize) -> Self {
         self.output_limit = max_bytes;
         self.described()
-    }
-
-    /// Sets how long a command that timed out or was cancelled gets to exit
-    /// after `SIGTERM` before it is killed. Zero kills it at once.
-    #[must_use]
-    pub fn with_kill_grace(mut self, grace: Duration) -> Self {
-        self.kill_grace = grace;
-        self
     }
 
     /// Sets an environment variable for every command, such as `PAGER=cat`.
@@ -229,7 +220,7 @@ impl ShellTool {
 
     /// The cap on captured output, in bytes.
     #[must_use]
-    pub fn output_limit(&self) -> usize {
+    pub fn output_limit(&self) -> ByteSize {
         self.output_limit
     }
 
@@ -253,7 +244,8 @@ impl ShellTool {
              - Give a short `description` of what the command does, for the user.",
             default = human_duration(self.default_timeout),
             max = human_duration(self.max_timeout),
-            limit = self.output_limit,
+            // Frozen descriptions spell this count in decimal bytes.
+            limit = self.output_limit.get(),
         );
         self
     }
@@ -271,9 +263,10 @@ impl ShellTool {
         if args.command.trim().is_empty() {
             return Err(ToolError::invalid_arguments("`command` must not be empty"));
         }
+        // The type refuses 0. The maximum is this tool's own setting.
         if let Some(timeout_ms) = args.timeout_ms {
             let max_ms = millis(self.max_timeout);
-            if timeout_ms == 0 || timeout_ms > max_ms {
+            if timeout_ms.get() > max_ms {
                 return Err(ToolError::invalid_arguments(format!(
                     "`timeout_ms` must be between 1 and {max_ms}"
                 )));
@@ -292,7 +285,7 @@ impl Default for ShellTool {
 #[async_trait]
 impl Tool for ShellTool {
     fn name(&self) -> &str {
-        SHELL_TOOL_NAME
+        BuiltinTool::Shell.name()
     }
 
     fn description(&self) -> &str {
@@ -432,22 +425,19 @@ impl Tool for ShellTool {
                 (env, spec)
             };
 
-        let timeout = args
-            .timeout_ms
-            .map_or(self.default_timeout, Duration::from_millis);
+        let timeout = args.timeout_ms.map_or(self.default_timeout, Duration::from);
         spec = spec
             .timeout(timeout)
-            .kill_grace(self.kill_grace)
+            .kill_grace(DEFAULT_KILL_GRACE)
             .capture(CaptureMode::Combined)
-            .limit(OutputLimit::new(self.output_limit));
+            .limit(OutputLimit::new(
+                self.output_limit.to_usize().unwrap_or(usize::MAX),
+            ));
         if let Some(cwd) = args.cwd.filter(|cwd| !cwd.is_empty()) {
             spec = spec.cwd(cwd);
         }
-        tracing::debug!(
-            operation = ctx.operation_id(),
-            description = args.description.as_deref().unwrap_or_default(),
-            ?timeout,
-            "running a shell command"
+        verona_log::debug!("running a shell command";
+            operation = ctx.operation_id(), timeout_ns = timeout
         );
         ctx.report_progress(
             Progress::new(0.0)
@@ -479,29 +469,32 @@ fn lower_env_error(error: EnvError, roots: &Roots) -> ToolError {
     match error {
         EnvError::OutsideRoots { path } => ToolError::invalid_arguments(format!(
             "the working directory `{}` is outside the workspace. Use a directory inside {}.",
-            path.display(),
+            roots.display(&path),
             describe_roots(roots)
         )),
         EnvError::EscapesRoots { path, target } => ToolError::invalid_arguments(format!(
             "the working directory `{}` leads to `{}`, outside the workspace. Use a directory \
              inside {}.",
-            path.display(),
-            target.display(),
+            roots.display(&path),
+            roots.display(&target),
             describe_roots(roots)
         )),
         EnvError::InvalidPath { path, reason } => ToolError::invalid_arguments(format!(
             "the working directory `{}` is not a valid path: {reason}",
-            path.display()
+            roots.display(&path)
         )),
         EnvError::NotFound { path } => ToolError::invalid_arguments(format!(
             "the working directory `{}` does not exist",
-            path.display()
+            roots.display(&path)
         )),
         EnvError::NotADirectory { path } => ToolError::invalid_arguments(format!(
             "the working directory `{}` is not a directory",
-            path.display()
+            roots.display(&path)
         )),
-        other => ToolError::failed(format!("The command could not run: {other}")),
+        other => ToolError::failed(format!(
+            "The command could not run: {}",
+            other.describe(roots)
+        )),
     }
 }
 
@@ -527,6 +520,10 @@ struct Captured {
 }
 
 /// Shapes a finished command into the result the model sees.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "fmt::Write for String cannot fail"
+)]
 fn render(output: &ProcessOutput, timeout: Duration) -> ToolResult {
     let captured = combined(&output.output);
 
@@ -593,6 +590,10 @@ fn combined(streams: &CapturedStreams) -> Captured {
 }
 
 /// The first line of the result for a command that ended on its own.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "fmt::Write for String cannot fail"
+)]
 fn describe_exit(exit: ProcessExit) -> String {
     match exit {
         ProcessExit::Code(code) => format!("Exit code: {code}"),
@@ -671,47 +672,25 @@ fn human_duration(duration: Duration) -> String {
 #[cfg(unix)]
 mod tests {
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
-    use verona_tools::context::{CancellationToken, EnvironmentHandle};
+    use tokio_util::sync::CancellationToken;
+    use verona_tools::context::{EnvironmentHandle, test_operation_id};
     use verona_tools::registry::{ToolOrigin, ToolRegistry};
     use verona_tools::validate::CompiledSchema;
 
     use super::*;
     use crate::local::LocalEnvironment;
 
-    /// A directory under the system temp directory, removed on drop.
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new() -> Self {
-            static NEXT: AtomicU64 = AtomicU64::new(0);
-            let path = std::env::temp_dir().join(format!(
-                "verona-shell-test-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-
-        fn child(&self, name: &str) -> PathBuf {
-            let path = self.0.join(name);
-            std::fs::create_dir_all(&path).unwrap();
-            path
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
+    /// Creates the directory `name` in `tmp`.
+    fn child(tmp: &tempfile::TempDir, name: &str) -> PathBuf {
+        let path = tmp.path().join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        path
     }
 
     /// A workspace directory and a context whose environment is rooted there.
     struct Workspace {
-        tmp: TempDir,
+        tmp: tempfile::TempDir,
         root: PathBuf,
         ctx: ToolContext,
     }
@@ -722,11 +701,11 @@ mod tests {
         }
 
         fn with_cancellation(token: CancellationToken) -> Self {
-            let tmp = TempDir::new();
-            let root = tmp.child("work");
+            let tmp = tempfile::tempdir().unwrap();
+            let root = child(&tmp, "work");
             let env: SharedEnvironment = Arc::new(LocalEnvironment::new(&root).unwrap());
             let root = env.roots().primary().to_path_buf();
-            let ctx = ToolContext::new("op-1")
+            let ctx = ToolContext::new(test_operation_id(1))
                 .with_cancellation(token)
                 .with_environment(EnvironmentHandle::new(env));
             Self { tmp, root, ctx }
@@ -803,8 +782,16 @@ mod tests {
             (json!({}), "missing field `command`"),
             (json!({"command": "  "}), "`command` must not be empty"),
             (
+                json!({"command": "ls", "description": false}),
+                "expected a string",
+            ),
+            (
                 json!({"command": "ls", "timeout_ms": 0}),
-                "between 1 and 600000",
+                "invalid value: integer `0`, expected a whole number of milliseconds, at least 1",
+            ),
+            (
+                json!({"command": "ls", "timeout_ms": 1.5}),
+                "expected a whole number of milliseconds, at least 1",
             ),
             (
                 json!({"command": "ls", "timeout_ms": 600_001}),
@@ -827,7 +814,10 @@ mod tests {
     #[tokio::test]
     async fn a_call_without_an_environment_fails() {
         let error = ShellTool::new()
-            .call(&ToolContext::new("op-1"), json!({"command": "true"}))
+            .call(
+                &ToolContext::new(test_operation_id(1)),
+                json!({"command": "true"}),
+            )
             .await
             .unwrap_err();
         assert!(matches!(error, ToolError::Failed { .. }), "{error:?}");
@@ -930,6 +920,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test awaits the task that cancels"
+    )]
     async fn cancelling_stops_the_command() {
         let token = CancellationToken::new();
         let ws = Workspace::with_cancellation(token.clone());
@@ -969,7 +963,7 @@ mod tests {
     #[tokio::test]
     async fn output_over_the_cap_keeps_the_head_and_tail() {
         let ws = Workspace::new();
-        let tool = ShellTool::new().with_output_limit(64);
+        let tool = ShellTool::new().with_output_limit(ByteSize::new(64));
         let result = ws
             .run(
                 &tool,
@@ -1027,7 +1021,7 @@ mod tests {
     async fn a_working_directory_outside_the_workspace_is_refused() {
         let ws = Workspace::new();
         let tool = ShellTool::new();
-        let outside = ws.tmp.child("outside");
+        let outside = child(&ws.tmp, "outside");
         for cwd in [
             outside.to_string_lossy().into_owned(),
             "..".to_owned(),
@@ -1047,7 +1041,7 @@ mod tests {
             );
         }
         assert!(!outside.join("ran").exists());
-        assert!(!ws.tmp.0.join("ran").exists());
+        assert!(!ws.tmp.path().join("ran").exists());
 
         // A link inside the workspace that leads out of it is refused too.
         std::os::unix::fs::symlink(&outside, ws.root.join("link")).unwrap();
@@ -1055,9 +1049,14 @@ mod tests {
             .call(&ws.ctx, json!({"command": "touch ran", "cwd": "link"}))
             .await
             .unwrap_err();
-        assert!(
-            error.to_string().contains("outside the workspace"),
-            "{error}"
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Invalid arguments: the working directory `link` leads to `{}`, outside the \
+                 workspace. Use a directory inside `{}`.",
+                outside.canonicalize().unwrap().display(),
+                ws.root.display()
+            )
         );
         assert!(!outside.join("ran").exists());
 
@@ -1085,14 +1084,17 @@ mod tests {
         let tool = ShellTool::new();
         std::fs::write(ws.root.join("file"), "x").unwrap();
         for (cwd, expected) in [
-            ("missing", "does not exist"),
-            ("file", "is not a directory"),
+            ("missing", "`missing` does not exist"),
+            ("sub/../file", "`file` is not a directory"),
         ] {
             let error = tool
                 .call(&ws.ctx, json!({"command": "true", "cwd": cwd}))
                 .await
                 .unwrap_err();
-            assert!(error.to_string().contains(expected), "{cwd}: {error}");
+            assert_eq!(
+                error.to_string(),
+                format!("Invalid arguments: the working directory {expected}")
+            );
         }
     }
 

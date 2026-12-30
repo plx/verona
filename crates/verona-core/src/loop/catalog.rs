@@ -83,10 +83,10 @@ impl AgentLoop {
             return None;
         }
         let definition = live.definition();
-        let id = definition.mcp_description_id.as_deref()?;
+        let id = definition.mcp_description_id?;
         Some(McpDescription {
             changed: self.setup.preamble.mcp_description_id(name) != Some(id),
-            id: id.to_owned(),
+            id,
             text: definition.description.clone(),
         })
     }
@@ -120,7 +120,7 @@ impl AgentLoop {
     // Dispatch stays bound to the epoch. A refreshed observation can revoke
     // use of an old load, but can never grant a newly discovered name.
     pub(crate) fn still_offered(&self, tool: &ToolDefinition) -> bool {
-        self.catalogs.get(&tool.name).is_some_and(|entry| {
+        self.catalogs.get(tool.name.as_str()).is_some_and(|entry| {
             let current = entry.definition();
             if matches!(entry.origin(), ToolOrigin::Mcp { .. })
                 && current.mcp_description_id.is_some()
@@ -129,10 +129,12 @@ impl AgentLoop {
                 // gate. All other definition drift invalidates the load.
                 let mut expected = tool.clone();
                 expected.description.clone_from(&current.description);
-                expected
-                    .mcp_description_id
-                    .clone_from(&current.mcp_description_id);
+                expected.mcp_description_id = current.mcp_description_id;
                 current == &expected
+            } else if tool.meta.files.is_none() && entry.builtin_files().is_some() {
+                // The old epoch predates explicit file facts. Only those
+                // hints may differ. Permissions use the live registration.
+                entry.legacy_definition().as_ref() == tool
             } else {
                 current == tool
             }

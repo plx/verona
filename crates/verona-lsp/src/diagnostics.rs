@@ -7,10 +7,13 @@ use std::time::Duration;
 
 use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString};
 use serde::Deserialize;
-use tokio::io::AsyncReadExt;
+use verona_types::Millis;
 
-use crate::manager::{Error, Manager};
+use crate::client::ClientError;
+use crate::manager::{Manager, ManagerError};
+use crate::position::display;
 use crate::registry::Registry;
+use crate::source::{self, Source, SourceError};
 
 /// How a host exposes new diagnostics after an edit.
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -25,7 +28,14 @@ pub enum Mode {
     OnRequest,
 }
 
-/// Host-owned lsp.diagnostics settings.
+/// The `[lsp.diagnostics]` settings.
+///
+/// [`Registry::from_config`] reads them from the execution settings, as it
+/// does server definitions: the host layers, plus the project and
+/// checkout-local layers once the checkout is trusted. A trusted checkout can
+/// therefore turn diagnostics on for the servers it may already define.
+/// [`Registry::tools`] is the one `[lsp]` setting that only host settings
+/// control.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
@@ -33,18 +43,20 @@ pub struct Settings {
     pub mode: Mode,
     /// Maximum entries displayed from one edit.
     pub limit: NonZeroUsize,
-    /// How long diagnostics must remain quiet after a publication.
-    pub quiet_ms: u64,
-    /// Upper bound in milliseconds for one synchronization and collection.
-    pub timeout_ms: NonZeroUsize,
+    /// How long diagnostics must remain quiet after a publication, in
+    /// milliseconds.
+    pub quiet_ms: Millis,
+    /// Upper bound in milliseconds for one synchronization and collection,
+    /// at least 1.
+    pub timeout_ms: Millis<1>,
 }
 impl Default for Settings {
     fn default() -> Self {
         Self {
             mode: Mode::Off,
-            limit: NonZeroUsize::new(10).expect("nonzero"),
-            quiet_ms: 100,
-            timeout_ms: NonZeroUsize::new(5000).expect("nonzero"),
+            limit: const { NonZeroUsize::new(10).expect("nonzero") },
+            quiet_ms: const { Millis::new(100).expect("in range") },
+            timeout_ms: const { Millis::new(5000).expect("in range") },
         }
     }
 }
@@ -62,12 +74,16 @@ pub struct Report {
 
 impl Report {
     /// Human and model readable text for the notice or explicit tool response.
+    /// `shown` names the file, the way the host's tools show it to the model.
     #[must_use]
-    pub fn text(&self) -> String {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
+    pub fn text(&self, shown: &str) -> String {
         use std::fmt::Write;
         let mut text = format!(
-            "New language-server diagnostics for {}:\n{}",
-            self.path.display(),
+            "New language-server diagnostics for {shown}:\n{}",
             self.messages.join("\n")
         );
         if self.omitted > 0 {
@@ -75,6 +91,37 @@ impl Report {
         }
         text
     }
+}
+
+/// Why the diagnostics for one side of an edit could not be collected.
+///
+/// A file that no configured server handles, a path that is not a regular
+/// file, and a file over 2 MiB or not valid UTF-8 are not failures. For those,
+/// [`EditDiagnostics::before`] and [`EditDiagnostics::after`] return `Ok(None)`.
+#[derive(Debug, thiserror::Error)]
+pub enum CollectionError {
+    /// Whether a server handles the file could not be found out.
+    #[error("could not find out whether a language server handles the file")]
+    Route(#[source] ManagerError),
+    /// The file's metadata could not be read.
+    #[error("could not read the file's metadata")]
+    Metadata(#[source] std::io::Error),
+    /// The file could not be opened or read.
+    #[error("could not read the file")]
+    Read(#[source] std::io::Error),
+    /// The language server could not be started or did not accept the document.
+    #[error("could not synchronize the document with its language server")]
+    Synchronize(#[source] ManagerError),
+    /// The language server was gone after the document was synchronized.
+    #[error("could not reach the language server after synchronizing the document")]
+    Client(#[source] ManagerError),
+    /// The server disconnected, did not settle a publication for the document
+    /// or published one that does not decode.
+    #[error("did not receive settled diagnostics from the language server")]
+    Wait(#[source] ClientError),
+    /// The collection did not finish within the configured deadline.
+    #[error("diagnostic collection exceeded its deadline of {} ms", .0.as_millis())]
+    Timeout(Duration),
 }
 
 /// Baseline the scheduler obtains after authorization and before performing an edit.
@@ -99,73 +146,95 @@ impl EditDiagnostics {
     pub fn new(
         registry: Registry,
         roots: impl IntoIterator<Item = PathBuf>,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, ManagerError> {
         let settings = registry.diagnostics;
         let manager = Manager::new(registry, roots)?.with_timeout(settings.deadline());
         Ok(Self { manager, settings })
     }
 
-    /// Obtain the settled baseline. A newly created file starts with an empty
-    /// baseline. Unsupported files or unavailable servers produce no observation.
-    pub async fn before(&mut self, path: PathBuf) -> Option<Baseline> {
-        if !self.manager.handles(&path) {
-            return None;
+    /// Obtain the settled baseline. A file that does not exist yet starts with
+    /// an empty baseline.
+    ///
+    /// # Errors
+    /// Reports why a file that expects a report has no baseline: a path that
+    /// cannot be resolved or named to a server, an unreadable file, a server
+    /// that could not start, accept the document or publish its diagnostics,
+    /// or the configured deadline. `Ok(None)` means no report is expected;
+    /// [`CollectionError`] lists those cases.
+    pub async fn before(&mut self, path: PathBuf) -> Result<Option<Baseline>, CollectionError> {
+        if !self
+            .manager
+            .handles(&path)
+            .map_err(CollectionError::Route)?
+        {
+            return Ok(None);
         }
-        let diagnostics =
-            tokio::time::timeout(self.settings.deadline(), self.snapshot(&path, true))
-                .await
-                .ok()??;
-        Some(Baseline { path, diagnostics })
+        let diagnostics = self.bounded(&path, true).await?;
+        Ok(diagnostics.map(|diagnostics| Baseline { path, diagnostics }))
     }
 
     /// Return the new diagnostics introduced by a successful edit. A successful
-    /// clean edit returns an empty report so a host can clear its previous report.
-    pub async fn after(&mut self, baseline: Baseline) -> Option<Report> {
-        let current = tokio::time::timeout(
-            self.settings.deadline(),
-            self.snapshot(&baseline.path, false),
-        )
-        .await
-        .ok()??;
-        Some(difference(
-            baseline.path,
-            &baseline.diagnostics,
-            current,
-            self.settings.limit.get(),
-        ))
+    /// clean edit returns an empty report so a host can clear its previous
+    /// report. An edit that removed the file expects no report.
+    ///
+    /// # Errors
+    /// Reports the same failures as [`Self::before`].
+    pub async fn after(&mut self, baseline: Baseline) -> Result<Option<Report>, CollectionError> {
+        let current = self.bounded(&baseline.path, false).await?;
+        Ok(current.map(|current| {
+            difference(
+                baseline.path,
+                &baseline.diagnostics,
+                current,
+                self.settings.limit.get(),
+            )
+        }))
     }
 
-    async fn snapshot(&mut self, path: &Path, missing_is_empty: bool) -> Option<Vec<Diagnostic>> {
-        const MAX_BYTES: u64 = 2 * 1024 * 1024;
-        let meta = match tokio::fs::metadata(path).await {
-            Ok(meta) => meta,
-            Err(error) if missing_is_empty && error.kind() == std::io::ErrorKind::NotFound => {
-                return Some(Vec::new());
-            }
-            Err(_) => return None,
-        };
-        if !meta.is_file() || meta.len() > MAX_BYTES {
-            return None;
-        }
-        let file = tokio::fs::File::open(path).await.ok()?;
-        let mut text = String::new();
-        file.take(MAX_BYTES + 1)
-            .read_to_string(&mut text)
+    async fn bounded(
+        &mut self,
+        path: &Path,
+        before_edit: bool,
+    ) -> Result<Option<Vec<Diagnostic>>, CollectionError> {
+        let deadline = self.settings.deadline();
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a timeout's error says only that it passed, which Timeout says with its length"
+        )]
+        tokio::time::timeout(deadline, self.snapshot(path, before_edit))
             .await
-            .ok()?;
-        if u64::try_from(text.len()).ok()? > MAX_BYTES {
-            return None;
-        }
-        let uri = self.manager.synchronize(path, text).await.ok()?;
+            .map_err(|_| CollectionError::Timeout(deadline))?
+    }
+
+    async fn snapshot(
+        &mut self,
+        path: &Path,
+        before_edit: bool,
+    ) -> Result<Option<Vec<Diagnostic>>, CollectionError> {
+        let text = match source::read(path).await {
+            Ok(Source::Text(text)) => text,
+            // Creations start with an empty baseline. Deletions leave nothing to report.
+            Ok(Source::Missing) => return Ok(before_edit.then(Vec::new)),
+            Ok(Source::Unsupported) => return Ok(None),
+            Err(SourceError::Metadata(error)) => return Err(CollectionError::Metadata(error)),
+            Err(SourceError::Open(error) | SourceError::Read(error)) => {
+                return Err(CollectionError::Read(error));
+            }
+        };
+        let uri = self
+            .manager
+            .synchronize(path, text)
+            .await
+            .map_err(CollectionError::Synchronize)?;
         let publication = self
             .manager
             .client(path)
             .await
-            .ok()?
-            .wait_for_diagnostics(&uri, Duration::from_millis(self.settings.quiet_ms))
+            .map_err(CollectionError::Client)?
+            .wait_for_diagnostics(&uri, self.settings.quiet_ms.duration())
             .await
-            .ok()?;
-        Some(publication.diagnostics)
+            .map_err(CollectionError::Wait)?;
+        Ok(Some(publication.diagnostics))
     }
 }
 
@@ -173,7 +242,7 @@ impl Settings {
     /// Maximum duration of one collection, including any wait for shared resources.
     #[must_use]
     pub fn deadline(&self) -> Duration {
-        Duration::from_millis(u64::try_from(self.timeout_ms.get()).unwrap_or(u64::MAX))
+        self.timeout_ms.duration()
     }
 }
 
@@ -252,11 +321,8 @@ fn difference(
         .map(|d| {
             let (_, _, severity, message) = identity(d);
             let text: String = message.chars().take(512).collect();
-            format!(
-                "{}:{} {severity}: {text}",
-                u64::from(d.range.start.line) + 1,
-                u64::from(d.range.start.character) + 1
-            )
+            let (line, column) = display(d.range.start);
+            format!("{line}:{column} {severity}: {text}")
         })
         .collect();
     Report {
@@ -291,6 +357,24 @@ mod tests {
             prop_assert_eq!(report.omitted, added.saturating_sub(cap));
             prop_assert!(report.messages.iter().all(|s| s.ends_with("new")));
         }
+    }
+
+    #[test]
+    fn settings_read_quiet_ms_from_zero_and_timeout_ms_from_one() {
+        let read = |value| serde_json::from_value::<Settings>(value);
+        let settings = read(serde_json::json!({"quiet_ms": 0, "timeout_ms": 1})).unwrap();
+        assert_eq!(settings.quiet_ms.duration(), Duration::ZERO);
+        assert_eq!(settings.deadline(), Duration::from_millis(1));
+        let settings = read(serde_json::json!({"timeout_ms": u64::MAX})).unwrap();
+        assert_eq!(settings.deadline(), Duration::from_millis(u64::MAX));
+        assert_eq!(Settings::default().deadline(), Duration::from_secs(5));
+        let error = read(serde_json::json!({"timeout_ms": 0})).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("expected a whole number of milliseconds, at least 1"),
+            "{error}"
+        );
     }
 
     #[test]

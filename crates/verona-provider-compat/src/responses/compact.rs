@@ -2,18 +2,19 @@
 
 use std::{fmt, sync::Arc};
 
-use futures::TryStreamExt;
 use reqwest::header::{ACCEPT, HeaderValue};
 use serde::Deserialize;
 use serde_json::Value;
+use tokio_util::sync::CancellationToken;
 use verona_provider::{
-    adapter::{CancelToken, LoweredRequest, ProviderAdapter},
+    adapter::{LoweredRequest, ProviderAdapter},
     error::{ErrorDetail, LowerError, ProviderError},
-    http::HttpResponse,
-    ratelimit::TokenBudget,
+    http::{BodyError, HttpResponse},
+    ratelimit::{QuotaScope, TokenBudget},
     request::CanonicalRequest,
 };
 use verona_provider_openai::error::map_http_error;
+use verona_types::{ByteSize, ProviderRequestId};
 
 use super::{
     Conversation,
@@ -34,14 +35,10 @@ pub struct CompactRequest<'a> {
 /// The provider's attribution and opaque output. The compaction ID does
 /// not identify a response that can be continued.
 pub struct Compaction {
-    /// Identifier of this compaction operation.
-    pub id: String,
-    /// Request identifier from the HTTP response.
-    pub request_id: Option<String>,
-    /// Unix timestamp returned by the provider.
-    pub created_at: i64,
-    /// Original provider accounting, including any cache breakdown.
-    pub usage: Value,
+    id: String,
+    request_id: Option<ProviderRequestId>,
+    created_at: i64,
+    usage: Value,
     output: Arc<[Value]>,
 }
 
@@ -54,6 +51,30 @@ impl fmt::Debug for Compaction {
 }
 
 impl Compaction {
+    /// Identifier of this compaction operation.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Request identifier from the HTTP response.
+    #[must_use]
+    pub fn request_id(&self) -> Option<&ProviderRequestId> {
+        self.request_id.as_ref()
+    }
+
+    /// Unix timestamp returned by the provider.
+    #[must_use]
+    pub fn created_at(&self) -> i64 {
+        self.created_at
+    }
+
+    /// Original provider accounting, including any cache breakdown.
+    #[must_use]
+    pub fn usage(&self) -> &Value {
+        &self.usage
+    }
+
     /// The returned window in provider order. This may include sensitive
     /// opaque content. Keep canonical history for recovery and use the same
     /// conversation to apply it only to the original prefix.
@@ -99,7 +120,7 @@ impl CompactRequest<'_> {
     /// # Errors
     /// Returns cancellation, transport errors, oversized windows and
     /// malformed compaction responses. Never installs a partial window.
-    pub async fn send(self, cancel: CancelToken) -> Result<Compaction, ProviderError> {
+    pub async fn send(self, cancel: CancellationToken) -> Result<Compaction, ProviderError> {
         let Self {
             conversation,
             request,
@@ -124,7 +145,7 @@ impl CompactRequest<'_> {
                 .http
                 .execute_model(
                     post,
-                    &lowered.adapter.id,
+                    QuotaScope::for_adapter(&lowered.adapter.id),
                     conversation.credentials.clone(),
                     budget,
                 )
@@ -135,7 +156,7 @@ impl CompactRequest<'_> {
         .await?;
         conversation.prefix = Some(Prefix::new(
             request,
-            Material::Window(result.output.clone()),
+            Material::Window(Arc::clone(&result.output)),
         ));
         Ok(result)
     }
@@ -172,22 +193,29 @@ fn valid_window(output: &[Value]) -> bool {
 }
 
 async fn read(response: HttpResponse) -> Result<Compaction, ProviderError> {
-    let request_id = response.request_id().map(str::to_owned);
-    let fail = |message| {
-        ProviderError::Server(ErrorDetail {
+    let request_id = response.request_id().cloned();
+    let fail = |message| ProviderError::Server {
+        detail: ErrorDetail {
             request_id: request_id.clone(),
             ..ErrorDetail::new(message)
-        })
+        },
+        should_retry: None,
     };
-    let mut body = Vec::new();
-    let mut stream = response.into_byte_stream();
-    while let Some(chunk) = stream.try_next().await.map_err(map_http_error)? {
-        if chunk.len() > MAX_BYTES - body.len() {
-            return Err(fail("compaction response exceeds 16 MiB"));
-        }
-        body.extend_from_slice(&chunk);
-    }
-    let invalid = || fail("invalid compaction response");
+    let body = response
+        .bytes_limited(MAX_BYTES)
+        .await
+        .map_err(|error| match error {
+            BodyError::TooLarge { .. } => fail(format!(
+                "compaction response exceeds {}",
+                ByteSize::from_len(MAX_BYTES)
+            )),
+            BodyError::Read(error) => map_http_error(error),
+        })?;
+    let invalid = || fail("invalid compaction response".into());
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "serde's error can quote the compacted conversation"
+    )]
     let resource: Resource = serde_json::from_slice(&body).map_err(|_| invalid())?;
     if resource.object != "response.compaction"
         || resource.id.is_empty()

@@ -1,0 +1,14 @@
+//! Even a trace ID requires the consumer to select model-ids (#1061).
+
+use __FACADE__::{Context, render_as};
+use verona_model::id::{AttemptId, InvocationId, OperationId, ScopeId, SessionId};
+
+fn main() {
+    let ctx = Context::strict();
+    let raw = uuid::Uuid::nil();
+    let _ = render_as!(ctx, SessionId::from_uuid(raw)); //~ E0277 approved logging representation
+    let _ = render_as!(ctx, AttemptId::from_uuid(raw)); //~ E0277 approved logging representation
+    let _ = render_as!(ctx, ScopeId::from_uuid(raw)); //~ E0277 approved logging representation
+    let _ = render_as!(ctx, InvocationId::from_uuid(raw)); //~ E0277 approved logging representation
+    let _ = render_as!(ctx, OperationId::from_uuid(raw)); //~ E0277 approved logging representation
+}

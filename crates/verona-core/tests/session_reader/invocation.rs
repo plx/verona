@@ -8,27 +8,34 @@ use verona_model::{
     invocation::{DispatchStatus, InvocationInput, InvocationProgress, InvocationProgressed},
     refs::ActorRef,
 };
-use verona_provider::adapter::SourceMap;
+use verona_provider::adapter::{AdapterInfo, SourceMap};
 use verona_store::{
     catalog::ModelIndexer,
     layout::{OBJECTS_DIR, ProjectStore},
-    objects::{FsObjectStore, MediaType, ObjectError, ObjectStore},
+    objects::{FsObjectStore, ObjectError, ObjectStore},
     schema::StoreOptions,
 };
+use verona_types::MediaType;
 
-#[tokio::test]
-async fn prepared_input_and_dispatch_evidence_stay_separate_across_restart() {
+#[test]
+fn prepared_input_and_dispatch_evidence_stay_separate_across_restart() {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(ProjectStore::open(dir.path(), Arc::new(ModelIndexer)).unwrap());
-    let writer = Session::create(SessionEnv::new(store.clone(), store.objects().clone())).unwrap();
+    let writer = Session::create(SessionEnv::new(
+        Arc::<ProjectStore>::clone(&store),
+        Arc::<FsObjectStore>::clone(store.objects()),
+    ))
+    .unwrap();
     let db = store.session_path(&writer.id());
     let provider = Arc::new(ScriptedProvider::new(
-        Script::new().turn(Turn::new().text("Recorded output.")),
+        Script::new()
+            .adapter_info(AdapterInfo::new("archived-adapter", "1"))
+            .turn(Turn::new().text("Recorded output.")),
     ));
     let mut agent = AgentLoop::start(
         writer,
         LoopSetup {
-            adapter: provider.clone(),
+            adapter: Arc::<ScriptedProvider>::clone(&provider),
             credentials: Credentials::None,
             tools: Arc::new(ToolRegistry::new()),
             preamble: RequestPreamble::default(),
@@ -43,7 +50,7 @@ async fn prepared_input_and_dispatch_evidence_stay_separate_across_restart() {
     let reader = agent.session().reader();
     let session_id = reader.id();
     let before = reader.head().unwrap();
-    agent.run().await.unwrap();
+    block_on(agent.run()).unwrap();
     let answered = reader.head().unwrap();
     let record = agent
         .session()
@@ -95,6 +102,11 @@ async fn prepared_input_and_dispatch_evidence_stay_separate_across_restart() {
     let cold = SessionReader::open(&env, session_id).unwrap();
     assert_eq!(cold.invocation_at(id, prepared).unwrap().unwrap(), first);
     assert_eq!(cold.invocation_at(id, answered).unwrap().unwrap(), last);
+    // A standalone loop freezes no role resolution, like the oldest records.
+    // Only this case uses the adapter spelling for the provider registration.
+    let usage = cold.usage().unwrap();
+    assert_eq!(usage.invocations[&id].role.as_str(), "main");
+    assert_eq!(usage.invocations[&id].provider.as_str(), "archived-adapter");
     assert_eq!(cold.head().unwrap(), end);
     assert_eq!(provider.requests().len(), 1);
 }
@@ -125,6 +137,7 @@ fn prepared_input(bytes: &[u8], map: Option<&[u8]>) -> (SessionEnv, Session, Inv
         control_revision_ref: epoch.defined_by,
         adapter_id: "fixture".into(),
         adapter_version: "1".into(),
+        wire_dialect: None,
         model_config_ref: writer
             .put_json(&json!({"model":"fixture"}))
             .expect("store fixture config"),
@@ -152,7 +165,7 @@ fn only_the_requested_body_and_recorded_map_are_required() {
     let (env, writer, id) = prepared_input(bytes, Some(b"[]"));
     let at = writer.head();
     let objects = Arc::new(MemoryObjectStore::new());
-    let restricted = SessionEnv::new(env.journal, objects.clone());
+    let restricted = SessionEnv::new(env.journal, Arc::<MemoryObjectStore>::clone(&objects));
     let reader = SessionReader::open(&restricted, writer.id()).unwrap();
     for invalid in [Seq::ZERO, at.next().unwrap()] {
         assert!(matches!(reader.invocation_at(id, invalid),

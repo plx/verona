@@ -6,7 +6,7 @@ use verona_credentials::resolve::{CredentialsConfig, ProcessEnv};
 use verona_provider::http::ProxyConfig;
 use verona_testkit::cassette::{Cassette, CassetteConfig, Mode, RecordingServer, ReplayServer};
 
-fn fixture_backend(origin: &str, key: ApiKey) -> SubqBackend {
+fn fixture_backend(origin: &str, key: Secret) -> SubqBackend {
     // Only tests may override the pinned origin. Do not proxy loopback traffic.
     let mut backend = SubqBackend::new(SubqConfig::default(), key).unwrap();
     backend.http = HttpClient::single_request(HttpConfig {
@@ -17,6 +17,21 @@ fn fixture_backend(origin: &str, key: ApiKey) -> SubqBackend {
     .unwrap();
     backend.endpoint = format!("{origin}/v1/systemone");
     backend
+}
+
+#[tokio::test]
+async fn reserves_input_without_output() {
+    crate::admission::check(
+        &QuotaScope::new("subq"),
+        Some("fixture-only"),
+        0,
+        async |server, http, body| {
+            let mut client = fixture_backend(&server.uri(), "fixture-only".into());
+            client.http = http;
+            drop(client.send(&body, &mut SubqAttempt::default()).await);
+        },
+    )
+    .await;
 }
 
 fn cases() -> Vec<(DecisionState, Vec<DecisionQuestion>)> {
@@ -65,21 +80,29 @@ fn cases() -> Vec<(DecisionState, Vec<DecisionQuestion>)> {
 // checked-in cassette or run as a side effect of a normal test or replay.
 #[tokio::test]
 #[ignore = "requires explicit live Snap authorization, a stop time and a new output directory"]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a live capture reads its stop time and output directory from the environment"
+)]
 async fn capture_snap_contract() {
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use verona_types::time::{Clock, SystemClock, Timestamp};
     assert_eq!(
         Mode::from_env().expect("recording prohibited in CI"),
         Mode::Record
     );
-    let stop: u64 = std::env::var("VERONA_SUBQ_STOP_UNIX")
-        .expect("explicit UTC deadline")
-        .parse()
-        .unwrap();
+    let stop = Timestamp::from_unix_secs(
+        std::env::var("VERONA_SUBQ_STOP_UNIX")
+            .expect("explicit UTC deadline")
+            .parse()
+            .unwrap(),
+    );
+    // The stop time is a real deadline, so the guard reads the system clock.
+    let clock: &dyn Clock = &SystemClock;
     let dir = std::path::PathBuf::from(
         std::env::var_os("VERONA_SUBQ_CAPTURE").expect("scratch directory"),
     );
-    let key = CredentialResolver::with_env(CredentialsConfig::default(), ProcessEnv)
-        .resolve("subq")
+    let key = CredentialResolver::with_env(CredentialsConfig::default(), ProcessEnv, None)
+        .resolve(&"subq".into())
         .expect("set a SubQ credential")
         .key;
     let server = RecordingServer::start(
@@ -94,16 +117,13 @@ async fn capture_snap_contract() {
     let mut reserved = 0;
     let mut used = 0;
     for (i, (state, questions)) in cases().into_iter().enumerate() {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
+        let now = clock.now();
         let body = SubqBackend::request_body(&state, &questions).unwrap();
         // Reserve one token per byte plus a framing allowance per exchange.
         reserved += body.len() + 512;
-        assert!(i < 10 && reserved <= 16_384 && now + 16 < stop);
+        assert!(i < 10 && reserved <= 16_384 && now.saturating_add(Duration::from_secs(16)) < stop);
         let obs = backend
-            .evaluate(&state, &questions, &CancelToken::new())
+            .evaluate(&state, &questions, &CancellationToken::new())
             .await;
         let mut cassette = server.cassette();
         for (index, item) in cassette.interactions.iter_mut().enumerate() {
@@ -154,7 +174,7 @@ async fn replay_snap_contract() {
     let backend = fixture_backend(server.uri(), "fixture-only".into());
     for (i, (state, questions)) in cases().into_iter().enumerate() {
         let obs = backend
-            .evaluate(&state, &questions, &CancelToken::new())
+            .evaluate(&state, &questions, &CancellationToken::new())
             .await;
         let answers = obs.result.unwrap().answers;
         assert_eq!(answers.len(), questions.len());
@@ -162,10 +182,7 @@ async fn replay_snap_contract() {
         assert_eq!(obs.attempts.len(), 1);
         assert_eq!(obs.attempts[0].status, Some(200));
         let request_id = format!("snap-fixture-{i}");
-        assert_eq!(
-            obs.attempts[0].request_id.as_deref(),
-            Some(request_id.as_str())
-        );
+        assert_eq!(obs.attempts[0].request_id, Some(request_id.into()));
         let usage = obs.usage.unwrap();
         assert!(usage.input_tokens > 0 && usage.output_tokens == 0);
         let wire = obs.wire.unwrap();
@@ -366,7 +383,7 @@ async fn bounded_failures_do_not_disclose_key_or_error_text() {
             .mount_as_scoped(&server)
             .await;
         let obs = backend
-            .evaluate(&state, &questions, &CancelToken::new())
+            .evaluate(&state, &questions, &CancellationToken::new())
             .await;
         assert_eq!(obs.result, Err(failure));
         assert_eq!(obs.attempts.len(), 1);
@@ -405,18 +422,18 @@ async fn retries_transient_errors_only_within_the_call_budget() {
         .mount(&server)
         .await;
     let obs = backend
-        .evaluate(&state, &questions, &CancelToken::new())
+        .evaluate(&state, &questions, &CancellationToken::new())
         .await;
     let [first, last] = obs.attempts.as_slice() else {
         panic!("expected two attempts")
     };
     assert_eq!(first.failure, Some(SubqFailure::Overloaded));
     assert_eq!(first.retry_in, Some(Duration::from_millis(5)));
-    assert_eq!(first.request_id.as_deref(), Some("try-1"));
-    assert_eq!(last.request_id.as_deref(), Some("try-2"));
+    assert_eq!(first.request_id, Some("try-1".into()));
+    assert_eq!(last.request_id, Some("try-2".into()));
     assert!(obs.result.is_ok());
     assert!(obs.elapsed >= Duration::from_millis(5));
-    assert!((obs.usage.unwrap().estimated_normal_usd() - 0.000_001).abs() < 1e-12);
+    assert!((obs.usage.unwrap().estimated_normal_usd().get() - 0.000_001).abs() < 1e-12);
 
     let other = mock_server().await;
     backend.endpoint = format!("{}/v1/systemone", other.uri());
@@ -426,7 +443,7 @@ async fn retries_transient_errors_only_within_the_call_budget() {
         .mount(&other)
         .await;
     let obs = backend
-        .evaluate(&state, &questions, &CancelToken::new())
+        .evaluate(&state, &questions, &CancellationToken::new())
         .await;
     assert_eq!(obs.result, Err(SubqFailure::RateLimited));
     assert_eq!(obs.attempts[0].retry_after, Some(Duration::from_secs(120)));
@@ -438,14 +455,14 @@ async fn cancellation_and_deadline_never_produce_an_answer() {
     let server = mock_server().await;
     let mut backend = fixture_backend(&server.uri(), "local-only".into());
     let (state, questions) = cases().remove(0);
-    let cancel = CancelToken::new();
+    let cancel = CancellationToken::new();
     cancel.cancel();
     let obs = backend.evaluate(&state, &questions, &cancel).await;
     assert_eq!(obs.result, Err(SubqFailure::Cancelled));
     assert_eq!(obs.attempts, []);
 
     let arrived = std::sync::Arc::new(tokio::sync::Notify::new());
-    let signal = arrived.clone();
+    let signal = std::sync::Arc::clone(&arrived);
     post()
         .respond_with(move |_: &wiremock::Request| {
             signal.notify_one();
@@ -455,7 +472,7 @@ async fn cancellation_and_deadline_never_produce_an_answer() {
         })
         .mount(&server)
         .await;
-    let cancel = CancelToken::new();
+    let cancel = CancellationToken::new();
     let (obs, ()) = tokio::join!(backend.evaluate(&state, &questions, &cancel), async {
         tokio::time::timeout(Duration::from_secs(5), arrived.notified())
             .await
@@ -464,11 +481,50 @@ async fn cancellation_and_deadline_never_produce_an_answer() {
     });
     assert_eq!(obs.result, Err(SubqFailure::Cancelled));
     assert_eq!(obs.attempts[0].failure, Some(SubqFailure::Cancelled));
-    backend.config.timeout_ms = 50;
+    backend.config.timeout_ms = SubqTimeout::new(50).unwrap();
     assert!(matches!(
         backend.answer(&state, &questions).await,
         Err(DecisionError::Timeout { .. })
     ));
+}
+
+#[test]
+fn the_host_deadline_is_checked_where_the_settings_are_read() {
+    use verona_config::{
+        layer::{Layer, LayerData},
+        schema::Schema,
+    };
+    let resolver = CredentialResolver::with_env(
+        CredentialsConfig::default(),
+        std::collections::BTreeMap::new(),
+        None,
+    )
+    .with_override("subq", "fixture".into());
+    for timeout_ms in [0, 60_001] {
+        let user = LayerData::from_toml(
+            Layer::User,
+            "user.toml",
+            &format!("[decision.subq]\ntimeout_ms={timeout_ms}"),
+        )
+        .unwrap();
+        let config = Config::from_layers(Schema::builtin(), vec![user]).unwrap();
+        let error = SubqBackend::from_config(&config, &resolver).unwrap_err();
+        assert!(matches!(error, SubqError::Config(_)), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains("expected a whole number of milliseconds from 1 to 60000"),
+            "{error}"
+        );
+    }
+    for max_attempts in [0, 4] {
+        let config = SubqConfig {
+            max_attempts,
+            ..SubqConfig::default()
+        };
+        let error = SubqBackend::new(config, "fixture".into()).unwrap_err();
+        assert_eq!(error.to_string(), "expected 1–3 SubQ attempts");
+    }
 }
 
 #[test]
@@ -507,6 +563,7 @@ fn host_only_config_preserves_rules_and_local_backends() {
     let resolver = CredentialResolver::with_env(
         CredentialsConfig::default(),
         std::collections::BTreeMap::new(),
+        None,
     );
     assert!(
         SubqBackend::from_config(&config, &resolver)
@@ -514,9 +571,13 @@ fn host_only_config_preserves_rules_and_local_backends() {
             .is_none()
     );
     let config = Config::from_layers(Schema::builtin(), vec![user, project]).unwrap();
+    let missing = SubqBackend::from_config(&config, &resolver).unwrap_err();
+    assert!(matches!(missing, SubqError::Credential(_)), "{missing:?}");
+    let cause = std::error::Error::source(&missing).expect("the cause of the missing key");
+    assert!(cause.to_string().contains("`subq`"), "{cause}");
     assert!(matches!(
-        SubqBackend::from_config(&config, &resolver),
-        Err(SubqError::Credential)
+        SubqBackend::new(SubqConfig::default(), " ".into()),
+        Err(SubqError::BlankCredential)
     ));
     let resolver = resolver.with_override("subq", "fixture".into());
     let backend = SubqBackend::from_config(&config, &resolver)
@@ -541,6 +602,15 @@ proptest! {
         prop_assert!((answer.probability("yes").unwrap() - value).abs() < 1e-12);
         prop_assert!((answer.probability("no").unwrap() + value - 1.0).abs() < 1e-12);
     }
+
+    // Evaluation ledgers store this estimate, so it keeps the arithmetic,
+    // and therefore the bits, it had as a bare `f64`.
+    #[test]
+    fn the_reference_estimate_keeps_its_bits(input_tokens in any::<u32>()) {
+        let usage = SubqUsage { input_tokens, output_tokens: 0 };
+        let before = f64::from(input_tokens) * 0.04 / 1_000_000.0;
+        prop_assert_eq!(usage.estimated_normal_usd().get().to_bits(), before.to_bits());
+    }
 }
 
 #[tokio::test]
@@ -548,7 +618,7 @@ async fn enforces_request_bounds_before_attempting_and_caps_responses() {
     let (state, questions) = cases().remove(0);
     let server = mock_server().await;
     let backend = fixture_backend(&server.uri(), "local-only".into());
-    let cancel = CancelToken::new();
+    let cancel = CancellationToken::new();
     let empty = backend.answer(&state, &[]).await.unwrap();
     assert_eq!(empty.answers, []);
     let many = vec![questions[0].clone(); 256];
@@ -589,7 +659,7 @@ async fn missing_retry_headers_use_bounded_backoff() {
         .mount(&server)
         .await;
     let obs = backend
-        .evaluate(&state, &questions, &CancelToken::new())
+        .evaluate(&state, &questions, &CancellationToken::new())
         .await;
     assert_eq!(obs.result, Err(SubqFailure::RateLimited));
     assert_eq!(obs.attempts.len(), 2);

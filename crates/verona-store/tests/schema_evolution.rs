@@ -1,6 +1,8 @@
 //! Frozen writer fixtures at the journal, projection and replay interfaces. Owned by #252.
 
-use std::{fs, path::PathBuf, sync::Arc};
+#![cfg(test)]
+
+use std::sync::Arc;
 
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -8,12 +10,12 @@ use verona_model::{
     apply::{AnyEvent, Payload},
     control::{CancellationRequested, CancellationTarget},
     event::{EventKind, JournalEvent, RawEvent},
-    id::{IdGen, Seq, SessionId, SystemIdGen},
+    id::{Seq, SessionId},
     state::SessionState,
 };
 use verona_store::{
     catalog::ModelIndexer,
-    journal::{Journal, NewEvent, UnixMillis},
+    journal::{Journal, NewEvent},
     layout::ProjectStore,
     projections::{Projector, open_read_only, session_events},
     schema::StoreOptions,
@@ -25,34 +27,26 @@ const FORWARD: &str = include_str!("fixtures/journal/forward.jsonl");
 const SESSION: &str = "ses_00000000000070008000000000000001";
 const INVOCATION: &str = "inv_00000000000070008000000000000001";
 
-struct Project(PathBuf);
+/// A project in a temporary directory, removed on drop.
+struct Project(tempfile::TempDir);
 
 impl Project {
     fn new() -> Self {
-        Self(std::env::temp_dir().join(format!(
-            "verona-schema-{}",
-            SystemIdGen.next_id::<SessionId>()
-        )))
+        Self(tempfile::tempdir().expect("create temp dir"))
     }
 
     fn open(&self) -> ProjectStore {
-        ProjectStore::open(&self.0, Arc::new(ModelIndexer)).expect("open fixture project")
-    }
-}
-
-impl Drop for Project {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        ProjectStore::open(self.0.path(), Arc::new(ModelIndexer)).expect("open fixture project")
     }
 }
 
 fn row(line: &str) -> NewEvent {
     let event: RawEvent = serde_json::from_str(line).expect("fixture envelope");
     NewEvent {
-        id: event.id.to_string(),
-        kind: event.kind.as_str().to_owned(),
+        id: event.id,
+        kind: event.kind,
         schema_version: event.schema_version,
-        recorded_at: UnixMillis(event.recorded_at.as_millis()),
+        recorded_at: event.recorded_at,
         payload: line.as_bytes().to_vec(),
     }
 }
@@ -65,7 +59,7 @@ fn restored(fixtures: &[&str]) -> (Vec<AnyEvent>, SessionState) {
         .flat_map(|fixture| fixture.lines().map(row))
         .collect();
     temp.open()
-        .append(SESSION, Seq::ZERO, &rows)
+        .append(&session, Seq::ZERO, &rows)
         .expect("write frozen envelopes");
     let store = temp.open();
     let state = store
@@ -81,7 +75,7 @@ fn restored(fixtures: &[&str]) -> (Vec<AnyEvent>, SessionState) {
     let typed = session_events(&connection, &session).expect("read typed and raw history");
     assert_eq!(SessionState::replay(&typed).expect("cold replay"), state);
     let stored = store
-        .read(SESSION, Seq::ZERO)
+        .read(&session, Seq::ZERO)
         .expect("reread immutable rows");
     assert_eq!(stored.len(), rows.len());
     for (original, persisted) in rows.iter().zip(stored) {

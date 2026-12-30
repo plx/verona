@@ -12,6 +12,8 @@
 {% if git.diff_summary %}
 - Git changes: {{ git.diff_summary }}
 {% endif %}
+{% elif git_unavailable %}
+- Git: the git state of the working directory could not be read
 {% else %}
 - Git: the working directory is not in a git repository
 {% endif %}

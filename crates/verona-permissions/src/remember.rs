@@ -10,7 +10,10 @@ use std::{
 use serde::Deserialize;
 use tempfile::NamedTempFile;
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table};
-use verona_config::{load::project_file, paths::StorageLayout, personal::ProjectIdentity};
+use verona_config::{
+    load::project_file, lock::FileLock, paths::StorageLayout, personal::ProjectIdentity,
+    schema::PERMISSIONS,
+};
 
 use crate::{
     approval::{RememberScope, RememberedRule},
@@ -35,7 +38,7 @@ impl ApprovalFiles {
     #[must_use]
     pub fn new(layout: &StorageLayout, checkout: ProjectIdentity) -> Self {
         Self {
-            user: layout.config_dir().join("config.toml"),
+            user: layout.user_file(),
             personal: layout.personal_file(&checkout),
             checkout,
             profile: None,
@@ -160,7 +163,7 @@ impl ApprovalFiles {
 #[derive(Debug, thiserror::Error)]
 pub enum RememberError {
     /// File access, locking, or atomic replacement failed.
-    #[error("could not update remembered approvals at {path}: {source}")]
+    #[error("could not update remembered approvals at {path}")]
     Io {
         /// Target configuration.
         path: PathBuf,
@@ -183,6 +186,10 @@ pub enum RememberError {
     NoDestination(RememberScope),
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "verona-core's persist_approval runs ApprovalFiles::persist in spawn_blocking"
+)]
 fn write_rule(
     path: &Path,
     rule: &Rule,
@@ -213,6 +220,7 @@ fn write_rule(
         .open(lock_path)
         .map_err(io)?;
     lock.lock().map_err(io)?;
+    let _lock = FileLock::new(lock);
     let (text, permissions) = match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() => (
             fs::read_to_string(path).map_err(io)?,
@@ -277,7 +285,7 @@ fn parse_rules<'a>(
         let table = doc["profiles"][name]
             .as_table_like()
             .ok_or("selected profile must be a table")?;
-        if let Some(permissions) = table.get("permissions")
+        if let Some(permissions) = table.get(PERMISSIONS.name)
             && permissions
                 .as_table_like()
                 .ok_or("profile permissions must be a table")?
@@ -286,6 +294,10 @@ fn parse_rules<'a>(
             destination = Some(name);
         }
     }
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the error is the value itself, and the check above found a table"
+    )]
     let effective = match destination {
         None => doc.clone(),
         Some(name) => doc["profiles"][name]
@@ -324,7 +336,7 @@ fn append(text: &str, rule: &Rule, profile: Option<&str>) -> Result<Option<Strin
         None => doc.as_table_mut(),
     };
     let permissions = target
-        .entry("permissions")
+        .entry(PERMISSIONS.name)
         .or_insert_with(|| Item::Table(Table::new()));
     let inline = permissions.is_inline_table();
     let rules = permissions

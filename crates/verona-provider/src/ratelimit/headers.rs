@@ -1,12 +1,10 @@
 //! Provider quota header formats (#153).
 
-use std::{
-    num::NonZeroU32,
-    time::{Duration, SystemTime},
-};
+use std::{num::NonZeroU32, time::Duration};
 
 use governor::Quota;
 use http::HeaderMap;
+use verona_types::time::Timestamp;
 
 pub(super) const DIMENSIONS: usize = 5;
 
@@ -36,6 +34,10 @@ impl Dimension {
             Self::Project => "project-tokens",
         }
     }
+    #[expect(
+        clippy::expect_used,
+        reason = "a rate of at most u32::MAX per minute gives a period of at least 14 ns, never zero"
+    )]
     pub(super) fn quota(self, rate: NonZeroU32) -> Quota {
         // Round the period upward so integer nanoseconds never raise the rate.
         let period = Duration::from_nanos(60_000_000_000u64.div_ceil(u64::from(rate.get())));
@@ -55,7 +57,9 @@ pub(super) struct Hint {
     pub(super) reset: Option<Duration>,
 }
 
-pub(super) fn hint(dimension: Dimension, headers: &HeaderMap, now: SystemTime) -> Option<Hint> {
+/// The quota `headers` report for `dimension`. A reset given as a time is
+/// measured from `now`; one not after `now` is no wait.
+pub(super) fn hint(dimension: Dimension, headers: &HeaderMap, now: Timestamp) -> Option<Hint> {
     let name = dimension.name();
     let field = |suffix: &str| {
         let anth = format!("anthropic-ratelimit-{name}-{suffix}");
@@ -69,8 +73,7 @@ pub(super) fn hint(dimension: Dimension, headers: &HeaderMap, now: SystemTime) -
     let remaining = field("remaining").and_then(|s| s.parse().ok());
     let reset = field("reset").and_then(|s| {
         s.parse::<jiff::Timestamp>()
-            .and_then(SystemTime::try_from)
-            .map(|t| t.duration_since(now).unwrap_or_default())
+            .map(|t| Timestamp::from_millis(t.as_millisecond()).saturating_duration_since(now))
             .ok()
             .or_else(|| {
                 jiff::fmt::friendly::SpanParser::new()

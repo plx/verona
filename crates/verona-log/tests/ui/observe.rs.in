@@ -1,0 +1,210 @@
+//! First observations in a fresh process with a renamed facade (#1065).
+#![deny(warnings)]
+
+#[path = "support/observer.rs"]
+mod observer;
+
+use std::{collections::BTreeMap, fmt, sync::Mutex};
+
+use __FACADE__::{self as vl, CorrelationInput, CorrelationWriter, Loggable, RenderResult, TestContext};
+use observer::{Capture, Datum, Datum::{Bool, Text, U64}, Observation};
+use tracing::{Level, Subscriber, span::{Attributes, Id, Record}, subscriber};
+use tracing_subscriber::{Layer, layer::{Context, SubscriberExt}, registry, registry::LookupSpan};
+
+const NOTE: &str = "synthetic-private-note";
+const ID: &str = "synthetic-request-id";
+const PARTIAL: &str = "synthetic-failed-input";
+const MASK: &str = "[REDACTED]";
+
+#[derive(Loggable)]
+#[loggable(sensitive, correlate, reason = "Join synthetic retries within the same domain")]
+struct Key<const JOB: bool>(String);
+
+impl<const JOB: bool> CorrelationInput for Key<JOB> {
+    const DOMAIN: &'static str = if JOB { "consumer/job/v1" } else { "consumer/request/v1" };
+
+    fn encode(&self, writer: &mut CorrelationWriter<'_>) -> RenderResult {
+        writer.component(self.0.as_bytes())?;
+        if self.0 == PARTIAL { return Err(fmt::Error); }
+        Ok(())
+    }
+}
+
+#[derive(Loggable)]
+struct Request(Key<false>);
+
+struct Reply {
+    count: u64,
+    note: String,
+}
+
+vl::log_view! {
+    struct Summary<'a>(&'a Reply);
+    fields(r) { count = r.count, note = &r.note }
+}
+
+fn contexts(id: &Request) {
+    let strict = TestContext::strict_with_key([7; 32]);
+    let tag = vl::render(&strict, id);
+    assert_eq!(vl::render(&strict, &id.0), tag);
+    assert!(tag.starts_with("tag:"));
+    for other in [
+        vl::render(&strict, &Key::<true>(ID.into())),
+        vl::render(&TestContext::strict_with_key([8; 32]), id),
+    ] {
+        assert!(other.starts_with("tag:"));
+        assert_ne!(other, tag);
+    }
+    assert_eq!(vl::render(&TestContext::strict(), id), MASK);
+    assert_eq!(vl::render_as!(strict, sensitive!(id)), MASK);
+    let message = |ctx: &vl::Context| {
+        vl::render_message!(ctx, "{note} {id} {masked}", note = NOTE, id, masked = sensitive!(NOTE))
+    };
+    assert_eq!(message(&strict), format!("{MASK} {tag} {MASK}"));
+    #[cfg(all(feature = "development", debug_assertions))]
+    assert_eq!(message(&TestContext::development_with_key([7; 32])), format!("{NOTE} {tag} {MASK}"));
+}
+
+// The same check must reject both raw inputs and a dropped public field.
+fn verify<T: fmt::Debug + PartialEq>(actual: T, expected: T) -> Result<(), &'static str> {
+    let seen = format!("{actual:?}");
+    if [NOTE, ID, PARTIAL].iter().any(|sentinel| seen.contains(sentinel)) {
+        return Err("leak");
+    }
+    if actual != expected { return Err("wrong delivery"); }
+    Ok(())
+}
+
+fn fields<const N: usize>(
+    observation: Observation,
+    target: &str,
+    expected: [(&'static str, Datum); N],
+) -> Result<(), &'static str> {
+    assert_eq!(observation.metadata.target(), target);
+    assert_eq!(*observation.metadata.level(), Level::INFO);
+    verify(observation.fields, BTreeMap::from(expected))
+}
+
+struct Plain(Mutex<Vec<(log::Level, String, String)>>);
+
+impl log::Log for Plain {
+    fn enabled(&self, _: &log::Metadata<'_>) -> bool { true }
+
+    fn log(&self, record: &log::Record<'_>) {
+        self.0.lock().unwrap().push((
+            record.level(), record.target().to_owned(), record.args().to_string()
+        ));
+    }
+
+    fn flush(&self) {}
+}
+
+fn plain(id: &Request, tag: &str) {
+    static LOGGER: Plain = Plain(Mutex::new(Vec::new()));
+    log::set_logger(&LOGGER).unwrap();
+    log::set_max_level(log::LevelFilter::Warn);
+    let mut calls = 0;
+    let mut next = || { calls += 1; 42_u16 };
+    vl::log!(target: "wire", INFO, "{n}", n = next());
+    vl::log!(target: "wire", WARN, "{n}/{n:04X} {id} {note}", n = next(), id, note = NOTE);
+    assert_eq!(calls, 1);
+    log::warn!(target: "wire", "42/002A {tag} {NOTE}");
+    let expected = (log::Level::Warn, "wire".to_owned(), format!("42/002A {tag} {MASK}"));
+    let records = LOGGER.0.lock().unwrap();
+    assert_eq!(records.len(), 2);
+    verify(&records[0], &expected).unwrap();
+    assert_eq!(verify(&records[1], &expected), Err("leak"));
+}
+
+struct Writes(Capture);
+
+impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Writes {
+    fn on_new_span(&self, attrs: &Attributes<'_>, _: &Id, _: Context<'_, S>) {
+        let mut start = Observation { metadata: attrs.metadata(), fields: BTreeMap::new() };
+        attrs.record(&mut start);
+        self.0.push(start);
+    }
+
+    fn on_record(&self, id: &Id, record: &Record<'_>, ctx: Context<'_, S>) {
+        let mut update = Observation { metadata: ctx.metadata(id).unwrap(), fields: BTreeMap::new() };
+        record.record(&mut update);
+        self.0.push(update);
+    }
+}
+
+fn scoped(id: &Request, tag: &str) {
+    let first = Capture::default();
+    let second = Capture::default();
+    let dispatch = registry()
+        .with(first.clone()).with(Writes(first.clone()))
+        .with(second.clone()).with(Writes(second.clone()));
+    let reply = Reply { count: 42, note: NOTE.into() };
+    let mut calls = 0;
+    let (_span, late) = subscriber::with_default(dispatch, || {
+        let work = vl::span!(target: "retry", INFO, "attempt";
+            id, note = &reply.note, count: u64, detail: sensitive!(str), request: Request);
+        vl::event!(target: "retry", INFO, "try {n}/{n:04X} {id}",
+            n = { calls += 1; reply.count }, id;
+            summary = Summary::new(&reply), ok = true, failed = Key::<false>(PARTIAL.into()),
+            mode = public!("tcp", "Only reviewed synthetic transport labels reach this branch"));
+        work
+    });
+    assert_eq!(calls, 1);
+    // All three writes must reach both original observers after the scope ends.
+    late.count.record(&reply.count);
+    late.detail.record(NOTE);
+    late.request.record(id);
+    for capture in [first, second] {
+        let [start, event, count, detail, request] = capture.take();
+        for span in [&start, &count, &detail, &request] {
+            assert_eq!(span.metadata.name(), "attempt");
+        }
+        fields(start, "retry", [("id", Text(tag.into())), ("note", Text(MASK.into()))]).unwrap();
+        fields(event, "retry", [
+            ("message", Text(format!("try 42/002A {tag}"))),
+            ("summary", Text(format!("Summary {{ count: 42, note: {MASK} }}"))),
+            ("ok", Bool(true)), ("failed", Text(MASK.into())), ("mode", Text("tcp".into())),
+        ]).unwrap();
+        fields(count, "retry", [("count", U64(42))]).unwrap();
+        fields(detail, "retry", [("detail", Text(MASK.into()))]).unwrap();
+        fields(request, "retry", [("request", Text(tag.into()))]).unwrap();
+    }
+}
+
+fn main() {
+    let id = Request(Key(ID.into()));
+    contexts(&id);
+    let global = Capture::default();
+    subscriber::set_global_default(registry().with(global.clone())).unwrap();
+    vl::info!(target: "start", "open"; id, ready = true);
+    vl::install_strict().unwrap();
+    let tag = vl::render(vl::current(), &id);
+    assert!(tag.starts_with("tag:"));
+    plain(&id, &tag);
+    scoped(&id, &tag);
+
+    // Synthetic native controls go through the same visitor as the facade.
+    tracing::info!(target: "start", message = "open", id = ID, ready = true);
+    tracing::info!(target: "start", message = "open", id = MASK);
+    let [early, raw, missing] = global.take();
+    let startup = |event| fields(event, "start", [
+        ("message", Text("open".into())), ("id", Text(MASK.into())), ("ready", Bool(true)),
+    ]);
+    startup(early).unwrap();
+    assert_eq!(startup(raw), Err("leak"));
+    assert_eq!(startup(missing), Err("wrong delivery"));
+
+    #[cfg(feature = "fixtures")]
+    {
+        let raw = uuid::Uuid::nil();
+        let session = verona_model::id::SessionId::from_uuid(raw);
+        vl::info!(target: "http", "status {n:04X}", n = http::StatusCode::OK;
+            code = http::StatusCode::OK, session, raw);
+        let [response] = global.take();
+        fields(response, "http", [
+            ("message", Text("status 00C8".into())), ("code", U64(200)),
+            ("session", Text("ses_00000000000000000000000000000000".into())),
+            ("raw", Text("<uuid>".into())),
+        ]).unwrap();
+    }
+}

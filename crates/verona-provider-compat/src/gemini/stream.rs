@@ -1,6 +1,6 @@
 //! Decode native streaming `GenerateContent` responses, one candidate at a time (#158).
 
-use super::{GENERATED_ID, PROVIDER, error, valid_function};
+use super::{GENERATED_ID, error, valid_function};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -13,6 +13,7 @@ use verona_provider::{
     event::{Delta, ProviderEvent, RawEvent, StopReason, Usage},
     sse::{SseDecoder, SseEvent},
 };
+use verona_types::{BilledTokens, BlockIndex, GOOGLE_NAMESPACE, ModelId, ProviderRequestId};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -93,42 +94,43 @@ impl Tokens {
         Usage {
             input_tokens: self
                 .prompt
-                .map(|n| n.saturating_sub(self.cached.unwrap_or_default())),
-            cache_read_tokens: self.cached,
+                .map(|n| BilledTokens::new(n.saturating_sub(self.cached.unwrap_or_default()))),
+            cache_read_tokens: self.cached.map(BilledTokens::new),
             // A hard token cap can end generation while thinking, before
             // Google reports any candidate tokens. These are still billed.
             output_tokens: self
                 .candidates
                 .map(|n| n.saturating_add(self.thoughts.unwrap_or_default()))
-                .or(self.thoughts),
-            reasoning_tokens: self.thoughts,
+                .or(self.thoughts)
+                .map(BilledTokens::new),
+            reasoning_tokens: self.thoughts.map(BilledTokens::new),
             ..Usage::default()
         }
     }
 }
 
 pub(super) struct Decoder {
-    request_id: Option<String>,
-    model: String,
+    request_id: Option<ProviderRequestId>,
+    model: ModelId,
     request_hash: blake3::Hash,
     calls: BTreeSet<String>,
     tokens: Tokens,
-    next: usize,
-    text: Option<usize>,
+    next: BlockIndex,
+    text: Option<BlockIndex>,
     visible: bool,
     started: bool,
     done: bool,
 }
 
 impl Decoder {
-    pub(super) fn new(request: &LoweredRequest, request_id: Option<String>) -> Self {
+    pub(super) fn new(request: &LoweredRequest, request_id: Option<ProviderRequestId>) -> Self {
         Self {
             request_id,
-            model: request.model.as_str().to_owned(),
+            model: request.model.clone(),
             request_hash: blake3::hash(&request.body),
             calls: BTreeSet::new(),
             tokens: Tokens::default(),
-            next: 0,
+            next: BlockIndex::FIRST,
             text: None,
             visible: false,
             started: false,
@@ -137,17 +139,20 @@ impl Decoder {
     }
 
     fn broken(&self, reason: &'static str) -> ProviderError {
-        ProviderError::Network(ErrorDetail {
-            request_id: self.request_id.clone(),
-            ..ErrorDetail::new(reason)
-        })
+        ProviderError::malformed_stream(reason, self.request_id.clone())
     }
 
-    fn start(&mut self, block: ContentBlock, events: &mut Vec<ProviderEvent>) -> usize {
+    fn start(
+        &mut self,
+        block: ContentBlock,
+        events: &mut Vec<ProviderEvent>,
+    ) -> Result<BlockIndex, ProviderError> {
         let index = self.next;
-        self.next += 1;
+        self.next = index
+            .checked_next()
+            .ok_or_else(|| self.broken("too many Gemini blocks"))?;
         events.push(ProviderEvent::BlockStart { index, block });
-        index
+        Ok(index)
     }
 
     fn close_text(&mut self, events: &mut Vec<ProviderEvent>) {
@@ -162,19 +167,23 @@ impl Decoder {
         signature: Option<String>,
         metadata: Value,
         events: &mut Vec<ProviderEvent>,
-    ) {
+    ) -> Result<(), ProviderError> {
         let block = ReasoningBlock {
             text,
             signature,
             native: Some(NativePayload {
-                provider: PROVIDER.into(),
+                provider: GOOGLE_NAMESPACE.clone(),
                 value: metadata,
             }),
-            binding: Some(ProviderBinding::model(PROVIDER, &self.model)),
+            binding: Some(ProviderBinding::model(
+                GOOGLE_NAMESPACE.clone(),
+                self.model.clone(),
+            )),
             ..ReasoningBlock::default()
         };
-        let index = self.start(block.into(), events);
+        let index = self.start(block.into(), events)?;
         events.push(ProviderEvent::BlockStop { index });
+        Ok(())
     }
 
     fn call(
@@ -205,10 +214,10 @@ impl Decoder {
         let metadata = signature
             .as_ref()
             .map(|_| super::signed_part(super::function_call(&call)));
-        let index = self.start(call.into(), events);
+        let index = self.start(call.into(), events)?;
         events.push(ProviderEvent::BlockStop { index });
         if let Some(metadata) = metadata {
-            self.thought(String::new(), signature, metadata, events);
+            self.thought(String::new(), signature, metadata, events)?;
         }
         Ok(())
     }
@@ -216,7 +225,7 @@ impl Decoder {
     fn part(&mut self, part: Part, events: &mut Vec<ProviderEvent>) -> Result<(), ProviderError> {
         if let Some(data) = part.metadata {
             events.push(ProviderEvent::Passthrough(RawEvent {
-                provider: PROVIDER.into(),
+                provider: GOOGLE_NAMESPACE.clone(),
                 event_type: Some("partMetadata".into()),
                 data,
             }));
@@ -234,8 +243,7 @@ impl Decoder {
                 } else {
                     json!({"kind":"thought"})
                 };
-                self.thought(text, signature, metadata, events);
-                Ok(())
+                self.thought(text, signature, metadata, events)
             }
             (Some(text), None, false) => {
                 // Unsigned SSE fragments form one visible block. A signed
@@ -253,9 +261,10 @@ impl Decoder {
                 });
                 if !empty {
                     self.visible = true;
-                    let index = self
-                        .text
-                        .unwrap_or_else(|| self.start(ContentBlock::text(""), events));
+                    let index = match self.text {
+                        Some(index) => index,
+                        None => self.start(ContentBlock::text(""), events)?,
+                    };
                     self.text = Some(index);
                     events.push(ProviderEvent::BlockDelta {
                         index,
@@ -264,7 +273,7 @@ impl Decoder {
                 }
                 if let Some(metadata) = metadata {
                     self.close_text(events);
-                    self.thought(String::new(), signature, metadata, events);
+                    self.thought(String::new(), signature, metadata, events)?;
                 }
                 Ok(())
             }
@@ -273,7 +282,7 @@ impl Decoder {
     }
 
     fn stop(&mut self, reason: &str, events: &mut Vec<ProviderEvent>) -> Result<(), ProviderError> {
-        if let Some(error) = error::terminal(reason, self.request_id.as_deref()) {
+        if let Some(error) = error::terminal(reason, self.request_id.as_ref()) {
             return Err(error);
         }
         self.close_text(events);
@@ -305,15 +314,14 @@ impl Decoder {
 
 impl SseDecoder for Decoder {
     fn decode(&mut self, frame: &SseEvent) -> Result<Vec<ProviderEvent>, ProviderError> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "serde's error can quote the model's answer"
+        )]
         let chunk: Chunk = serde_json::from_str(&frame.data)
             .map_err(|_| self.broken("malformed Gemini stream frame"))?;
         if let Some(payload) = chunk.error {
-            return Err(error::response(
-                &payload,
-                None,
-                self.request_id.clone(),
-                None,
-            ));
+            return Err(error::response(&payload, None, self.request_id.clone()));
         }
         if chunk.candidates.len() > 1 {
             return Err(self.broken("multiple Gemini candidates"));
@@ -323,7 +331,7 @@ impl SseDecoder for Decoder {
             self.started = true;
             events.push(ProviderEvent::ResponseStart {
                 response_id: chunk.response_id,
-                model: chunk.model_version,
+                model: chunk.model_version.map(ModelId::from),
             });
         }
         let mut finish = None;
@@ -351,8 +359,12 @@ impl SseDecoder for Decoder {
             finish = Some("SAFETY".into());
         } else if chunk.usage_metadata.is_none() {
             events.push(ProviderEvent::Passthrough(RawEvent {
-                provider: PROVIDER.into(),
+                provider: GOOGLE_NAMESPACE.clone(),
                 event_type: Some(frame.event.clone()),
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "serde's error can quote the model's answer"
+                )]
                 data: serde_json::from_str(&frame.data)
                     .map_err(|_| self.broken("invalid Gemini event"))?,
             }));
@@ -374,11 +386,96 @@ impl SseDecoder for Decoder {
         if self.done {
             Ok(())
         } else {
-            Err(self.broken("Gemini stream ended before finishReason"))
+            Err(ProviderError::Network {
+                detail: ErrorDetail {
+                    request_id: self.request_id.clone(),
+                    ..ErrorDetail::new("Gemini stream ended before finishReason")
+                },
+                should_retry: None,
+            })
         }
     }
 
     fn sequence_error(&self, _: EventSequenceError) -> ProviderError {
         self.broken("invalid Gemini event sequence")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use verona_provider::adapter::{AdapterInfo, SourceMap};
+
+    fn thought(text: &str) -> SseEvent {
+        let part = json!({"text": text, "thought": true});
+        SseEvent {
+            event: "message".into(),
+            data: json!({"candidates": [{"content": {"role": "model", "parts": [part]}}]})
+                .to_string(),
+            id: String::new(),
+        }
+    }
+
+    fn decoder(request_id: Option<ProviderRequestId>) -> Decoder {
+        let frozen = LoweredRequest::new(
+            AdapterInfo::new(verona_types::GOOGLE_ADAPTER.clone(), "test"),
+            ModelId::new("gemini-4-carbon"),
+            b"{}".as_slice(),
+            SourceMap::new(),
+        );
+        Decoder::new(&frozen, request_id)
+    }
+
+    #[test]
+    fn a_broken_stream_is_malformed_and_a_cut_short_one_is_a_network_error() {
+        let id = || Some(ProviderRequestId::new("request"));
+        for (data, message) in [
+            ("{", "malformed Gemini stream frame"),
+            (
+                r#"{"candidates":[{"index":1}]}"#,
+                "unexpected Gemini candidate index",
+            ),
+            (
+                r#"{"candidates":[{"finishReason":"STOP"}]}"#,
+                "Gemini candidate has no visible answer",
+            ),
+        ] {
+            let frame = SseEvent {
+                data: data.into(),
+                ..thought("")
+            };
+            assert_eq!(
+                decoder(id()).decode(&frame),
+                Err(ProviderError::malformed_stream(message, id()))
+            );
+        }
+        assert_eq!(
+            decoder(id()).finish(),
+            Err(ProviderError::Network {
+                detail: ErrorDetail {
+                    request_id: id(),
+                    ..ErrorDetail::new("Gemini stream ended before finishReason")
+                },
+                should_retry: None
+            })
+        );
+    }
+
+    #[test]
+    fn a_block_past_the_last_block_index_fails_the_stream() {
+        let mut decoder = decoder(None);
+        decoder.next = BlockIndex::new(u32::MAX - 1);
+        let events = decoder.decode(&thought("a")).expect("a valid chunk");
+        assert!(events.iter().any(|event| matches!(
+            event,
+            ProviderEvent::BlockStart { index, .. } if *index == BlockIndex::new(u32::MAX - 1)
+        )));
+        let error = decoder
+            .decode(&thought("b"))
+            .expect_err("no block index is left");
+        assert_eq!(
+            error.detail().map(|detail| detail.message.as_str()),
+            Some("too many Gemini blocks")
+        );
     }
 }

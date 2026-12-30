@@ -6,24 +6,25 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use async_trait::async_trait;
-use futures::StreamExt;
 use serde::{Deserialize, Deserializer, de::IgnoredAny};
 use tokio::time::{Instant, timeout_at};
-use verona_config::load::Config;
-use verona_credentials::{
-    resolve::{CredentialResolver, EnvSource},
-    secret::{ApiKey, ExposeSecret},
-};
+use verona_config::load::{Config, ConfigError};
+use verona_credentials::resolve::{CredentialError, CredentialResolver, EnvSource};
 use verona_provider::{
-    adapter::{Credentials, Secret},
-    http::{HttpClient, HttpConfig, HttpError},
-    ratelimit::TokenBudget,
+    adapter::Credentials,
+    http::{BodyError, HttpClient, HttpConfig, HttpError},
+    ratelimit::{QuotaScope, TokenBudget},
+};
+use verona_types::{
+    Millis, Usd,
+    error::ErrorChain,
+    secret::{ExposeSecret, Secret},
 };
 
 use crate::{
     answer::DecisionAnswer,
     backend::{DecisionBackend, DecisionError, DecisionResponse, DecisionUsage},
-    local::DecisionSection,
+    local::host_section,
     question::{DecisionQuestion, DecisionState, QuestionKind},
     system_one::{self, unique},
 };
@@ -41,12 +42,27 @@ const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 #[serde(default, deny_unknown_fields)]
 pub struct JevConfig {
     /// Deadline for one whole batch in milliseconds (1–60,000).
-    pub timeout_ms: u64,
+    pub timeout_ms: Millis<1, 60_000>,
 }
 
 impl Default for JevConfig {
     fn default() -> Self {
-        Self { timeout_ms: 15_000 }
+        Self {
+            timeout_ms: const { Millis::new(15_000).expect("15 seconds is in range") },
+        }
+    }
+}
+
+impl JevConfig {
+    /// The `[decision.jev]` settings, when a host layer supplies them. This
+    /// resolves no credential, so an offline check can call it too.
+    ///
+    /// # Errors
+    ///
+    /// Reports an unknown key or a value of the wrong type.
+    pub fn from_config(config: &Config) -> Result<Option<Self>, ConfigError> {
+        let section = host_section::<IgnoredAny, Self>(config)?;
+        Ok(section.and_then(|section| section.jev))
     }
 }
 
@@ -55,16 +71,17 @@ impl Default for JevConfig {
 pub enum JevError {
     /// Invalid settings.
     #[error(transparent)]
-    Config(#[from] verona_config::load::ConfigError),
-    /// Timeout outside the supported range.
-    #[error("expected a Jev timeout of 1–60000 ms")]
-    Timeout,
-    /// The host supplied no usable OpenRouter key.
+    Config(#[from] ConfigError),
+    /// The host supplied a blank OpenRouter key.
+    #[error("the OpenRouter credential is blank")]
+    BlankCredential,
+    /// The OpenRouter key could not be resolved. The cause can name the path
+    /// of a key file or a helper, which a client must not get.
     #[error("OpenRouter credential unavailable")]
-    Credential,
+    Credential(#[source] CredentialError),
     /// The shared HTTP transport could not be built.
     #[error("could not build the Jev HTTP client")]
-    Http,
+    Http(#[source] HttpError),
 }
 
 /// A Jev client pinned to the OpenRouter Decisions endpoint.
@@ -75,7 +92,7 @@ pub enum JevError {
 pub struct JevBackend {
     http: HttpClient,
     endpoint: String,
-    key: ApiKey,
+    key: Secret,
     timeout: Duration,
 }
 
@@ -84,24 +101,21 @@ impl JevBackend {
     ///
     /// # Errors
     ///
-    /// Rejects a blank key, unsupported deadline or transport setup failure.
-    pub fn new(config: JevConfig, key: ApiKey) -> Result<Self, JevError> {
-        if !(1..=60_000).contains(&config.timeout_ms) {
-            return Err(JevError::Timeout);
-        }
+    /// Rejects a blank key or a transport setup failure.
+    pub fn new(config: JevConfig, key: Secret) -> Result<Self, JevError> {
         if key.is_blank() {
-            return Err(JevError::Credential);
+            return Err(JevError::BlankCredential);
         }
         let http = HttpClient::single_request(HttpConfig {
             max_error_body_bytes: 0,
             ..HttpConfig::default()
         })
-        .map_err(|_| JevError::Http)?;
+        .map_err(JevError::Http)?;
         Ok(Self {
             http,
             endpoint: ENDPOINT.into(),
             key,
-            timeout: Duration::from_millis(config.timeout_ms),
+            timeout: config.timeout_ms.duration(),
         })
     }
 
@@ -112,9 +126,9 @@ impl JevBackend {
     /// Returns an error if the replay transport cannot be constructed.
     #[cfg(feature = "replay")]
     pub fn for_replay(port: u16) -> Result<Self, JevError> {
-        let mut client = Self::new(JevConfig::default(), ApiKey::new("replay-only"))?;
+        let mut client = Self::new(JevConfig::default(), Secret::new("replay-only"))?;
         (client.http, client.endpoint) =
-            crate::system_one::replay(ENDPOINT, port).map_err(|_| JevError::Http)?;
+            system_one::replay(ENDPOINT, port).map_err(JevError::Http)?;
         Ok(client)
     }
 
@@ -128,27 +142,18 @@ impl JevBackend {
         config: &Config,
         credentials: &CredentialResolver<E>,
     ) -> Result<Option<Self>, JevError> {
-        let section = config
-            .host_settings()?
-            .section::<DecisionSection<IgnoredAny, IgnoredAny, JevConfig>>("decision")?;
-        let Some(settings) = section.and_then(|s| s.jev) else {
+        let Some(settings) = JevConfig::from_config(config)? else {
             return Ok(None);
         };
         let key = credentials
-            .resolve("openrouter")
-            .map_err(|_| JevError::Credential)?
+            .resolve(&"openrouter".into())
+            .map_err(JevError::Credential)?
             .key;
         Self::new(settings, key).map(Some)
     }
 
     async fn send(&self, body: Vec<u8>) -> Result<Vec<u8>, DecisionError> {
-        let budget = TokenBudget {
-            input: u64::try_from(body.len())
-                .unwrap_or(u64::MAX)
-                .div_ceil(verona_tokens::heuristic::DEFAULT_BYTES_PER_TOKEN.get()),
-            // Same admission allowance as uncapped model requests.
-            output: 1024,
-        };
+        let budget = TokenBudget::for_body(&body, None);
         let key = self.key.expose_secret();
         let request = self
             .http
@@ -157,8 +162,13 @@ impl JevBackend {
             .header("content-type", "application/json")
             .body(body)
             .build()
-            .map_err(|_| DecisionError::Unavailable {
-                message: "could not build Jev request".into(),
+            .map_err(|error| DecisionError::Unavailable {
+                // A key that cannot be a header ends up here. The cause says
+                // so and never quotes it.
+                message: format!(
+                    "could not build Jev request: {}",
+                    ErrorChain::new(&error.without_url())
+                ),
             })?;
         let started = Instant::now();
         let transport = |error: HttpError| match error {
@@ -181,22 +191,21 @@ impl JevBackend {
             .http
             .execute_model(
                 request,
-                "openrouter",
-                Credentials::ApiKey(Secret::new(key)),
+                QuotaScope::new("openrouter"),
+                Credentials::ApiKey(self.key.clone()),
                 budget,
             )
             .await
             .map_err(transport)?;
-        let mut stream = response.into_byte_stream();
-        let mut bytes = Vec::new();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(transport)?;
-            if chunk.len() > MAX_RESPONSE_BYTES - bytes.len() {
-                return Err(invalid());
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        Ok(bytes)
+        let bytes =
+            response
+                .bytes_limited(MAX_RESPONSE_BYTES)
+                .await
+                .map_err(|error| match error {
+                    BodyError::TooLarge { .. } => invalid(),
+                    BodyError::Read(error) => transport(error),
+                })?;
+        Ok(bytes.into())
     }
 }
 
@@ -229,12 +238,16 @@ impl DecisionBackend for JevBackend {
         }
         let body = system_one::request(MODEL, state, questions).ok_or_else(|| {
             DecisionError::Unsupported {
-                message: "Jev request exceeds 32 MiB".into(),
+                message: format!("Jev request exceeds {}", system_one::MAX_REQUEST_BYTES),
             }
         })?;
         if Instant::now() >= deadline {
             return Err(timeout());
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a timeout's error says only that it passed, which Timeout says with its length"
+        )]
         let bytes = timeout_at(deadline, self.send(body))
             .await
             .map_err(|_| timeout())??;
@@ -261,6 +274,8 @@ struct Response {
     usage: Usage,
 }
 
+/// OpenRouter's usage report. The cost stays an `f64` on the wire and
+/// becomes a [`Usd`] in [`decode`].
 #[derive(Deserialize)]
 struct Usage {
     cost: f64,
@@ -319,11 +334,10 @@ fn decode(bytes: &[u8], questions: &[DecisionQuestion]) -> Option<DecisionRespon
         response.model.as_str(),
         MODEL | "typesafe/jev-1.14-20261014"
     ) || response.answers.len() != questions.len()
-        || !response.usage.cost.is_finite()
-        || response.usage.cost < 0.0
     {
         return None;
     }
+    let cost = Usd::new(response.usage.cost)?;
     let answers = questions
         .iter()
         .enumerate()
@@ -332,7 +346,7 @@ fn decode(bytes: &[u8], questions: &[DecisionQuestion]) -> Option<DecisionRespon
     Some(DecisionResponse {
         answers,
         usage: DecisionUsage {
-            cost_usd: Some(response.usage.cost),
+            cost_usd: Some(cost),
             latency: Duration::ZERO,
         },
     })

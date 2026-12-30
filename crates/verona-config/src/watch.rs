@@ -9,12 +9,14 @@
 //! ```no_run
 //! use verona_config::{load::Loader, watch::ConfigWatcher};
 //!
-//! let mut watch = ConfigWatcher::new(Loader::new().project_root("."))?;
+//! # fn watch(root: &verona_types::ConfigRoot) -> Result<(), verona_config::load::ConfigError> {
+//! let mut watch = ConfigWatcher::new(Loader::new().project_root(root))?;
 //! let change = watch.wait_for_change()?;
 //! for key in change.keys {
 //!     println!("changed {key}");
 //! }
-//! # Ok::<(), verona_config::load::ConfigError>(())
+//! # Ok(())
+//! # }
 //! ```
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,6 +28,7 @@ use toml::Value;
 
 use crate::layer::{KeyPath, Layer, LayerData, read_text};
 use crate::load::{Config, ConfigError, Loader};
+use verona_types::error::ErrorChain;
 
 /// A single observed update to values in the selected configuration layers.
 /// The sorted paths identify added, removed and changed leaves. The new
@@ -125,7 +128,7 @@ impl ConfigWatcher {
     }
 
     fn failure(&mut self, error: ConfigError) -> Result<Option<ConfigChange>, ConfigError> {
-        let detail = error.to_string();
+        let detail = ErrorChain::new(&error).to_string();
         if self.last_error.as_ref() == Some(&detail) {
             return Ok(None);
         }
@@ -151,7 +154,9 @@ impl ConfigWatcher {
             let next = read(&self.files);
             let stable = match (&previous, &next) {
                 (Ok(a), Ok(b)) => a == b,
-                (Err(a), Err(b)) => a.to_string() == b.to_string(),
+                (Err(a), Err(b)) => {
+                    ErrorChain::new(a).to_string() == ErrorChain::new(b).to_string()
+                }
                 _ => false,
             };
             if stable && let Some(event) = self.observe(previous)? {
@@ -165,7 +170,10 @@ impl ConfigWatcher {
 type Snapshot = Result<Vec<Option<String>>, ConfigError>;
 
 fn read(files: &[(Layer, PathBuf)]) -> Snapshot {
-    files.iter().map(|(_, path)| read_text(path)).collect()
+    files
+        .iter()
+        .map(|(layer, path)| read_text(*layer, path))
+        .collect()
 }
 
 fn load(
@@ -276,7 +284,8 @@ mod tests {
 
     #[test]
     fn blocking_watch_waits_for_the_completed_in_place_edit() {
-        let path = std::env::temp_dir().join(format!("verona-watch-{}.toml", std::process::id()));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
         fs::write(&path, "[profiles.fast.sample]\nlimit=10").unwrap();
         let mut watcher =
             ConfigWatcher::new(Loader::new().user_file(&path).profile("fast")).unwrap();

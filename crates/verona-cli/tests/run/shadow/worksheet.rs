@@ -24,7 +24,7 @@ pub(super) async fn exercise(fixture: &Fixture, dataset: &Value) {
         })
     );
     let save = |data: &Value| {
-        std::fs::write(fixture.0.join("answers"), data.to_string()).expect("save review");
+        std::fs::write(fixture.root.join("answers"), data.to_string()).expect("save review");
     };
     let run = || {
         let mut cmd = replay_command(fixture);
@@ -82,7 +82,7 @@ pub(super) async fn exercise(fixture: &Fixture, dataset: &Value) {
         ("answers", &sheet),
     ] {
         assert_eq!(
-            std::fs::read(fixture.0.join(name)).expect("source file"),
+            std::fs::read(fixture.root.join(name)).expect("source file"),
             value.to_string().as_bytes()
         );
     }
@@ -100,7 +100,7 @@ async fn rejected(cmd: &mut Command) {
 
 async fn check_failures(fixture: &Fixture, sheet: Value, dataset: &Value) {
     let save = |name: &str, value: &Value| {
-        std::fs::write(fixture.0.join(name), value.to_string()).expect("save edited fixture");
+        std::fs::write(fixture.root.join(name), value.to_string()).expect("save edited fixture");
     };
     let run = || {
         let mut cmd = replay_command(fixture);

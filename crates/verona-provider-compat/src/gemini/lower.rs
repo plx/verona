@@ -2,21 +2,39 @@
 
 mod content;
 
-use super::PROVIDER;
 use serde_json::{Value, json};
+use verona_catalog::model::MediaInputs;
 use verona_provider::{
     adapter::{AdapterInfo, Change, LoweredRequest, SourceMap, Transformation},
     error::LowerError,
     request::{
-        CanonicalRequest, ReasoningControls, ReasoningEffort, ReasoningSummary, SourceRef,
-        ToolChoice, ToolSpec,
+        CanonicalRequest, ReasoningControls, ReasoningSummary, RequestSourceRef, ToolChoice,
+        ToolSpec,
     },
 };
+use verona_types::GOOGLE_NAMESPACE;
+use verona_types::{BilledTokens, ReasoningEffort};
 
 fn unsupported(what: &'static str) -> LowerError {
     LowerError::Unsupported {
         what: what.to_owned(),
     }
+}
+
+/// Narrows a token count to the 32-bit signed integer that the Gemini API
+/// declares for `field`. A count that does not fit is refused, never truncated
+/// (#969).
+fn narrow(field: &'static str, tokens: BilledTokens) -> Result<i32, LowerError> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the conversion error says only that the count does not fit, which this error says with the count and the field"
+    )]
+    i32::try_from(tokens.get()).map_err(|_| LowerError::Unsupported {
+        what: format!(
+            "{field} of {tokens} tokens, above the API's limit of {}",
+            i32::MAX
+        ),
+    })
 }
 
 pub(super) fn reasoning_supported(model: &str) -> bool {
@@ -41,7 +59,7 @@ fn thinking(model: &str, controls: &ReasoningControls) -> Result<Value, LowerErr
                 "Gemini thinking budget requires a 2.5 model without a level",
             ));
         }
-        config["thinkingBudget"] = budget.into();
+        config["thinkingBudget"] = narrow("thinkingBudget", budget)?.into();
     }
     if let Some(level) = controls.effort {
         if model.starts_with("gemini-2.5-") {
@@ -65,10 +83,10 @@ fn thinking(model: &str, controls: &ReasoningControls) -> Result<Value, LowerErr
 fn generation(request: &CanonicalRequest) -> Result<Value, LowerError> {
     let mut options = json!({});
     if let Some(max) = request.output.max_output_tokens {
-        if max == 0 {
+        if max == BilledTokens::ZERO {
             return Err(unsupported("zero Gemini output token limit"));
         }
-        options["maxOutputTokens"] = max.into();
+        options["maxOutputTokens"] = narrow("maxOutputTokens", max)?.into();
     }
     if !request.output.stop_sequences.is_empty() {
         options["stopSequences"] = json!(request.output.stop_sequences);
@@ -90,7 +108,7 @@ struct Evidence {
 }
 
 impl Evidence {
-    fn note(&mut self, source: &SourceRef, block: Option<usize>, change: Change) {
+    fn note(&mut self, source: &RequestSourceRef, block: Option<usize>, change: Change) {
         self.changes.push(Transformation {
             source: source.clone(),
             block,
@@ -98,7 +116,7 @@ impl Evidence {
         });
     }
 
-    fn cache(&mut self, source: &SourceRef, marked: bool) {
+    fn cache(&mut self, source: &RequestSourceRef, marked: bool) {
         if marked {
             self.note(
                 source,
@@ -163,6 +181,7 @@ fn tools(
 pub(super) fn lower(
     adapter: AdapterInfo,
     request: &CanonicalRequest,
+    media: Option<MediaInputs>,
 ) -> Result<LoweredRequest, LowerError> {
     request.validate()?;
     if !super::valid_model(request.model.as_str()) {
@@ -170,7 +189,7 @@ pub(super) fn lower(
     }
     if request
         .extras
-        .get(PROVIDER)
+        .get(&*GOOGLE_NAMESPACE)
         .is_some_and(|fields| !fields.is_empty())
     {
         return Err(unsupported("extra Gemini request fields"));
@@ -191,7 +210,7 @@ pub(super) fn lower(
         body["systemInstruction"] = json!({"parts":system});
     }
     tools(request, &mut body, &mut evidence)?;
-    body["contents"] = content::contents(request, &mut evidence)?;
+    body["contents"] = content::contents(request, &mut evidence, media)?;
     let options = generation(request)?;
     if options != json!({}) {
         body["generationConfig"] = options;

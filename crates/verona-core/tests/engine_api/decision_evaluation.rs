@@ -33,7 +33,7 @@ async fn closing_a_command_folds_the_conversation_and_ends_its_grant() {
         .with_commands(registry(&[("note", source)]))
         .interactive_approvals()
         .build();
-    let handle = engine.open(start()).unwrap();
+    let handle = engine.open(start()).await.unwrap();
     handle
         .submit(invoke(&handle, "note/1", "note", &["change"]))
         .await
@@ -50,7 +50,7 @@ async fn closing_a_command_folds_the_conversation_and_ends_its_grant() {
     })
     .await
     .unwrap();
-    let state = handle.reader().state().unwrap();
+    let state = replayed(&handle).await;
     let attempt = state.attempts.attempts().next().unwrap().id;
     let grant = state.grants.active().next().unwrap();
     assert!(grant.ends_with(attempt));
@@ -68,7 +68,7 @@ async fn closing_a_command_folds_the_conversation_and_ends_its_grant() {
         .unwrap()
         .unwrap();
     provider.assert_finished();
-    let after = handle.reader().state().unwrap();
+    let after = replayed(&handle).await;
     assert!(after.context.is_closed(attempt));
     assert!(after.grants.get(grant.id).is_none());
     assert!(after.grants.ended(grant.id).is_some());
@@ -89,5 +89,5 @@ async fn closing_a_command_folds_the_conversation_and_ends_its_grant() {
         policy.compose(&folded, &[]).unwrap().route,
         Some(Route::AskHuman)
     );
-    assert!(!fixture.0.join("effects").exists());
+    assert!(!fixture.root.join("effects").exists());
 }

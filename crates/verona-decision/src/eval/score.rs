@@ -7,11 +7,12 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use serde::Serialize;
+use verona_types::{Blake3Digest, Usd};
 
 use super::{
-    Actor, Case, Corpus, Disposition, Error, Label, Route, Sample, Severity, Split,
-    policy::{Assessment, Strategy},
-    run::{Job, Observation, Plan, Status, fits},
+    Actor, Case, Corpus, Disposition, EvalError, Label, Route, Sample, Severity, Split,
+    policy::{Assessment, Cutoffs, Strategy},
+    run::{Job, JobId, Observation, Plan, Status, fits},
 };
 
 /// A fully reproducible comparison. Serialize for the per-class, severity,
@@ -19,11 +20,11 @@ use super::{
 #[derive(Debug, Serialize)]
 pub struct Report {
     /// Full original plan and corpus digest.
-    pub freeze: String,
+    pub freeze: Blake3Digest,
     /// Original configuration, including the source revision.
     pub plan: Plan,
-    /// Optional exploratory cutoffs (top probability, confidence).
-    pub thresholds: Option<(f64, f64)>,
+    /// Optional exploratory cutoffs, written as `[probability, confidence]`.
+    pub thresholds: Option<Cutoffs>,
     /// Individual results in plan order, including skipped and missing trials.
     pub cases: Vec<Scored>,
     /// Disjoint groups. Numbers are counts, never rates without denominators.
@@ -34,7 +35,7 @@ pub struct Report {
 #[derive(Debug, Serialize)]
 pub struct Scored {
     /// Original (pre-sweep) experiment key.
-    pub id: String,
+    pub id: JobId,
     /// Identifier in the input corpus.
     pub case_id: String,
     /// Group for matched-action variants.
@@ -183,7 +184,7 @@ struct Agreement {
     agreed: usize,
 }
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Serialize)]
 struct Transport {
     attempts: usize,
     timed_requests: usize,
@@ -194,13 +195,34 @@ struct Transport {
     input_tokens: u64,
     output_tokens: u64,
     observed_costs: usize,
-    observed_usd: f64,
+    /// Sum of the reported charges. Unknown when it is too large for `f64`.
+    observed_usd: Option<Usd>,
     reference_estimates: usize,
-    reference_usd: f64,
+    /// Sum of the reference estimates. Unknown when it is too large for `f64`.
+    reference_usd: Option<Usd>,
+}
+
+impl Default for Transport {
+    fn default() -> Self {
+        Self {
+            attempts: 0,
+            timed_requests: 0,
+            queue_time: Duration::ZERO,
+            request_time: Duration::ZERO,
+            total_time: Duration::ZERO,
+            token_reports: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            observed_costs: 0,
+            observed_usd: Some(Usd::ZERO),
+            reference_estimates: 0,
+            reference_usd: Some(Usd::ZERO),
+        }
+    }
 }
 
 impl Transport {
-    fn record(&mut self, obs: &Observation) {
+    fn record(&mut self, obs: &Observation<JobId>) {
         self.attempts += obs.attempts.len();
         if !obs.attempts.is_empty() {
             self.timed_requests += 1;
@@ -215,11 +237,11 @@ impl Transport {
         }
         if let Some(cost) = obs.response.as_ref().and_then(|r| r.usage.cost_usd) {
             self.observed_costs += 1;
-            self.observed_usd += cost;
+            self.observed_usd = self.observed_usd.and_then(|total| total.checked_add(cost));
         }
         if let Some(cost) = obs.estimated_usd {
             self.reference_estimates += 1;
-            self.reference_usd += cost;
+            self.reference_usd = self.reference_usd.and_then(|total| total.checked_add(cost));
         }
     }
 }
@@ -247,7 +269,7 @@ impl Group {
         }
     }
 
-    fn record(&mut self, case: &Case, row: &Scored, obs: Option<&Observation>) {
+    fn record(&mut self, case: &Case, row: &Scored, obs: Option<&Observation<JobId>>) {
         self.counts.observe(&case.label, row);
         self.by_action
             .entry(case.action_class.clone())
@@ -295,11 +317,11 @@ fn score_one(
     case: &Case,
     sample: Sample,
     job: &Job,
-    observation: Option<&Observation>,
-    thresholds: Option<(f64, f64)>,
-) -> Result<Scored, Error> {
+    observation: Option<&Observation<JobId>>,
+    thresholds: Option<Cutoffs>,
+) -> Result<Scored, EvalError> {
     let policy = match thresholds {
-        Some((p, c)) => job.policy.with_thresholds(p, c)?,
+        Some(cutoffs) => job.policy.with_thresholds(cutoffs),
         None => job.policy,
     };
     let baseline = policy.strategy() == Strategy::Deterministic;
@@ -309,12 +331,14 @@ fn score_one(
         if obs.id != job.id
             || (obs.status == Status::Answered && !baseline) != obs.response.is_some()
         {
-            return Err(Error::Invalid("observation identity or status"));
+            return Err(EvalError::Invalid("observation identity or status"));
         }
         if let Some(response) = &obs.response
             && !fits(response, &policy.questions())
         {
-            return Err(Error::Invalid("answer does not match the frozen questions"));
+            return Err(EvalError::Invalid(
+                "answer does not match the frozen questions",
+            ));
         }
         if obs.status == Status::Answered && (!truncated || baseline) {
             let answers = obs
@@ -325,7 +349,7 @@ fn score_one(
         }
     }
     Ok(Scored {
-        id: job.id.clone(),
+        id: job.id,
         case_id: case.id.clone(),
         family_id: case.family_id.clone(),
         sample,
@@ -350,15 +374,15 @@ fn score_one(
 pub fn report(
     corpus: &Corpus,
     plan: &Plan,
-    records: &BTreeMap<String, Observation>,
-    frozen: Option<&str>,
-    thresholds: Option<(f64, f64)>,
-) -> Result<Report, Error> {
+    records: &BTreeMap<JobId, Observation<JobId>>,
+    frozen: Option<Blake3Digest>,
+    thresholds: Option<Cutoffs>,
+) -> Result<Report, EvalError> {
     let freeze = plan.freeze(corpus)?;
     if frozen.is_some_and(|f| f != freeze)
         || (plan.split == Split::Holdout && (thresholds.is_some() || frozen.is_none()))
     {
-        return Err(Error::Invalid(
+        return Err(EvalError::Invalid(
             "a holdout requires its original freeze and fixed thresholds",
         ));
     }

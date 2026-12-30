@@ -15,6 +15,7 @@ use verona_decision::rules::RulesBackend;
 use verona_provider::{adapter::Credentials, event::StopReason};
 use verona_testkit::scripted::{Script, ScriptedProvider, Turn};
 use verona_tools::registry::ToolRegistry;
+use verona_types::secret::Secret;
 
 const LIMITS: Limits = Limits {
     concurrency: 1,
@@ -114,7 +115,7 @@ fn configured(
     let agent = AgentLoop::start(
         session,
         LoopSetup {
-            adapter: provider.clone(),
+            adapter: Arc::<ScriptedProvider>::clone(&provider),
             credentials: Credentials::None,
             preamble: RequestPreamble::default(),
             tools: Arc::new(ToolRegistry::new()),
@@ -182,7 +183,7 @@ async fn real_rules_observe_both_boundaries_without_switching_model_or_extending
     assert_eq!(replay, live);
     assert_eq!(replay.len(), 2);
     let (route, advice) = &replay[0];
-    assert_eq!(route.point.as_str(), ROUTING);
+    assert_eq!(route.point, ROUTING);
     assert_eq!(route.subject, Subject::Session);
     assert!(
         matches!(&route.resolution, Some(RoleResolution::Selected { backend, language: None, .. }) if backend == "rules")
@@ -199,7 +200,7 @@ async fn real_rules_observe_both_boundaries_without_switching_model_or_extending
     let choice = serde_json::to_string(&route.question).unwrap();
     assert!(choice.contains("Role lite") && choice.contains("Role expert"));
     let (stop, check) = &replay[1];
-    assert_eq!(stop.point.as_str(), STOP_CHECK);
+    assert_eq!(stop.point, STOP_CHECK);
     assert_eq!(
         stop.subject,
         Subject::Invocation {
@@ -337,7 +338,7 @@ async fn registered_credentials_are_suppressed_before_capping_or_persistence() {
         .unwrap();
     let script = Script::new().turn(Turn::new().text("I am still working."));
     let (plain, _) = agent(session, script);
-    assert!(plain.scheduler.secrets.add_credential(secret));
+    assert!(plain.scheduler.secrets.add_credential(&Secret::new(secret)));
     let settings =
         format!("{ROUTE}{STOP}").replace("shadow = true", "shadow = true\nmax_chars = 20");
     let mut agent = plain.with_turn_shadow(local(&settings, LIMITS));
@@ -380,10 +381,7 @@ async fn exhausted_budget_and_unsupported_rules_do_not_create_a_completion_claim
     assert_eq!(observed.finish_turn_shadow().await, Losses::default());
     let rows = pairs(observed.session());
     assert_eq!(rows.len(), 2);
-    assert!(
-        rows.iter()
-            .all(|(request, _)| request.point.as_str() == ROUTING)
-    );
+    assert!(rows.iter().all(|(request, _)| request.point == ROUTING));
     assert_eq!(rows[0].1.observation.status, Status::Unsupported);
     assert_eq!(rows[1].1.observation.status, Status::Skipped);
 }
@@ -400,7 +398,7 @@ proptest! {
         point.policy = serde_json::from_value(json!({"mode":mode,"threshold":f64::from(threshold)/100.0})).unwrap();
         let try_registry = |p| {
             Registry::new(
-                BTreeMap::from([(DecisionPointKey::new(key).unwrap(), p)]),
+                BTreeMap::from([(key.clone(), p)]),
                 [Backend::Portable(scripted())],
             )
         };
@@ -457,6 +455,7 @@ fn pressure_fixture() -> (AgentLoop, Arc<ScriptedProvider>, Arc<ScriptedProvider
         Turn::error(ProviderError::Overloaded {
             detail: ErrorDetail::new("busy"),
             retry_after: Some(Duration::from_millis(500)),
+            should_retry: None,
         })
     };
     let first = Arc::new(ScriptedProvider::new(
@@ -472,8 +471,16 @@ fn pressure_fixture() -> (AgentLoop, Arc<ScriptedProvider>, Arc<ScriptedProvider
             .turn(Turn::new().text("Finished the revised task.")),
     ));
     let mut providers = RoleProviders::new(catalog);
-    providers.register("one", first.clone(), Credentials::None);
-    providers.register("two", next.clone(), Credentials::None);
+    providers.register(
+        "one",
+        Arc::<ScriptedProvider>::clone(&first),
+        Credentials::None,
+    );
+    providers.register(
+        "two",
+        Arc::<ScriptedProvider>::clone(&next),
+        Credentials::None,
+    );
     let config = host(
         r#"
 [roles.main]
@@ -495,7 +502,7 @@ model = "beta"
     ))
     .unwrap();
     let loop_setup = LoopSetup {
-        adapter: first.clone(),
+        adapter: Arc::<ScriptedProvider>::clone(&first),
         credentials: Credentials::None,
         preamble: RequestPreamble::default(),
         tools: Arc::new(ToolRegistry::new()),

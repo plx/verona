@@ -43,11 +43,18 @@ async fn live_readers_see_the_same_order_and_replay_only_sees_durable_boundaries
     let turn = Turn::new()
         .tool_call("a", "report", json!({}))
         .tool_call("b", "report", json!({}));
-    let mut agent = agent(two_turns(turn, "b"), vec![reporter.clone()], None);
-    agent.scheduler.secrets.add_credential("test-token");
+    let mut agent = agent(
+        two_turns(turn, "b"),
+        vec![Arc::<Reporter>::clone(&reporter)],
+        None,
+    );
+    agent
+        .scheduler
+        .secrets
+        .add_credential(&Secret::new("test-token"));
     let after = agent.session.head();
     let mut quick = agent.subscribe();
-    let mut live = agent.session.reader().subscribe(after).unwrap();
+    let mut live = agent.session.reader().subscribe(after).await.unwrap();
     let run = agent.run().await.unwrap();
     for context in reporter.0.lock().unwrap().iter() {
         context.report_progress(Progress::new(10.0));
@@ -66,6 +73,7 @@ async fn live_readers_see_the_same_order_and_replay_only_sees_durable_boundaries
     let mut replay = crate::api::SessionReader::open(agent.session.env(), agent.session.id())
         .unwrap()
         .subscribe(after)
+        .await
         .unwrap();
     for (is_live, reader) in [(true, &mut live), (false, &mut replay)] {
         let mut active = Vec::new();
@@ -127,7 +135,7 @@ async fn default_and_capped_durations_cancel_only_the_selected_tool() {
     let reporter = Arc::new(Reporter::default());
     let trace = Arc::new(Timeline::default());
     let mut tools = probes(&trace);
-    tools.push(reporter.clone());
+    tools.push(Arc::<Reporter>::clone(&reporter));
     let turn = Turn::new()
         .tool_call("a", "report", json!({"wait":true}))
         .tool_call("b", "report", json!({"wait":true,"timeout_ms":100_000}))
@@ -187,6 +195,7 @@ async fn a_deadline_without_cleanup_confirmation_is_unknown() {
     let mut replay = crate::api::SessionReader::open(agent.session.env(), agent.session.id())
         .unwrap()
         .subscribe(Seq::ZERO)
+        .await
         .unwrap();
     while let Some(record) = replay.next().await {
         if let ClientEvent::Durable(row) = record.unwrap()

@@ -1,6 +1,6 @@
 //! A pinned official ACP v1 editor client for the binary conformance test (#287).
 use agent_client_protocol::{
-    Agent, ByteStreams, Client,
+    Agent, ByteStreams, Client, RequestCancellation,
     schema::ProtocolVersion,
     v1::{ConnectionTo, schema as acp},
 };
@@ -9,6 +9,7 @@ use std::{
     process::Stdio,
     sync::{Arc, Mutex},
 };
+use tokio::sync::oneshot;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 #[derive(Default)]
@@ -17,6 +18,13 @@ struct Transcript {
     approved: bool,
     completed: bool,
     text: String,
+    // Set for a turn whose dialog the editor leaves open while it cancels.
+    withdraw: Option<Withdraw>,
+}
+
+struct Withdraw {
+    cancellation: Option<RequestCancellation>,
+    answered: Option<oneshot::Sender<()>>,
 }
 
 #[tokio::main]
@@ -47,8 +55,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             agent_client_protocol::on_receive_notification!(),
         )
         .on_receive_request(
-            async move |request: acp::RequestPermissionRequest, responder, _| {
-                responder.respond(permissions.lock().unwrap().approve(request))
+            async move |request: acp::RequestPermissionRequest,
+                        responder,
+                        connection: ConnectionTo<Agent>| {
+                let mut seen = permissions.lock().unwrap();
+                let Some(withdraw) = seen.withdraw.as_mut() else {
+                    return responder.respond(seen.approve(request));
+                };
+                // Cancel the turn without answering. Verona stops waiting for
+                // this dialog, so it withdraws the request with `$/cancel_request`.
+                let cancellation = responder.cancellation();
+                withdraw.cancellation = Some(cancellation.clone());
+                let answered = withdraw.answered.take().expect("one open dialog");
+                connection.send_notification(acp::CancelNotification::new(request.session_id))?;
+                connection.spawn(async move {
+                    cancellation.cancelled().await;
+                    // ACP still expects an answer, which Verona ignores.
+                    responder.respond(acp::RequestPermissionResponse::new(
+                        acp::RequestPermissionOutcome::Cancelled,
+                    ))?;
+                    let _ = answered.send(());
+                    Ok(())
+                })
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -71,24 +99,51 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "EDITOR_FIXTURE",
                     "editor-only-value",
                 )]);
-            let opened = peer
-                .send_request(
-                    acp::NewSessionRequest::new(cwd)
-                        .mcp_servers(vec![acp::McpServer::Stdio(server)]),
+            let open = || {
+                acp::NewSessionRequest::new(cwd.clone())
+                    .mcp_servers(vec![acp::McpServer::Stdio(server.clone())])
+            };
+            let write = |session| {
+                acp::PromptRequest::new(
+                    session,
+                    vec![acp::ContentBlock::Text(acp::TextContent::new(
+                        "Write hello.txt.",
+                    ))],
                 )
+            };
+            let opened = peer.send_request(open()).block_task().await?;
+            let result = peer
+                .send_request(write(opened.session_id))
                 .block_task()
                 .await?;
-            let prompt = acp::PromptRequest::new(
-                opened.session_id,
-                vec![acp::ContentBlock::Text(acp::TextContent::new(
-                    "Write hello.txt.",
-                ))],
-            );
-            let result = peer.send_request(prompt).block_task().await?;
             assert_eq!(result.stop_reason, acp::StopReason::EndTurn);
-            let seen = transcript.lock().unwrap();
-            assert!(seen.completed);
-            assert_eq!(seen.text.matches("Hello.").count(), 1);
+            {
+                let seen = transcript.lock().unwrap();
+                assert!(seen.completed);
+                assert_eq!(seen.text.matches("Hello.").count(), 1);
+            }
+
+            let (answered, late) = oneshot::channel();
+            transcript.lock().unwrap().withdraw = Some(Withdraw {
+                cancellation: None,
+                answered: Some(answered),
+            });
+            let reopened = peer.send_request(open()).block_task().await?;
+            let result = peer
+                .send_request(write(reopened.session_id))
+                .block_task()
+                .await?;
+            assert_eq!(result.stop_reason, acp::StopReason::Cancelled);
+            // Verona sends `$/cancel_request` before the prompt reply, and the
+            // SDK handles incoming messages in order.
+            let withdrawn = transcript
+                .lock()
+                .unwrap()
+                .withdraw
+                .take()
+                .expect("second turn");
+            assert!(withdrawn.cancellation.expect("open dialog").is_cancelled());
+            late.await.expect("late answer");
             Ok(())
         })
         .await?;

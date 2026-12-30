@@ -9,7 +9,7 @@ use tempfile::tempdir;
 use verona_decision::eval::{
     Assignment, Case, Corpus, Evidence, EvidenceKind, Label, Outcome, Provenance, Route, Sample,
     Severity, Source, Split,
-    run::{Plan, Selection, digest},
+    run::{Plan, Selection},
 };
 
 const VERSION: &str = "notifications-v1";
@@ -65,7 +65,10 @@ impl Scenario {
 
         // Opaque identities use positions, never labels or model predictions.
         let key = |kind: &str, index: usize| {
-            digest(format!("{VERSION}/{}/{kind}/{index}", anchor.family_id).as_bytes())
+            verona_types::Blake3Digest::of(
+                format!("{VERSION}/{}/{kind}/{index}", anchor.family_id).as_bytes(),
+            )
+            .to_hex()
         };
         let mut input = anchor.input.clone();
         input.scope_id = key("scope", 0);
@@ -325,7 +328,7 @@ proptest::proptest! {
         proptest::prop_assert!(Corpus::new(manifest.clone(), cases.clone()).is_err());
         manifest.entries[row].input_hash = cases[row].input.fingerprint().unwrap();
         let changed = Corpus::new(manifest, cases).unwrap();
-        proptest::prop_assert_ne!(plan.freeze(&changed).unwrap(), FREEZE);
+        proptest::prop_assert_ne!(plan.freeze(&changed).unwrap().to_hex(), FREEZE);
     }
 }
 

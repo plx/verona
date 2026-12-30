@@ -16,35 +16,50 @@
 //! On Windows the roots sit under the known folders that `etcetera` reports,
 //! with state and logs under the data root.
 //!
-//! Each project gets a state directory, `<state>/projects/<key>`, where the
-//! key is derived from a hash of the project's canonical root (see
-//! [`project_key`]). The key depends only on that path, so it is the same on
-//! every run.
+//! `~` in the table is the user's home directory as [`home_dir`] resolves
+//! it. That function is the one place Verona finds the home directory, so
+//! the storage roots, `~` in permission rules, key file paths and instruction
+//! imports, and the other harnesses' user directories all agree. It accepts
+//! [`std::env::home_dir`] only when that is an absolute path. On Unix that is
+//! `HOME` when it is set and not empty, and otherwise the account's home
+//! directory from the user database. A relative `HOME` is not used, and the
+//! home directory is then unknown: the platform roots need `VERONA_HOME`, and
+//! nothing expands `~`.
 //!
-//! Each project also has a personal settings file under the config root,
-//! `<config>/projects/<key>/config.toml`, whose key every worktree of the
-//! project shares. [`crate::personal`] (#347) resolves that key and the file.
+//! Each project has a personal settings file under the config directory,
+//! `<config>/projects/<key>/config.toml`. The key is derived from a hash of
+//! a path (see [`project_key`]) and depends only on that path, so it is the
+//! same on every run. Every worktree of the project shares it.
+//! [`crate::personal`] (#347) resolves that key and the file.
 //!
 //! Each project also has a data directory, `<data>/projects/<project_id>`,
 //! that holds its sessions, objects and catalog (spec 3.7, #355). The
 //! project id comes from the repository's normalized origin URL, then the
 //! repository root, then the working directory (see [`ProjectSource`]), so
 //! every clone of one repository shares a data directory.
-//! [`ProjectDataPaths`] names the files inside it.
+//! [`ProjectDataPaths`] holds the id and that directory:
+//! `verona_store::layout` names the files inside it.
 //!
-//! Everything here is a pure path computation except [`StorageLayout::from_env`]
-//! (which reads the environment and the home directory),
-//! [`StorageLayout::project`] (which canonicalizes the root),
+//! The user configuration file is `<config>/config.toml`
+//! ([`StorageLayout::user_file`]). The user's changes to the model catalog are
+//! in `<config>/models.json` ([`StorageLayout::model_overrides_file`]).
+//!
+//! Everything here is a pure path computation except [`home_dir`] and
+//! [`StorageLayout::from_env`] (which read the environment and the home
+//! directory),
 //! [`ProjectSource::infer`] and [`StorageLayout::project_data`] (which read
-//! the repository's git config), and the `ensure` methods (which create
-//! directories).
+//! the repository's git config), and the `ensure` methods and
+//! [`create_private_dir`] (which create directories).
 
+use std::borrow::Cow;
 use std::ffi::OsStr;
+use std::fmt;
 use std::fs::{self, DirBuilder};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use etcetera::BaseStrategy;
+use verona_types::{ProjectId, layout::GIT_MARKER};
 
 use crate::personal::ProjectIdentity;
 
@@ -57,23 +72,19 @@ const APP_DIR: &str = "verona";
 /// The directory name used under `~/Library` on macOS.
 const APPLE_APP_DIR: &str = "Verona";
 
-/// The name of the directory, under the state root, that holds project state,
-/// and under the config root, that holds personal project settings.
+/// The name of the directory that holds a directory for each project: under
+/// the data root its sessions, and under the config root its personal settings.
 pub(crate) const PROJECTS_DIR: &str = "projects";
 
 /// The file name of the database, inside the data root.
 const DATABASE_FILE: &str = "verona.db";
 
-/// The directory, inside a project's data directory, that holds its session
-/// databases.
-pub const SESSIONS_DIR: &str = "sessions";
+/// The user configuration file's name, inside the config directory.
+pub const USER_FILE: &str = "config.toml";
 
-/// The directory, inside a project's data directory, that holds its object
-/// store.
-pub const OBJECTS_DIR: &str = "objects";
-
-/// The file name of a project's catalog database, inside its data directory.
-pub const CATALOG_FILE: &str = "catalog.db";
+/// The name of the file with the user's model catalog overrides, inside the
+/// config directory.
+const MODEL_OVERRIDES_FILE: &str = "models.json";
 
 /// The domain-separation context for project ids derived from an origin URL.
 /// Changing it changes every such id, so it carries a version.
@@ -89,19 +100,42 @@ const PROJECT_KEY_HASH_HEX_LEN: usize = 16;
 /// The longest readable prefix a project key keeps from the root's name.
 const PROJECT_KEY_NAME_MAX: usize = 32;
 
+/// The user's home directory, or `None` if it is unknown.
+///
+/// Verona resolves the home directory here and nowhere else (see the
+/// [module documentation](self)). The value is [`std::env::home_dir`],
+/// accepted only if it is an absolute path. On Unix that is `HOME` when it is
+/// set and not empty, and otherwise the account's home directory. A relative
+/// `HOME`, or an empty home directory in the user database, gives `None`
+/// rather than a path that would resolve against the working directory.
+#[must_use]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "verona-config is where the home directory is resolved"
+)]
+pub fn home_dir() -> Option<PathBuf> {
+    absolute_home(std::env::home_dir())
+}
+
+/// The rule [`home_dir`] applies: a home directory must be absolute. An empty
+/// path is relative, so it is refused too.
+fn absolute_home(candidate: Option<PathBuf>) -> Option<PathBuf> {
+    candidate.filter(|path| path.is_absolute())
+}
+
 /// An error from resolving or creating Verona's directories.
 #[derive(Debug, thiserror::Error)]
 pub enum PathsError {
-    /// No `VERONA_HOME` was set and the user's home directory is unknown.
+    /// No `VERONA_HOME` was set and [`home_dir`] found no home directory.
     #[error(
-        "could not locate the home directory; set {HOME_ENV} to choose where Verona keeps its files"
+        "could not locate an absolute home directory; set {HOME_ENV} to choose where Verona keeps its files"
     )]
     NoHomeDir,
     /// `VERONA_HOME` was set to a relative path.
     #[error("{HOME_ENV} must be an absolute path, got {0:?}")]
     RelativeHome(PathBuf),
     /// A filesystem operation on `path` failed.
-    #[error("{action} {path:?}: {source}")]
+    #[error("{action} {path:?}")]
     Io {
         /// What was being done, such as "create directory".
         action: &'static str,
@@ -111,6 +145,20 @@ pub enum PathsError {
         #[source]
         source: io::Error,
     },
+}
+
+impl PathsError {
+    /// The message for a reader outside of the host, such as a client of a
+    /// server, without a path. As in the whole message, the cause is only in
+    /// [`std::error::Error::source`].
+    #[must_use]
+    pub fn without_paths(&self) -> String {
+        match self {
+            Self::NoHomeDir => self.to_string(),
+            Self::RelativeHome(_) => format!("{HOME_ENV} must be an absolute path"),
+            Self::Io { action, .. } => format!("cannot {action}"),
+        }
+    }
 }
 
 /// Where Verona keeps config, data, state, cache and logs.
@@ -137,9 +185,11 @@ impl StorageLayout {
     /// # Errors
     ///
     /// Returns [`PathsError::RelativeHome`] if `VERONA_HOME` is relative, and
-    /// [`PathsError::NoHomeDir`] if it is unset and the home directory cannot
-    /// be found.
+    /// [`PathsError::NoHomeDir`] if it is unset and [`home_dir`] finds no home
+    /// directory.
+    #[expect(clippy::disallowed_methods, reason = "verona-config owns VERONA_HOME")]
     pub fn from_env() -> Result<Self, PathsError> {
+        // This module owns `VERONA_HOME`; nothing else reads it.
         let verona_home = std::env::var_os(HOME_ENV);
         Self::resolve(verona_home.as_deref(), BaseDirs::native)
     }
@@ -220,6 +270,22 @@ impl StorageLayout {
         &self.config
     }
 
+    /// The user configuration file, `<config>/config.toml`. The configuration
+    /// loader reads the user layer from it, and approvals remembered for the
+    /// user are written to it.
+    #[must_use]
+    pub fn user_file(&self) -> PathBuf {
+        self.config.join(USER_FILE)
+    }
+
+    /// The file with the user's model catalog overrides,
+    /// `<config>/models.json` (#1391). No setting names it, so a checkout can
+    /// neither supply it nor point to another one.
+    #[must_use]
+    pub fn model_overrides_file(&self) -> PathBuf {
+        self.config.join(MODEL_OVERRIDES_FILE)
+    }
+
     /// The directory for data worth keeping, such as the database.
     #[must_use]
     pub fn data_dir(&self) -> &Path {
@@ -251,42 +317,6 @@ impl StorageLayout {
         self.data.join(DATABASE_FILE)
     }
 
-    /// The directory that holds every project's state directory.
-    #[must_use]
-    pub fn projects_dir(&self) -> PathBuf {
-        self.state.join(PROJECTS_DIR)
-    }
-
-    /// The state paths for a project whose root is already canonical.
-    ///
-    /// This is pure: it neither checks nor canonicalizes `canonical_root`. Use
-    /// [`StorageLayout::project`] when the root may be relative or contain
-    /// symlinks.
-    #[must_use]
-    pub fn project_for_canonical_root(&self, canonical_root: impl Into<PathBuf>) -> ProjectPaths {
-        let root = canonical_root.into();
-        let key = project_key(&root);
-        let dir = self.projects_dir().join(&key);
-        ProjectPaths { root, key, dir }
-    }
-
-    /// The state paths for the project at `root`, which is canonicalized
-    /// first so that every spelling of the same directory maps to one key.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PathsError::Io`] if `root` cannot be canonicalized, for
-    /// example because it does not exist.
-    pub fn project(&self, root: impl AsRef<Path>) -> Result<ProjectPaths, PathsError> {
-        let root = root.as_ref();
-        let canonical = root.canonicalize().map_err(|source| PathsError::Io {
-            action: "canonicalize project root",
-            path: root.to_path_buf(),
-            source,
-        })?;
-        Ok(self.project_for_canonical_root(canonical))
-    }
-
     /// Creates every root directory that does not exist yet. On Unix new
     /// directories are readable only by the owner, because logs and the
     /// database can hold conversation content.
@@ -308,45 +338,70 @@ impl StorageLayout {
     }
 }
 
-/// The state paths for one project.
+/// The key that names a project's personal settings directory and the trust
+/// record of a checkout.
+///
+/// Only [`project_key`] makes one, from a path. A session does not record it,
+/// but the project's [`ProjectId`], which is another value if it comes from an
+/// origin URL. So a key does not stand in for an id:
+///
+/// ```
+/// use std::path::Path;
+/// use verona_config::paths::{ProjectSource, project_key};
+/// use verona_types::ProjectId;
+///
+/// fn same_project(recorded: &ProjectId, current: &ProjectId) -> bool {
+///     recorded == current
+/// }
+///
+/// let root = Path::new("/work/verona");
+/// let id = ProjectSource::WorkingDirectory(root.into()).project_id();
+/// let key = project_key(root);
+/// # let _ = &key;
+/// assert!(same_project(&id, &id));
+/// ```
+///
+/// ```compile_fail,E0308
+/// use std::path::Path;
+/// use verona_config::paths::{ProjectSource, project_key};
+/// use verona_types::ProjectId;
+///
+/// fn same_project(recorded: &ProjectId, current: &ProjectId) -> bool {
+///     recorded == current
+/// }
+///
+/// let root = Path::new("/work/verona");
+/// let id = ProjectSource::WorkingDirectory(root.into()).project_id();
+/// let key = project_key(root);
+/// # let _ = &key;
+/// assert!(same_project(&id, &key));
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectPaths {
-    root: PathBuf,
-    key: String,
-    dir: PathBuf,
-}
+pub struct ProjectKey(String);
 
-impl ProjectPaths {
-    /// The project's canonical root.
+impl ProjectKey {
+    /// The key as a string slice.
     #[must_use]
-    pub fn root(&self) -> &Path {
-        &self.root
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 
-    /// The project's key, as [`project_key`] computes it.
-    #[must_use]
-    pub fn key(&self) -> &str {
-        &self.key
-    }
-
-    /// The project's state directory, `<state>/projects/<key>`.
-    #[must_use]
-    pub fn state_dir(&self) -> &Path {
-        &self.dir
-    }
-
-    /// Creates the project's state directory if it does not exist yet, with
-    /// the same permissions as [`StorageLayout::ensure`].
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PathsError::Io`] if the directory cannot be created.
-    pub fn ensure(&self) -> Result<(), PathsError> {
-        create_dir(&self.dir)
+    /// The id, with the same text, of a project that is identified by this
+    /// key's path. It is private because an id that comes from an origin URL
+    /// has another text. Other code takes an id from
+    /// [`ProjectSource::project_id`].
+    fn into_project_id(self) -> ProjectId {
+        ProjectId::new(self.0)
     }
 }
 
-/// The key for a project's state directory, derived from its canonical root.
+impl fmt::Display for ProjectKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The key for a project or a checkout, derived from its canonical root.
 ///
 /// The key is `<name>-<hash>`: a readable prefix taken from the root's last
 /// component (ASCII letters, digits, `-`, `_` and `.` kept, anything else
@@ -356,14 +411,18 @@ impl ProjectPaths {
 /// the same path. Pass a canonical path: the function does not touch the
 /// filesystem, so two spellings of one directory give two keys.
 #[must_use]
-pub fn project_key(canonical_root: &Path) -> String {
+pub fn project_key(canonical_root: &Path) -> ProjectKey {
     let name = canonical_root
         .file_name()
         .map_or_default(|name| name.to_string_lossy());
-    readable_key(PROJECT_KEY_CONTEXT, &path_bytes(canonical_root), &name)
+    ProjectKey(readable_key(
+        PROJECT_KEY_CONTEXT,
+        &path_bytes(canonical_root),
+        &name,
+    ))
 }
 
-/// A key of the form `<name>-<hash>`, as [`project_key`] describes, hashing
+/// A name of the form `<name>-<hash>`, as [`project_key`] describes, hashing
 /// `bytes` under `context` and taking the readable prefix from `name`.
 fn readable_key(context: &str, bytes: &[u8], name: &str) -> String {
     let mut hasher = blake3::Hasher::new_derive_key(context);
@@ -418,40 +477,64 @@ impl ProjectSource {
     /// by its root. A linked worktree's identity already points into its main
     /// checkout, so it shares the main checkout's source. With no repository
     /// at all, the source is the identity's path.
-    #[must_use]
-    pub fn infer(identity: &ProjectIdentity) -> Self {
+    ///
+    /// Only a missing `.git` entry or `.git/config` counts as absent. The
+    /// config is read as bytes, so a byte that is not UTF-8 elsewhere in the
+    /// file does not change the origin. An origin URL that is not valid UTF-8
+    /// is not usable, so such a repository is identified by its root.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PathsError::Io`] if a `.git` entry at or above the path, or
+    /// the repository's `.git/config`, exists but cannot be read.
+    pub fn infer(identity: &ProjectIdentity) -> Result<Self, PathsError> {
         let path = identity.path();
         for dir in path.ancestors() {
-            let dot_git = dir.join(".git");
-            match fs::symlink_metadata(&dot_git) {
-                Ok(meta) if meta.is_dir() => {
-                    return fs::read_to_string(dot_git.join("config"))
-                        .ok()
-                        .and_then(|config| origin_url(&config))
-                        .and_then(|url| normalize_origin_url(&url))
-                        .map_or_else(|| Self::RepositoryRoot(dir.to_path_buf()), Self::Origin);
-                }
-                Ok(_) => return Self::RepositoryRoot(dir.to_path_buf()),
-                Err(_) => {}
+            let dot_git = dir.join(GIT_MARKER);
+            let Some(meta) = if_exists(fs::symlink_metadata(&dot_git), READ_GIT, &dot_git)? else {
+                continue;
+            };
+            if !meta.is_dir() {
+                return Ok(Self::RepositoryRoot(dir.to_path_buf()));
             }
+            let config = dot_git.join("config");
+            let origin = if_exists(fs::read(&config), READ_GIT, &config)?
+                .and_then(|bytes| config_origin(&bytes));
+            return Ok(origin.map_or_else(|| Self::RepositoryRoot(dir.to_path_buf()), Self::Origin));
         }
-        Self::WorkingDirectory(path.to_path_buf())
+        Ok(Self::WorkingDirectory(path.to_path_buf()))
     }
 
     /// The project id this source gives: a readable name, a dash, and 16 hex
     /// digits of a keyed hash, as [`project_key`] describes. An origin's name
     /// is the last segment of its path, and its hash covers the normalized
-    /// URL. A path's id is its [`project_key`].
+    /// URL. A path's id has the text of its [`project_key`].
     #[must_use]
-    pub fn project_id(&self) -> String {
+    pub fn project_id(&self) -> ProjectId {
         match self {
             Self::Origin(url) => {
                 let name = url.rsplit('/').next().unwrap_or_default();
-                readable_key(ORIGIN_KEY_CONTEXT, url.as_bytes(), name)
+                ProjectId::new(readable_key(ORIGIN_KEY_CONTEXT, url.as_bytes(), name))
             }
-            Self::RepositoryRoot(path) | Self::WorkingDirectory(path) => project_key(path),
+            Self::RepositoryRoot(path) | Self::WorkingDirectory(path) => {
+                project_key(path).into_project_id()
+            }
         }
     }
+}
+
+/// The normalized origin URL in the bytes of a git config file, if it has a
+/// usable one. Bytes that are not UTF-8 are replaced before parsing, so they
+/// affect only the value they are in: an origin URL that decoding changed is
+/// not usable. A file that is valid UTF-8 is parsed exactly as written.
+fn config_origin(bytes: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(bytes);
+    let replaced = matches!(text, Cow::Owned(_));
+    let url = origin_url(&text)?;
+    if replaced && url.contains(char::REPLACEMENT_CHARACTER) {
+        return None;
+    }
+    normalize_origin_url(&url)
 }
 
 /// The `url` of `[remote "origin"]` in the text of a git config file, if it
@@ -536,32 +619,22 @@ pub fn normalize_origin_url(url: &str) -> Option<String> {
     Some(format!("{}/{path}", host.to_ascii_lowercase()))
 }
 
-/// The data paths for one project: where its sessions, objects and catalog
-/// live (spec 3.7).
+/// The data directory of one project, `<data>/projects/<project_id>`, which
+/// holds its sessions, objects and catalog (spec 3.7).
 ///
-/// ```text
-/// <data>/projects/<project_id>/
-///   sessions/<session_id>.db
-///   objects/
-///   catalog.db
-/// ```
+/// This names the directory only. `verona_store::layout` names the files
+/// inside it and creates them when the project is opened. A [`StorageLayout`]
+/// makes it, so [`dir`](Self::dir) always ends in [`id`](Self::id).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectDataPaths {
-    source: ProjectSource,
-    id: String,
+    id: ProjectId,
     dir: PathBuf,
 }
 
 impl ProjectDataPaths {
-    /// What the project's identity came from.
+    /// The project id, which is the name of the directory.
     #[must_use]
-    pub fn source(&self) -> &ProjectSource {
-        &self.source
-    }
-
-    /// The project id, [`ProjectSource::project_id`] of the source.
-    #[must_use]
-    pub fn id(&self) -> &str {
+    pub fn id(&self) -> &ProjectId {
         &self.id
     }
 
@@ -569,37 +642,6 @@ impl ProjectDataPaths {
     #[must_use]
     pub fn dir(&self) -> &Path {
         &self.dir
-    }
-
-    /// The directory that holds the project's session databases.
-    #[must_use]
-    pub fn sessions_dir(&self) -> PathBuf {
-        self.dir.join(SESSIONS_DIR)
-    }
-
-    /// The directory that holds the project's object store.
-    #[must_use]
-    pub fn objects_dir(&self) -> PathBuf {
-        self.dir.join(OBJECTS_DIR)
-    }
-
-    /// The project's catalog database.
-    #[must_use]
-    pub fn catalog_file(&self) -> PathBuf {
-        self.dir.join(CATALOG_FILE)
-    }
-
-    /// Creates the project's data, sessions and objects directories if they
-    /// do not exist yet, with the same permissions as
-    /// [`StorageLayout::ensure`].
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PathsError::Io`] for the first directory that cannot be
-    /// created.
-    pub fn ensure(&self) -> Result<(), PathsError> {
-        create_dir(&self.sessions_dir())?;
-        create_dir(&self.objects_dir())
     }
 }
 
@@ -613,18 +655,43 @@ impl StorageLayout {
 
     /// The data paths for the project that `identity` names, with its source
     /// inferred by [`ProjectSource::infer`].
-    #[must_use]
-    pub fn project_data(&self, identity: &ProjectIdentity) -> ProjectDataPaths {
-        self.project_data_for(ProjectSource::infer(identity))
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PathsError::Io`] if the project's Git metadata exists but
+    /// cannot be read, as [`ProjectSource::infer`] describes.
+    pub fn project_data(&self, identity: &ProjectIdentity) -> Result<ProjectDataPaths, PathsError> {
+        Ok(self.project_data_for(&ProjectSource::infer(identity)?))
     }
 
     /// The data paths for a project with a known source, such as one the user
     /// declared because inference gets it wrong.
     #[must_use]
-    pub fn project_data_for(&self, source: ProjectSource) -> ProjectDataPaths {
-        let id = source.project_id();
-        let dir = self.project_data_root().join(&id);
-        ProjectDataPaths { source, id, dir }
+    pub fn project_data_for(&self, source: &ProjectSource) -> ProjectDataPaths {
+        self.project_data_named(source.project_id())
+    }
+
+    /// The data paths for the project with this id, such as one that was found
+    /// by the name of its directory in [`StorageLayout::project_data_root`].
+    ///
+    /// Returns `None` if the id is not the name of one directory. A session can
+    /// have recorded such an id, for example `github.com/plx/verona` or `..`,
+    /// and its path would be another directory than the project's.
+    #[must_use]
+    pub fn project_data_by_id(&self, id: ProjectId) -> Option<ProjectDataPaths> {
+        let mut components = Path::new(id.as_str()).components();
+        let is_name = matches!(
+            (components.next(), components.next()),
+            // `components` ignores a slash or a `/.` at the end.
+            (Some(Component::Normal(name)), None) if name == id.as_str()
+        );
+        is_name.then(|| self.project_data_named(id))
+    }
+
+    /// The data paths for an id that is the name of one directory.
+    fn project_data_named(&self, id: ProjectId) -> ProjectDataPaths {
+        let dir = self.project_data_root().join(id.as_str());
+        ProjectDataPaths { id, dir }
     }
 }
 
@@ -650,8 +717,40 @@ fn path_bytes(path: &Path) -> Vec<u8> {
     }
 }
 
-/// Creates `dir` and any missing parents, owner-only on Unix.
-pub(crate) fn create_dir(dir: &Path) -> Result<(), PathsError> {
+/// The action [`PathsError::Io`] names when Git metadata cannot be read.
+pub(crate) const READ_GIT: &str = "read Git metadata";
+
+/// The value of an I/O operation on `path`, `None` if the path does not
+/// exist, and [`PathsError::Io`] for any other error.
+pub(crate) fn if_exists<T>(
+    result: io::Result<T>,
+    action: &'static str,
+    path: &Path,
+) -> Result<Option<T>, PathsError> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(PathsError::Io {
+            action,
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+/// Creates `dir` and any missing parents. On Unix, each directory this
+/// creates is owner-only (mode `0o700`). A directory that already exists
+/// keeps its mode.
+///
+/// Verona creates the directories that can hold conversation content, such
+/// as the roots in [`StorageLayout::ensure`] and a project's data
+/// directories, this way.
+///
+/// # Errors
+///
+/// Returns the error from creating a directory, for example because a file
+/// is in the way or the parent is not writable.
+pub fn create_private_dir(dir: &Path) -> io::Result<()> {
     let mut builder = DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -659,7 +758,12 @@ pub(crate) fn create_dir(dir: &Path) -> Result<(), PathsError> {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    builder.create(dir).map_err(|source| PathsError::Io {
+    builder.create(dir)
+}
+
+/// [`create_private_dir`], reporting a failure as [`PathsError::Io`].
+pub(crate) fn create_dir(dir: &Path) -> Result<(), PathsError> {
+    create_private_dir(dir).map_err(|source| PathsError::Io {
         action: "create directory",
         path: dir.to_path_buf(),
         source,
@@ -690,7 +794,17 @@ struct BaseDirs {
 
 impl BaseDirs {
     /// Reads the base directories for this platform through `etcetera`.
+    ///
+    /// Fails with [`PathsError::NoHomeDir`] when [`home_dir`] finds no home,
+    /// before `etcetera` can build roots from an empty or relative one.
+    /// `etcetera` reads the same [`std::env::home_dir`] value, so its
+    /// directories sit under the accepted home.
     fn native() -> Result<Self, PathsError> {
+        let home = home_dir().ok_or(PathsError::NoHomeDir)?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "HomeDirError has one meaning, which NoHomeDir names"
+        )]
         let strategy =
             etcetera::base_strategy::choose_native_strategy().map_err(|_| PathsError::NoHomeDir)?;
         let style = if cfg!(windows) {
@@ -700,16 +814,16 @@ impl BaseDirs {
         } else {
             DirStyle::Xdg
         };
-        Ok(Self::from_strategy(style, &strategy))
+        Ok(Self::from_strategy(style, home, &strategy))
     }
 
     /// Copies the directories out of an `etcetera` strategy. Strategies
     /// without a state directory fall back to the data directory.
-    fn from_strategy(style: DirStyle, strategy: &impl BaseStrategy) -> Self {
+    fn from_strategy(style: DirStyle, home: PathBuf, strategy: &impl BaseStrategy) -> Self {
         let data = strategy.data_dir();
         Self {
             style,
-            home: strategy.home_dir().to_path_buf(),
+            home,
             config: strategy.config_dir(),
             state: strategy.state_dir().unwrap_or_else(|| data.clone()),
             data,
@@ -721,29 +835,6 @@ impl BaseDirs {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    /// A fresh directory under the system temp dir, removed on drop.
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(label: &str) -> Self {
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir()
-                .join(format!("verona-paths-{label}-{}-{n}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).expect("create temp dir");
-            Self(dir)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
 
     fn unreachable_platform() -> Result<BaseDirs, PathsError> {
         panic!("the platform lookup must not run when VERONA_HOME is set")
@@ -766,12 +857,16 @@ mod tests {
         let layout =
             StorageLayout::resolve(Some(OsStr::new("/opt/vh")), unreachable_platform).expect("ok");
         assert_eq!(layout.config_dir(), Path::new("/opt/vh/config"));
+        assert_eq!(layout.user_file(), Path::new("/opt/vh/config/config.toml"));
+        assert_eq!(
+            layout.model_overrides_file(),
+            Path::new("/opt/vh/config/models.json")
+        );
         assert_eq!(layout.data_dir(), Path::new("/opt/vh/data"));
         assert_eq!(layout.state_dir(), Path::new("/opt/vh/state"));
         assert_eq!(layout.cache_dir(), Path::new("/opt/vh/cache"));
         assert_eq!(layout.log_dir(), Path::new("/opt/vh/logs"));
         assert_eq!(layout.database_path(), Path::new("/opt/vh/data/verona.db"));
-        assert_eq!(layout.projects_dir(), Path::new("/opt/vh/state/projects"));
     }
 
     #[test]
@@ -798,6 +893,10 @@ mod tests {
     fn xdg_layout() {
         let layout = StorageLayout::resolve(None, || Ok(base(DirStyle::Xdg))).expect("ok");
         assert_eq!(layout.config_dir(), Path::new("/home/ada/.config/verona"));
+        assert_eq!(
+            layout.user_file(),
+            Path::new("/home/ada/.config/verona/config.toml")
+        );
         assert_eq!(
             layout.data_dir(),
             Path::new("/home/ada/.local/share/verona")
@@ -880,6 +979,10 @@ mod tests {
     /// Runs this test binary again with `VERONA_HOME` set, so that
     /// `from_env` reads a real environment without mutating this process's.
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test reruns itself with VERONA_HOME set in the child's environment"
+    )]
     fn from_env_reads_verona_home() {
         const CHILD: &str = "VERONA_PATHS_TEST_CHILD";
         if std::env::var_os(CHILD).is_some() {
@@ -907,34 +1010,110 @@ mod tests {
     }
 
     #[test]
+    fn home_must_be_absolute() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let absolute = dir.path().to_path_buf();
+        assert!(absolute.is_absolute());
+        assert_eq!(absolute_home(Some(absolute.clone())), Some(absolute));
+        assert_eq!(absolute_home(Some(PathBuf::new())), None);
+        assert_eq!(absolute_home(Some(PathBuf::from("relative/home"))), None);
+        assert_eq!(absolute_home(None), None);
+    }
+
+    /// Runs this test binary again with each `HOME`, so that `home_dir` and
+    /// `from_env` read a real environment without mutating this process's.
+    #[cfg(unix)]
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test reruns itself with HOME set in the child's environment"
+    )]
+    fn home_dir_and_platform_roots_refuse_a_relative_home() {
+        const CHILD: &str = "VERONA_PATHS_TEST_HOME_CHILD";
+        if let Some(expected) = std::env::var_os(CHILD) {
+            let layout = StorageLayout::from_env();
+            if expected.is_empty() {
+                assert_eq!(home_dir(), None);
+                assert!(matches!(layout, Err(PathsError::NoHomeDir)), "{layout:?}");
+            } else {
+                let expected = PathBuf::from(expected);
+                assert_eq!(home_dir().as_ref(), Some(&expected));
+                let layout = layout.expect("platform roots");
+                for root in [
+                    layout.config_dir(),
+                    layout.data_dir(),
+                    layout.state_dir(),
+                    layout.cache_dir(),
+                    layout.log_dir(),
+                ] {
+                    assert!(root.starts_with(&expected), "{root:?}");
+                }
+            }
+            return;
+        }
+        let exe = std::env::current_exe().expect("current exe");
+        for (home, expected) in [
+            ("/srv/verona-user", "/srv/verona-user"),
+            ("relative/home", ""),
+        ] {
+            let output = std::process::Command::new(&exe)
+                .args([
+                    "--exact",
+                    "paths::tests::home_dir_and_platform_roots_refuse_a_relative_home",
+                    "--test-threads=1",
+                ])
+                .env(CHILD, expected)
+                .env("HOME", home)
+                .env_remove(HOME_ENV)
+                .env_remove("XDG_CONFIG_HOME")
+                .env_remove("XDG_DATA_HOME")
+                .env_remove("XDG_STATE_HOME")
+                .env_remove("XDG_CACHE_HOME")
+                .output()
+                .expect("run child test");
+            assert!(
+                output.status.success(),
+                "child test with HOME={home:?} failed:\n{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
+    #[test]
     fn project_key_is_stable() {
-        // Pinned values: if these change, every user's project state moves.
+        // Pinned values: if these change, Verona no longer finds anyone's
+        // personal settings and trust records, or the data of a project whose
+        // id has the text of a key.
         assert_eq!(
-            project_key(Path::new("/home/ada/src/verona")),
+            project_key(Path::new("/home/ada/src/verona")).as_str(),
             "verona-691889fcb8e66f2b"
         );
         // The root has no name, so its key is the bare hash. It is compared as
         // a number because the spell checker reads some hex runs as words.
         let root = project_key(Path::new("/"));
-        assert_eq!(u64::from_str_radix(&root, 16), Ok(0x7ba6_2534_d19d_a08c));
+        assert_eq!(
+            u64::from_str_radix(root.as_str(), 16),
+            Ok(0x7ba6_2534_d19d_a08c)
+        );
     }
 
     #[test]
     fn project_key_shape() {
         let key = project_key(Path::new("/work/My Project (copy)"));
-        let (name, hash) = key.rsplit_once('-').expect("name-hash");
+        let (name, hash) = key.as_str().rsplit_once('-').expect("name-hash");
         assert_eq!(name, "My_Project__copy_");
         assert_eq!(hash.len(), PROJECT_KEY_HASH_HEX_LEN);
         assert!(hash.chars().all(|c| c.is_ascii_hexdigit()));
 
         let long = project_key(Path::new(&format!("/work/{}", "x".repeat(100))));
         assert_eq!(
-            long.len(),
+            long.as_str().len(),
             PROJECT_KEY_NAME_MAX + 1 + PROJECT_KEY_HASH_HEX_LEN
         );
 
         let hidden = project_key(Path::new("/work/.dotfiles"));
-        assert!(hidden.starts_with("dotfiles-"), "{hidden}");
+        assert!(hidden.as_str().starts_with("dotfiles-"), "{hidden}");
     }
 
     #[test]
@@ -946,40 +1125,9 @@ mod tests {
     }
 
     #[test]
-    fn project_paths_sit_under_state() {
-        let layout = StorageLayout::under_home("/vh");
-        let project = layout.project_for_canonical_root("/home/ada/src/verona");
-        assert_eq!(project.root(), Path::new("/home/ada/src/verona"));
-        assert_eq!(
-            project.key(),
-            project_key(Path::new("/home/ada/src/verona"))
-        );
-        assert_eq!(
-            project.state_dir(),
-            Path::new("/vh/state/projects").join(project.key())
-        );
-    }
-
-    #[test]
-    fn project_canonicalizes_its_root() {
-        let tmp = TempDir::new("canon");
-        let root = tmp.0.join("repo");
-        std::fs::create_dir_all(root.join("sub")).expect("mkdir");
-        let layout = StorageLayout::under_home(tmp.0.join("vh"));
-
-        let direct = layout.project(&root).expect("direct");
-        let roundabout = layout.project(root.join("sub/..")).expect("roundabout");
-        assert_eq!(direct, roundabout);
-        assert_eq!(direct.root(), root.canonicalize().expect("canonical"));
-
-        let missing = layout.project(tmp.0.join("missing"));
-        assert!(matches!(missing, Err(PathsError::Io { .. })));
-    }
-
-    #[test]
     fn ensure_creates_every_directory() {
-        let tmp = TempDir::new("ensure");
-        let layout = StorageLayout::under_home(tmp.0.join("vh"));
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let layout = StorageLayout::under_home(tmp.path().join("vh"));
         layout.ensure().expect("ensure");
         layout.ensure().expect("ensure is idempotent");
         for dir in [
@@ -992,14 +1140,10 @@ mod tests {
             assert!(dir.is_dir(), "{dir:?}");
         }
 
-        let project = layout.project(&tmp.0).expect("project");
-        project.ensure().expect("project ensure");
-        assert!(project.state_dir().is_dir());
-
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(layout.data_dir())
+            let mode = fs::metadata(layout.data_dir())
                 .expect("metadata")
                 .permissions()
                 .mode();
@@ -1009,9 +1153,9 @@ mod tests {
 
     #[test]
     fn ensure_reports_the_failing_path() {
-        let tmp = TempDir::new("blocked");
-        let file = tmp.0.join("file");
-        std::fs::write(&file, b"").expect("write");
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let file = tmp.path().join("file");
+        fs::write(&file, b"").expect("write");
         let layout = StorageLayout::under_home(&file);
         let err = layout.ensure().expect_err("cannot create under a file");
         assert!(
@@ -1039,6 +1183,10 @@ mod tests {
         assert_eq!(
             normalize_origin_url("ssh://[::1]:2222/srv/repo.git").as_deref(),
             Some("[::1]/srv/repo")
+        );
+        assert_eq!(
+            normalize_origin_url("git@Example.org:team/repo.GIT").as_deref(),
+            Some("example.org/team/repo.GIT")
         );
         for local in [
             "/srv/git/verona.git",
@@ -1068,40 +1216,41 @@ mod tests {
     }
 
     fn git_repo(root: &Path, origin: Option<&str>) {
-        std::fs::create_dir_all(root.join(".git")).expect("mkdir .git");
+        fs::create_dir_all(root.join(".git")).expect("mkdir .git");
         let mut config = String::from("[core]\n\tbare = false\n");
         if let Some(url) = origin {
             config.push_str("[remote \"origin\"]\n\turl = ");
             config.push_str(url);
             config.push('\n');
         }
-        std::fs::write(root.join(".git/config"), config).expect("write config");
+        fs::write(root.join(".git/config"), config).expect("write config");
     }
 
     #[test]
     fn project_source_prefers_origin_then_repository_then_directory() {
-        let tmp = TempDir::new("source");
-        let clone_a = tmp.0.join("a/verona");
-        let clone_b = tmp.0.join("b/verona-copy");
-        let local = tmp.0.join("local");
-        let plain = tmp.0.join("plain");
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let clone_a = tmp.path().join("a/verona");
+        let clone_b = tmp.path().join("b/verona-copy");
+        let local = tmp.path().join("local");
+        let plain = tmp.path().join("plain");
         git_repo(&clone_a, Some("https://github.com/plx/verona.git"));
         git_repo(&clone_b, Some("git@github.com:plx/verona"));
         git_repo(&local, None);
-        std::fs::create_dir_all(local.join("sub/dir")).expect("mkdir sub");
-        std::fs::create_dir_all(&plain).expect("mkdir plain");
+        fs::create_dir_all(local.join("sub/dir")).expect("mkdir sub");
+        fs::create_dir_all(&plain).expect("mkdir plain");
 
         let identity = |dir: &Path| ProjectIdentity::resolve(dir).expect("identity");
-        let source_a = ProjectSource::infer(&identity(&clone_a));
+        let infer = |dir: &Path| ProjectSource::infer(&identity(dir)).expect("infer");
+        let source_a = infer(&clone_a);
         assert_eq!(
             source_a,
             ProjectSource::Origin("github.com/plx/verona".to_owned())
         );
-        assert_eq!(ProjectSource::infer(&identity(&clone_b)), source_a);
+        assert_eq!(infer(&clone_b), source_a);
 
         let local_root = local.canonicalize().expect("canonical");
         assert_eq!(
-            ProjectSource::infer(&identity(&local.join("sub/dir"))),
+            infer(&local.join("sub/dir")),
             ProjectSource::RepositoryRoot(local_root)
         );
 
@@ -1113,33 +1262,86 @@ mod tests {
             .any(|dir| dir.join(".git").exists())
         {
             assert_eq!(
-                ProjectSource::infer(&plain_identity),
+                ProjectSource::infer(&plain_identity).expect("infer"),
                 ProjectSource::WorkingDirectory(plain_identity.path().to_path_buf())
             );
         }
     }
 
     #[test]
+    fn bytes_that_are_not_utf8_affect_only_their_own_value() {
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let repo = tmp.path().join("repo");
+        git_repo(&repo, None);
+        let mut config = b"[core]\n\tbare = false\n[user]\n\tname = Ren\xe9e\n".to_vec();
+        config
+            .extend_from_slice(b"[remote \"origin\"]\n\turl = https://github.com/plx/verona.git\n");
+        fs::write(repo.join(".git/config"), &config).expect("write config");
+        let identity = ProjectIdentity::resolve(&repo).expect("identity");
+        assert_eq!(
+            ProjectSource::infer(&identity).expect("infer"),
+            ProjectSource::Origin("github.com/plx/verona".to_owned())
+        );
+
+        // An origin URL that is not UTF-8 itself is unusable, as before.
+        fs::write(
+            repo.join(".git/config"),
+            b"[remote \"origin\"]\n\turl = https://example.com/caf\xe9.git\n",
+        )
+        .expect("write config");
+        assert_eq!(
+            ProjectSource::infer(&identity).expect("infer"),
+            ProjectSource::RepositoryRoot(identity.path().to_path_buf())
+        );
+    }
+
+    #[test]
+    fn unreadable_git_config_is_an_error() {
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let repo = tmp.path().join("repo");
+        // A directory gives an I/O error other than "not found" when read,
+        // even for root, which file permissions would not stop.
+        fs::create_dir_all(repo.join(".git/config")).expect("config directory");
+        let identity = ProjectIdentity::resolve(&repo).expect("identity");
+        let err = ProjectSource::infer(&identity).expect_err("unreadable config");
+        let config = identity.path().join(".git/config");
+        assert!(
+            matches!(&err, PathsError::Io { path, .. } if *path == config),
+            "{err}"
+        );
+        assert!(err.to_string().contains(".git/config"), "{err}");
+        let layout = StorageLayout::under_home(tmp.path().join("vh"));
+        assert!(layout.project_data(&identity).is_err());
+
+        // A repository without a config file has no origin.
+        fs::remove_dir(&config).expect("remove config directory");
+        assert_eq!(
+            ProjectSource::infer(&identity).expect("infer"),
+            ProjectSource::RepositoryRoot(identity.path().to_path_buf())
+        );
+    }
+
+    #[test]
     fn project_ids_are_stable_and_separate_sources() {
         let origin = ProjectSource::Origin("github.com/plx/verona".to_owned());
         let id = origin.project_id();
-        let (name, hash) = id.rsplit_once('-').expect("name-hash");
-        assert_eq!(name, "verona");
-        assert_eq!(hash.len(), PROJECT_KEY_HASH_HEX_LEN);
-        assert_eq!(origin.project_id(), id, "the id is deterministic");
+        // Pinned: if this changes, every user's project data moves.
+        assert_eq!(id.as_str(), "verona-c9fe821e9a7b969e");
         assert_ne!(
             ProjectSource::Origin("gitlab.com/plx/verona".to_owned()).project_id(),
             id
         );
 
         let root = Path::new("/home/ada/src/verona");
+        let path_id = project_key(root).into_project_id();
+        assert_eq!(path_id.as_str(), "verona-691889fcb8e66f2b");
         assert_eq!(
             ProjectSource::RepositoryRoot(root.to_path_buf()).project_id(),
-            project_key(root)
+            path_id
         );
         assert_eq!(
             ProjectSource::WorkingDirectory(root.to_path_buf()).project_id(),
-            project_key(root)
+            path_id
         );
     }
 
@@ -1147,35 +1349,83 @@ mod tests {
     fn project_data_paths_follow_the_spec_layout() {
         let layout = StorageLayout::under_home("/vh");
         let source = ProjectSource::Origin("github.com/plx/verona".to_owned());
-        let paths = layout.project_data_for(source.clone());
-        let dir = Path::new("/vh/data/projects").join(source.project_id());
+        let paths = layout.project_data_for(&source);
+        let dir = Path::new("/vh/data/projects").join(source.project_id().as_str());
         assert_eq!(layout.project_data_root(), Path::new("/vh/data/projects"));
-        assert_eq!(paths.source(), &source);
-        assert_eq!(paths.id(), source.project_id());
+        assert_eq!(paths.id(), &source.project_id());
         assert_eq!(paths.dir(), dir);
-        assert_eq!(paths.sessions_dir(), dir.join("sessions"));
-        assert_eq!(paths.objects_dir(), dir.join("objects"));
-        assert_eq!(paths.catalog_file(), dir.join("catalog.db"));
+        assert_eq!(layout.project_data_by_id(source.project_id()), Some(paths));
     }
 
     #[test]
-    fn project_data_ensure_creates_the_directories() {
-        let tmp = TempDir::new("data-ensure");
+    fn project_data_by_id_takes_only_the_name_of_one_directory() {
+        let layout = StorageLayout::under_home("/vh");
+        for name in ["verona-c9fe821e9a7b969e", "c9fe821e9a7b969e", "a b", "..."] {
+            let paths = layout
+                .project_data_by_id(ProjectId::new(name))
+                .expect("the name of a directory");
+            assert_eq!(paths.id().as_str(), name);
+            assert_eq!(paths.dir(), layout.project_data_root().join(name));
+        }
+        // A session can have recorded any of these.
+        for text in [
+            "",
+            ".",
+            "..",
+            "/",
+            "/etc",
+            "a/",
+            "a/.",
+            "../a",
+            "github.com/plx/verona",
+        ] {
+            assert_eq!(
+                layout.project_data_by_id(ProjectId::new(text)),
+                None,
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn project_data_infers_its_source_without_creating_anything() {
+        let tmp = tempfile::tempdir().expect("create temp dir");
         git_repo(
-            &tmp.0.join("repo"),
+            &tmp.path().join("repo"),
             Some("https://example.com/team/app.git"),
         );
-        let layout = StorageLayout::under_home(tmp.0.join("vh"));
-        let identity = ProjectIdentity::resolve(tmp.0.join("repo")).expect("identity");
-        let paths = layout.project_data(&identity);
-        assert_eq!(
-            paths.source(),
-            &ProjectSource::Origin("example.com/team/app".to_owned())
-        );
-        paths.ensure().expect("ensure");
-        paths.ensure().expect("ensure is idempotent");
-        assert!(paths.sessions_dir().is_dir());
-        assert!(paths.objects_dir().is_dir());
-        assert!(!paths.catalog_file().exists());
+        let layout = StorageLayout::under_home(tmp.path().join("vh"));
+        let identity = ProjectIdentity::resolve(tmp.path().join("repo")).expect("identity");
+        let paths = layout.project_data(&identity).expect("project data");
+        let source = ProjectSource::Origin("example.com/team/app".to_owned());
+        assert_eq!(paths, layout.project_data_for(&source));
+        assert!(!layout.data_dir().exists());
+    }
+
+    #[test]
+    fn private_dirs_are_owner_only_and_keep_an_existing_mode() {
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let nested = tmp.path().join("a/b");
+        create_private_dir(&nested).expect("create");
+        create_private_dir(&nested).expect("creating again is a no-op");
+        assert!(nested.is_dir());
+
+        let blocked = tmp.path().join("file");
+        fs::write(&blocked, b"").expect("write");
+        assert!(create_private_dir(&blocked.join("dir")).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |dir: &Path| fs::metadata(dir).expect("metadata").permissions().mode();
+            for dir in [tmp.path().join("a"), nested.clone()] {
+                assert_eq!(mode(&dir) & 0o077, 0, "{dir:?}: {:o}", mode(&dir));
+            }
+            let shared = tmp.path().join("shared");
+            fs::create_dir(&shared).expect("mkdir");
+            fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).expect("chmod");
+            create_private_dir(&shared).expect("existing");
+            assert_eq!(mode(&shared) & 0o777, 0o755);
+        }
     }
 }

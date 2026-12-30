@@ -1,0 +1,17 @@
+name: read
+description: Read a file. Use read.matches for matching lines and context.
+input_schemas:
+  default: read.json
+  matches: matches.json
+output_schemas:
+  default: {type: string}
+  windows: ":records"
+modes:
+  default: {input: default, output: default}
+  matches:
+    description: Find literal matches in a UTF-8 file and merge overlapping context windows.
+    input: matches
+    output: windows
+    manual: ":manual"
+    view: ":plain"
+    exposure: deferred

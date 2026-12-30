@@ -27,12 +27,10 @@ pub(super) fn declaration(function: &str, tool: &ToolDefinition) -> Result<Strin
         Some(schema) => writer.annotation(&subset.apply(schema)?.schema),
         None => "Any".into(),
     };
-    writeln!(
-        writer.text,
-        "async def {function}({parameters}) -> {output}: ..."
-    )
-    .expect("writing to a String cannot fail");
-    Ok(writer.text)
+    Ok(format!(
+        "{}async def {function}({parameters}) -> {output}: ...\n",
+        writer.text
+    ))
 }
 
 struct Writer<'a> {
@@ -181,6 +179,10 @@ impl Writer<'_> {
         }
     }
 
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     fn array(&mut self, schema: &Value) -> String {
         let item = if array(schema, "prefixItems").is_empty() {
             self.annotation(&schema["items"])
@@ -196,13 +198,16 @@ impl Writer<'_> {
         // A single generic alias keeps nested arrays linear in schema depth.
         let name = format!("_array_{}", self.function);
         if !self.array_defined {
-            writeln!(self.text, "type {name}[T] = list[T] | tuple[T, ...]")
-                .expect("writing to a String cannot fail");
+            let _ = writeln!(self.text, "type {name}[T] = list[T] | tuple[T, ...]");
             self.array_defined = true;
         }
         format!("{name}[{item}]")
     }
 
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     fn dictionary(&mut self, object: &Object<'_>) -> String {
         if object.fields.is_empty() {
             let value = self.annotation(object.additional());
@@ -228,12 +233,11 @@ impl Writer<'_> {
         };
         let name = format!("_{}_{}", self.function, self.next);
         self.next += 1;
-        writeln!(
+        let _ = writeln!(
             self.text,
             "{name} = TypedDict(\"{name}\", {{{}}}{extra})",
             fields.join(", ")
-        )
-        .expect("writing to a String cannot fail");
+        );
         name
     }
 }

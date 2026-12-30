@@ -1,4 +1,4 @@
-//! Typed lifecycle events and ordered host subscriptions (#261).
+//! Typed lifecycle events, ordered subscriptions and outcome policy (#261, #1029).
 
 use std::sync::Arc;
 
@@ -6,6 +6,10 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use verona_content::{block::ToolCallBlock, item::Item};
+use verona_log::{
+    Loggable, RenderResult, Visible,
+    policy::{Public, Rules},
+};
 use verona_model::{
     id::{AttemptId, InvocationId, MessageId, OperationId, ScopeId, SessionId},
     operation::OperationState,
@@ -13,8 +17,10 @@ use verona_model::{
 };
 use verona_tools::result::ToolResult;
 
+use crate::error::{HandlerError, OutcomeError, RegisterError};
+
 /// A point in the engine lifecycle. Handlers subscribe to individual points.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Point {
     /// First startup of a session.
@@ -35,6 +41,24 @@ pub enum Point {
     ScopeClose,
 }
 
+/// Logged under the name that settings and the recorded [`Event`] use (#1343).
+impl Loggable for Point {
+    type Policy = Rules<Public>;
+
+    fn write_visible(&self, out: &mut Visible<'_>) -> RenderResult {
+        out.text(match self {
+            Self::SessionStart => "session_start",
+            Self::SessionEnd => "session_end",
+            Self::BeforeTool => "before_tool",
+            Self::AfterTool => "after_tool",
+            Self::UserMessage => "user_message",
+            Self::Stop => "stop",
+            Self::ScopeEnter => "scope_enter",
+            Self::ScopeClose => "scope_close",
+        })
+    }
+}
+
 /// Why the engine stopped a turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -43,7 +67,8 @@ pub enum Stop {
     EndTurn,
     /// The client interrupted execution.
     Interrupted,
-    /// A different provider stop reason.
+    /// A provider stop that did not end the turn, such as the output limit
+    /// or a refusal. A stop sequence ends the turn, so it is [`Self::EndTurn`].
     Provider,
     /// Maximum number of iterations.
     IterationLimit,
@@ -53,7 +78,7 @@ pub enum Stop {
 
 /// The event as seen by one handler. Tool input replacements are visible to
 /// subsequent handlers, while the model's original output stays immutable.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "point", rename_all = "snake_case")]
 pub enum Event {
     /// The initial session startup.
@@ -146,11 +171,38 @@ impl Event {
     }
 }
 
+/// A handler name was empty or contained only whitespace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("expected a nonblank hook handler name")]
+pub struct HandlerNameError;
+
+verona_types::validated_string! {
+    /// A nonblank registration name. All whitespace and punctuation are
+    /// significant. The registry enforces uniqueness at each hook point.
+    ///
+    /// The name is a label, never a secret. A log shows it (#1343), the journal
+    /// stores it, and the model reads it when the hook withholds a call. Only a
+    /// host, its settings or a trusted checkout's settings can choose one.
+    #[derive(verona_log::Loggable)]
+    #[loggable(
+        public,
+        reason = "A label from the host or trusted settings that the journal and the model already get"
+    )]
+    pub struct HandlerName(String);
+    error = HandlerNameError;
+    validate = |name: &str| if name.trim().is_empty() {
+        Err(HandlerNameError)
+    } else {
+        Ok(())
+    };
+}
+
 /// Immutable request recorded before invoking the handler.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RecordedHookRequest")]
 pub struct Request {
     /// The host-provided registration name.
-    pub handler: String,
+    pub handler: HandlerName,
     /// Session whose lifecycle is being observed.
     pub session_id: SessionId,
     /// The source event when this notification follows a journal event.
@@ -159,8 +211,43 @@ pub struct Request {
     pub event: Event,
 }
 
+/// The input of a recorded hook operation, before validating its handler name.
+///
+/// Older records could contain a blank name. Decode the complete record first
+/// so replay can distinguish that case from malformed fields, including
+/// duplicates. Only a successful conversion to [`Request`] can reach a handler.
+#[derive(Deserialize)]
+#[serde(rename = "Request")]
+pub struct RecordedHookRequest {
+    handler: String,
+    session_id: SessionId,
+    source: Option<EventRef>,
+    event: Event,
+}
+
+impl std::fmt::Debug for RecordedHookRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecordedHookRequest")
+            .field("session_id", &self.session_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl TryFrom<RecordedHookRequest> for Request {
+    type Error = HandlerNameError;
+
+    fn try_from(record: RecordedHookRequest) -> Result<Self, Self::Error> {
+        Ok(Self {
+            handler: HandlerName::new(record.handler)?,
+            session_id: record.session_id,
+            source: record.source,
+            event: record.event,
+        })
+    }
+}
+
 /// One handler's decision. Handlers cannot approve tool execution.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Outcome {
     /// Continue to the next handler.
@@ -202,31 +289,85 @@ impl Outcome {
     /// # Errors
     /// Rejects blank messages, attempts to change an already-observed event
     /// and context additions to a session being sealed.
-    pub fn validate(&self, point: Point) -> Result<(), &'static str> {
+    pub fn validate(&self, point: Point) -> Result<(), OutcomeError> {
+        // Error precedence is part of the handler protocol. Check the point
+        // first for continuation and combined edits, the text first for blocks
+        // and context-only responses.
+        let proposal = || match point {
+            Point::BeforeTool => Ok(()),
+            Point::AfterTool
+            | Point::SessionStart
+            | Point::SessionEnd
+            | Point::UserMessage
+            | Point::Stop
+            | Point::ScopeEnter
+            | Point::ScopeClose => Err(OutcomeError::NoProposal),
+        };
+        let context = |text: &str| {
+            if text.trim().is_empty() {
+                Err(OutcomeError::BlankContext)
+            } else {
+                Ok(())
+            }
+        };
         match self {
-            Self::RequireContinuation { .. } if point != Point::Stop => {
-                Err("continuation requires a stop event")
+            Self::Continue {} => Ok(()),
+            Self::RequireContinuation { reason } => match point {
+                Point::Stop if reason.trim().is_empty() => Err(OutcomeError::BlankContinuation),
+                Point::Stop => Ok(()),
+                Point::BeforeTool
+                | Point::AfterTool
+                | Point::SessionStart
+                | Point::SessionEnd
+                | Point::UserMessage
+                | Point::ScopeEnter
+                | Point::ScopeClose => Err(OutcomeError::NoStop),
+            },
+            Self::Block { reason } => {
+                if reason.trim().is_empty() {
+                    return Err(OutcomeError::BlankBlock);
+                }
+                proposal()
             }
-            Self::RequireContinuation { reason } if reason.trim().is_empty() => {
-                Err("empty continuation reason")
+            Self::ModifyInput { .. } => proposal(),
+            Self::ModifyInputAndAddContext { text, .. } => {
+                proposal()?;
+                context(text)
             }
-            Self::Block { reason } if reason.trim().is_empty() => Err("empty hook block reason"),
-            Self::Block { .. }
-            | Self::ModifyInput { .. }
-            | Self::ModifyInputAndAddContext { .. }
-                if point != Point::BeforeTool =>
-            {
-                Err("only a proposed tool can be blocked or edited")
+            Self::AddContext { text } => {
+                context(text)?;
+                match point {
+                    Point::SessionEnd => Err(OutcomeError::SessionEnding),
+                    Point::BeforeTool
+                    | Point::AfterTool
+                    | Point::SessionStart
+                    | Point::UserMessage
+                    | Point::Stop
+                    | Point::ScopeEnter
+                    | Point::ScopeClose => Ok(()),
+                }
             }
-            Self::AddContext { text } | Self::ModifyInputAndAddContext { text, .. }
-                if text.trim().is_empty() =>
-            {
-                Err("empty hook context")
-            }
-            Self::AddContext { .. } if point == Point::SessionEnd => {
-                Err("cannot add context while ending a session")
-            }
-            _ => Ok(()),
+        }
+    }
+
+    /// External text the engine redacts before recording a decision.
+    /// Proposed arguments stay intact for schema and permission checks.
+    pub fn message_mut(&mut self) -> Option<&mut String> {
+        match self {
+            Self::Continue {} | Self::ModifyInput { .. } => None,
+            Self::Block { reason } | Self::RequireContinuation { reason } => Some(reason),
+            Self::AddContext { text } | Self::ModifyInputAndAddContext { text, .. } => Some(text),
+        }
+    }
+
+    /// Text to enqueue after validating this decision for `event`. A stop
+    /// check with no allowance left is recorded without another message.
+    #[must_use]
+    pub fn context(&self, event: &Event) -> Option<&str> {
+        match self {
+            Self::Continue {} | Self::Block { .. } | Self::ModifyInput { .. } => None,
+            Self::RequireContinuation { reason } => event.can_continue().then_some(reason),
+            Self::AddContext { text } | Self::ModifyInputAndAddContext { text, .. } => Some(text),
         }
     }
 }
@@ -257,15 +398,17 @@ pub trait Handler: Send + Sync {
     /// Observe a single event.
     ///
     /// # Errors
-    /// Return a diagnostic on failure. Failed pre-tool handlers withhold
-    /// dispatch by default. Failures at observational points never undo the event.
-    async fn run(&self, request: &Request) -> Result<Outcome, String>;
+    /// Returns why the run failed. The engine records the error's message, so
+    /// leave credentials out of it. Return a failure of your own as
+    /// [`HandlerError::Host`]. Failed pre-tool handlers withhold dispatch by
+    /// default. Failures at observational points never undo the event.
+    async fn run(&self, request: &Request) -> Result<Outcome, HandlerError>;
 }
 
 #[derive(Clone)]
 struct Registration {
     point: Point,
-    name: String,
+    name: HandlerName,
     handler: Arc<dyn Handler>,
     filter: Option<crate::config::Selector>,
 }
@@ -289,7 +432,7 @@ impl Default for Registry {
 impl std::fmt::Debug for Registry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_list()
-            .entries(self.handlers.iter().map(|r| (r.point, &r.name)))
+            .entries(self.handlers.iter().map(|r| (r.point, r.name.as_str())))
             .finish()
     }
 }
@@ -321,19 +464,19 @@ impl Registry {
         point: Point,
         name: impl Into<String>,
         handler: Arc<dyn Handler>,
-    ) -> Result<(), &'static str> {
-        self.register_when(point, name.into(), handler, None)
+    ) -> Result<(), RegisterError> {
+        self.register_when(point, HandlerName::new(name)?, handler, None)
     }
 
     pub(crate) fn register_when(
         &mut self,
         point: Point,
-        name: String,
+        name: HandlerName,
         handler: Arc<dyn Handler>,
         filter: Option<crate::config::Selector>,
-    ) -> Result<(), &'static str> {
-        if name.trim().is_empty() || self.matching(point).any(|(n, _)| n == name) {
-            return Err("expected a unique nonempty handler name at this hook point");
+    ) -> Result<(), RegisterError> {
+        if self.matching(point).any(|(n, _)| n == &name) {
+            return Err(RegisterError::Duplicate);
         }
         self.handlers.push(Registration {
             point,
@@ -351,16 +494,19 @@ impl Registry {
     }
 
     /// All subscriptions at this point, before applying event filters.
-    pub fn matching(&self, point: Point) -> impl Iterator<Item = (&str, &Arc<dyn Handler>)> {
+    pub fn matching(
+        &self,
+        point: Point,
+    ) -> impl Iterator<Item = (&HandlerName, &Arc<dyn Handler>)> {
         self.handlers
             .iter()
-            .filter_map(move |r| (r.point == point).then_some((r.name.as_str(), &r.handler)))
+            .filter_map(move |r| (r.point == point).then_some((&r.name, &r.handler)))
     }
 
     /// Handlers to invoke, in registration order. Select before recording
     /// operations so a nonmatching Claude hook leaves no synthetic receipt.
     #[must_use]
-    pub fn for_event(&self, event: &Event) -> Vec<(&str, &Arc<dyn Handler>)> {
+    pub fn for_event(&self, event: &Event) -> Vec<(&HandlerName, &Arc<dyn Handler>)> {
         let mut selected = std::collections::BTreeSet::new();
         self.handlers
             .iter()
@@ -370,7 +516,7 @@ impl Registry {
                         .as_ref()
                         .is_none_or(|f| f.select(event, &mut selected))
             })
-            .map(|r| (r.name.as_str(), &r.handler))
+            .map(|r| (&r.name, &r.handler))
             .collect()
     }
 }

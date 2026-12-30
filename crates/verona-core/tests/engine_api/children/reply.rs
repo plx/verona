@@ -7,11 +7,13 @@ use verona_content::{
 };
 use verona_core::{
     api::{ChildRole, ChildStatus},
+    controls::ModelOverride,
     r#loop::{LoopStop, RunOutcome},
     roles::RoleProviders,
     structured::OutputContract,
 };
 use verona_model::{event::EventKind, operation::OperationState, state::SentMessage};
+use verona_protocol::event::Ephemeral;
 use verona_provider::event::{DecodedResponse, StopReason};
 use verona_tools_fs::read::ReadTool;
 
@@ -19,8 +21,13 @@ const HANDOFF: &str = "Internal notes about the test results.";
 const NARRATION: &str = "I will check the file.";
 
 fn engine(f: &Fixture, provider: &ScriptedProvider, config: LoopConfig) -> Engine {
-    let store = ProjectStore::open(f.0.join("data"), Arc::new(ModelIndexer)).expect("open project");
-    std::fs::write(f.0.join("notes"), "sample").expect("write sample file");
+    builder(f, provider, config).build()
+}
+
+fn builder(f: &Fixture, provider: &ScriptedProvider, config: LoopConfig) -> EngineBuilder {
+    let store =
+        ProjectStore::open(f.root.join("data"), Arc::new(ModelIndexer)).expect("open project");
+    std::fs::write(f.root.join("notes"), "sample").expect("write sample file");
     let mut tools = ToolRegistry::new();
     tools
         .register(ToolOrigin::Builtin, Arc::new(ReadTool::new(Arc::default())))
@@ -30,10 +37,11 @@ fn engine(f: &Fixture, provider: &ScriptedProvider, config: LoopConfig) -> Engin
         credentials: Credentials::None,
         preamble: RequestPreamble::assemble(&SystemPrompt { blocks: vec![] }, &tools),
         tools: Arc::new(tools),
-        environment: Some(verona_tools::context::EnvironmentHandle::new(Arc::new(
-            verona_exec::local::LocalEnvironment::new(&f.0).expect("open local workspace"),
-        )
-            as Arc<dyn verona_exec::env::Environment>)),
+        environment: Some(verona_tools::context::EnvironmentHandle::new::<
+            Arc<dyn verona_exec::env::Environment>,
+        >(Arc::new(
+            verona_exec::local::LocalEnvironment::new(&f.root).expect("open local workspace"),
+        ))),
         config,
     };
     let model =
@@ -64,14 +72,13 @@ fn engine(f: &Fixture, provider: &ScriptedProvider, config: LoopConfig) -> Engin
         SessionProjectAssigned {
             project_id: "demo".into(),
             basis: ProjectBasis::Declared,
-            working_directory: Some(f.0.to_string_lossy().into_owned()),
+            working_directory: serde_json::from_value(json!(f.root)).unwrap(),
             source: None,
         },
         setup,
     )
     .config(settings)
     .roles(RoleProviders::new(catalog))
-    .build()
 }
 
 fn limit(count: usize) -> LoopConfig {
@@ -96,10 +103,10 @@ fn read_notes(reason: StopReason) -> Turn {
         .stop(reason)
 }
 
-fn frozen_reply(child: &ChildSession, run: &RunOutcome, internal: &str) -> SentMessage {
+async fn frozen_reply(child: &ChildSession, run: &RunOutcome, internal: &str) -> SentMessage {
     let id = *run.invocations.last().expect("last invocation");
     let reader = child.handle().reader();
-    let state = reader.state().expect("reconstruct child");
+    let state = replayed(child.handle()).await;
     let record = state.invocations.get(id).expect("invocation record");
     let object = reader
         .object(record.output_ref.expect("output reference"))
@@ -108,7 +115,8 @@ fn frozen_reply(child: &ChildSession, run: &RunOutcome, internal: &str) -> SentM
         serde_json::from_slice(&object.bytes).expect("decode child response");
     assert!(output.blocks.contains(&ContentBlock::text(internal)));
     let events = reader
-        .events(Seq::ZERO, reader.head().expect("child head"))
+        .offload(|reader| reader.events(Seq::ZERO, reader.head()?))
+        .await
         .expect("child events");
     let completion = events
         .iter()
@@ -154,7 +162,7 @@ async fn exhausted(script: Script, count: usize, internal: &str) {
     let f = Fixture::new();
     let provider = ScriptedProvider::new(script.turn(Turn::new().text("combined")));
     let engine = engine(&f, &provider, limit(count));
-    let parent = engine.open(start()).expect("open parent");
+    let parent = engine.open(start()).await.expect("open parent");
     let task = SystemIdGen.next_id();
     let child = engine
         .spawn_child(&parent, task, "first task")
@@ -168,13 +176,13 @@ async fn exhausted(script: Script, count: usize, internal: &str) {
         .expect("child ran");
     assert_eq!(run.stop, LoopStop::IterationLimit);
     assert_eq!(run.invocations.len(), count);
-    let sent = frozen_reply(&child, &run, internal);
+    let sent = frozen_reply(&child, &run, internal).await;
     let result = child.join().await.expect("join child");
     assert_eq!(result.message, sent.sent.message_id);
     assert_eq!(result.status, ChildStatus::Stopped);
     assert_eq!(result.reason.as_deref(), Some("Iteration limit reached."));
     assert_eq!(result.text, "");
-    let inbox = parent.reader().state().expect("reconstruct parent").inbox;
+    let inbox = replayed(&parent).await.inbox;
     let receipt = &inbox.get(result.message).expect("received reply").received;
     assert_eq!(receipt.origin, Some(sent.sent_by));
     assert_eq!(receipt.in_reply_to, Some(task));
@@ -231,7 +239,7 @@ async fn a_rejected_handoff_cannot_promote_the_last_tool_turn_to_an_answer() {
             .turn(Turn::new().text(HANDOFF.repeat(2000))),
     );
     let engine = engine(&f, &provider, limit(2));
-    let parent = engine.open(start()).unwrap();
+    let parent = engine.open(start()).await.unwrap();
     let task = SystemIdGen.next_id();
     let child = engine
         .spawn_child(&parent, task, "check notes")
@@ -248,7 +256,7 @@ async fn a_rejected_handoff_cannot_promote_the_last_tool_turn_to_an_answer() {
     assert_eq!(result.text, "");
     // The failed run has no RunOutcome. The fallback sees the earlier
     // presentation of the task, even though both outputs were recorded.
-    let state = child.handle().reader().state().unwrap();
+    let state = replayed(child.handle()).await;
     assert_eq!(state.inbox.get(task).unwrap().presented_in.len(), 1);
     assert_eq!(
         state
@@ -273,7 +281,7 @@ async fn a_real_continuation_returns_its_structured_reply() {
     );
     let config = limit(3).with_output_contract(OutputContract::new(json!({"type":"integer"})));
     let engine = engine(&f, &provider, config);
-    let parent = engine.open(start()).unwrap();
+    let parent = engine.open(start()).await.unwrap();
     let child = engine
         .spawn_child(&parent, SystemIdGen.next_id(), "count results")
         .await
@@ -282,6 +290,53 @@ async fn a_real_continuation_returns_its_structured_reply() {
     assert_eq!(result.status, ChildStatus::Completed);
     assert_eq!(result.text, "42");
     assert_eq!(result.structured_output, Some(json!(42)));
+    provider.assert_finished();
+}
+
+#[tokio::test]
+async fn a_root_contract_reaches_no_new_child_and_an_old_child_keeps_its_own() {
+    let f = Fixture::new();
+    let contract = OutputContract::new(json!({"type":"integer"}));
+    // Before #1292 the contract was part of the setup, so a child got it.
+    let provider = ScriptedProvider::new(Script::new().turn(Turn::new().text("1")));
+    let config = limit(3).with_output_contract(contract.clone());
+    let engine = engine(&f, &provider, config);
+    let parent = engine.open(start()).await.unwrap();
+    let old = engine
+        .spawn_child(&parent, SystemIdGen.next_id(), "count results")
+        .await
+        .unwrap();
+    assert_eq!(old.join().await.unwrap().structured_output, Some(json!(1)));
+    let old_id = old.handle().id();
+    drop((old, parent, engine));
+
+    let provider = ScriptedProvider::new(
+        Script::new()
+            .turn(Turn::new().text("plain"))
+            .turn(Turn::new().text("2"))
+            .turn(Turn::new().text("plain")),
+    );
+    let engine = builder(&f, &provider, limit(3))
+        .output_contract(Some(contract))
+        .build();
+    let resume = Command::ResumeSession { session: old_id };
+    let old = engine
+        .open(ClientCommand::new("resume", resume))
+        .await
+        .unwrap();
+    old.submit(message(&old)).await.unwrap();
+    let run = old.wait_idle().await.unwrap().unwrap();
+    assert_eq!(run.structured_output, Some(json!(2)));
+
+    let parent = engine.open(start()).await.unwrap();
+    let new = engine
+        .spawn_child(&parent, SystemIdGen.next_id(), "describe results")
+        .await
+        .unwrap();
+    let result = new.join().await.unwrap();
+    assert_eq!(result.status, ChildStatus::Completed);
+    assert_eq!(result.text, "plain");
+    assert_eq!(result.structured_output, None);
     provider.assert_finished();
 }
 
@@ -297,7 +352,7 @@ async fn a_child_can_answer_in_a_role_named_compaction() {
         ),
     );
     let engine = engine(&f, &provider, limit(1));
-    let parent = engine.open(start()).unwrap();
+    let parent = engine.open(start()).await.unwrap();
     let role = ChildRole {
         role: "compaction".into(),
         ..Default::default()
@@ -310,4 +365,85 @@ async fn a_child_can_answer_in_a_role_named_compaction() {
     assert_eq!(result.status, ChildStatus::Completed);
     assert_eq!(result.text, "Public answer");
     assert_eq!(provider.canonical_requests()[0].model.as_str(), "compact");
+}
+
+/// The advice is for the person who runs the host, and the parent's model could
+/// not follow it (#1337).
+#[tokio::test]
+async fn only_the_client_of_a_child_without_a_key_gets_the_advice_of_the_host() {
+    let f = Fixture::new();
+    let provider = ScriptedProvider::new(Script::new());
+    let mut roles = RoleProviders::new(verona_catalog::model::Catalog::default());
+    roles.set_unavailable("other", "checked OTHER_KEY");
+    roles.advise_unavailable("restart the host");
+    let config = verona_config::load::Loader::new()
+        .defaults(toml::toml! {
+            [roles.child]
+            [providers.priority]
+            global = ["other"]
+            [providers.other.roles.child]
+            model = "child-model"
+        })
+        .load()
+        .expect("configure the role of the child");
+    let engine = f.builder_with_provider(provider.clone());
+    let engine = engine.roles(roles).config(config).build();
+    let parent = engine.open(start()).await.expect("open the parent");
+    let pinned = ChildRole {
+        model: Some(ModelOverride {
+            provider: "other".into(),
+            model: "pinned-model".into(),
+            effort: None,
+        }),
+        ..ChildRole::default()
+    };
+    let unserved = "no provider can serve role `child` or its fallbacks";
+    let rejected = "session override for role `child` on other cannot serve it: \
+                    unavailable (checked OTHER_KEY)";
+    for (selection, to_parent, to_client) in [
+        (
+            ChildRole::default(),
+            unserved,
+            format!("{unserved}: other: unavailable (checked OTHER_KEY)"),
+        ),
+        (pinned, rejected, rejected.to_owned()),
+    ] {
+        let child = engine
+            .spawn_child_with_role(&parent, SystemIdGen.next_id(), "task", selection)
+            .await
+            .expect("start the child");
+        let result = child.join().await.expect("the child's outcome");
+        assert_eq!(result.status, ChildStatus::Failed);
+        assert_eq!(result.reason.as_deref(), Some(to_parent));
+
+        let handle = child.handle();
+        let mut events = handle
+            .reader()
+            .subscribe(Seq::ZERO)
+            .await
+            .expect("subscribe to the child");
+        handle
+            .submit(message(handle))
+            .await
+            .expect("message the child");
+        let error = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let event = events.try_next().await.expect("event").expect("open feed");
+                if let ClientEvent::Ephemeral(frame) = event
+                    && let Ephemeral::Error { error } = frame.event
+                {
+                    break error;
+                }
+            }
+        })
+        .await
+        .expect("the error of the turn");
+        assert_eq!(error.message, format!("{to_client}; restart the host"));
+        // Of two callers that wait for the turn, only the one that passes the
+        // error on to a client gets the advice (#1458).
+        let waited = handle.wait_idle().await.expect_err("failed turn");
+        assert_eq!(waited.message, to_client);
+        assert_eq!(handle.wait_idle_for_client().await, Err(error));
+    }
+    provider.assert_finished();
 }

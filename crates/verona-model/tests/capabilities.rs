@@ -1,5 +1,7 @@
 //! Scope-local and rederivable capability placement, data model spec 11.1–11.2 (#217).
 
+#![cfg(test)]
+
 use proptest::prelude::*;
 use verona_model::{
     capability::{Index, Manual, active, plan_hoist},

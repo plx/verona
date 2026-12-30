@@ -2,10 +2,12 @@
 
 use super::*;
 
-use std::fs;
+use std::{fs, io::ErrorKind};
+use verona_model::{id::Seq, operation::OperationSettled, refs::ActorRef};
+use verona_store::{journal::Journal, objects::ObjectStore};
 
 fn put(f: &Fixture, path: &str, content: impl AsRef<[u8]>) {
-    let file = f.0.join(path);
+    let file = f.root.join(path);
     fs::create_dir_all(file.parent().expect("fixture directory")).expect("create config parent");
     fs::write(file, content).expect("write hook settings");
 }
@@ -51,6 +53,57 @@ async fn resume(f: &Fixture, url: &str, id: &str) {
     assert_eq!(result["session"], id);
 }
 
+// The error recorded for each failed hook in every session of the fixture's
+// project. That includes a command hook that exits 1 without JSON output, as
+// Python does on a failed `assert`.
+fn hook_failures(f: &Fixture) -> Vec<String> {
+    let store = project_store(f);
+    let mut failures = Vec::new();
+    for session in store.session_ids().expect("fixture sessions") {
+        for event in store
+            .read_events(&session, Seq::ZERO)
+            .expect("recorded events")
+        {
+            let ActorRef::External { name: hook } = event.actor else {
+                continue;
+            };
+            if event.kind != EventKind::OperationFailed {
+                continue;
+            }
+            let settled: OperationSettled =
+                serde_json::from_value(event.data).expect("settled operation");
+            let reference = settled.result_ref.expect("failure result");
+            let result = store
+                .objects()
+                .get(reference.as_digest())
+                .expect("failure result object");
+            let result: Value = serde_json::from_slice(&result.bytes).expect("failure JSON");
+            failures.push(format!("{hook}: {}", result["error"]));
+        }
+    }
+    failures
+}
+
+// Check all that the hooks have written to a file, or `None` for no file. A
+// failed hook does not fail the run, so the message says why any hook failed.
+#[track_caller]
+fn assert_written(f: &Fixture, file: &str, expected: Option<&str>) {
+    let written = match fs::read_to_string(f.root.join(file)) {
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        read => Some(read.expect("read hook output")),
+    };
+    assert_eq!(
+        written.as_deref(),
+        expected,
+        "unexpected `{file}`; failed hooks: {:#?}",
+        hook_failures(f)
+    );
+}
+
+// A hook runs in a cleared environment, so `python3` resolves through the
+// default search path. On macOS that is the `/usr/bin/python3` shim, which can
+// take seconds to start on a busy runner and outlasted a 10-second timeout
+// there (#897). The run waits for every hook, so this bound only stops a hang.
 fn claude_command(label: &str) -> Value {
     json!({
         "type": "command", "command": "python3",
@@ -62,7 +115,7 @@ assert "ANTHROPIC_API_KEY" not in os.environ
 with open("events", "a") as out:
     print(sys.argv[2], request["hook_event_name"], file=out)
 "#, "${CLAUDE_PROJECT_DIR}", label],
-        "timeout": 10
+        "timeout": 120
     })
 }
 
@@ -71,7 +124,6 @@ async fn project_hooks_wait_for_trust_and_cold_resume_rechecks_it_without_replay
     let f = Fixture::new();
     let server = serve(4).await;
     let url = server.uri();
-    let events = f.0.join("events");
     put(
         &f,
         ".verona/config.toml",
@@ -105,20 +157,21 @@ async fn project_hooks_wait_for_trust_and_cold_resume_rechecks_it_without_replay
         .to_string(),
     );
     start(&f, &url).await;
-    assert!(!events.exists());
+    assert_written(&f, "events", None);
     success(f.subcommand("", "trust").arg("--yes")).await;
     success(f.subcommand("", "config").arg("validate")).await;
-    assert!(!events.exists(), "validation must never spawn a hook");
+    // Validation must never spawn a hook.
+    assert_written(&f, "events", None);
     let id = start(&f, &url).await;
     let turn = "native\nproject UserPromptSubmit\nlocal UserPromptSubmit\n";
     let first = format!("project SessionStart\n{turn}");
-    assert_eq!(fs::read_to_string(&events).unwrap(), first);
+    assert_written(&f, "events", Some(&first));
     resume(&f, &url, &id).await;
     let before_revoke = format!("{first}{turn}");
-    assert_eq!(fs::read_to_string(&events).unwrap(), before_revoke);
+    assert_written(&f, "events", Some(&before_revoke));
     success(f.subcommand("", "trust").arg("--revoke")).await;
     resume(&f, &url, &id).await;
-    assert_eq!(fs::read_to_string(&events).unwrap(), before_revoke);
+    assert_written(&f, "events", Some(&before_revoke));
 }
 
 #[tokio::test]
@@ -146,20 +199,14 @@ async fn host_hooks_survive_untrusted_disabling_and_honor_the_host_source_toggle
     put(&f, ".verona/config.local.toml", "[hooks]\nhandlers=[]");
     put(&f, ".claude/settings.json", r#"{"disableAllHooks":true}"#);
     start(&f, &server.uri()).await;
-    assert_eq!(
-        fs::read_to_string(f.0.join("events")).unwrap(),
-        "host\nuser UserPromptSubmit\n"
-    );
+    assert_written(&f, "events", Some("host\nuser UserPromptSubmit\n"));
     put(
         &f,
         "home/config/config.toml",
         format!("{native}\n[instructions.sources]\nclaude=false\n"),
     );
     start(&f, &server.uri()).await;
-    assert_eq!(
-        fs::read_to_string(f.0.join("events")).unwrap(),
-        "host\nuser UserPromptSubmit\nhost\n"
-    );
+    assert_written(&f, "events", Some("host\nuser UserPromptSubmit\nhost\n"));
 }
 
 #[tokio::test]
@@ -206,12 +253,27 @@ async fn matching_command_can_block_an_allowed_tool_even_under_continue_policy()
             ]}})
             .to_string(),
         );
-        success(
+        let run = success(
             f.command(&server.uri())
                 .env("SHELL", "/bin/sh")
                 .arg("Call the fixture tool"),
         )
         .await;
+        // The default log warns about the failure, without the command (#1343).
+        let log = String::from_utf8_lossy(&run.stderr);
+        let warnings: Vec<_> = log
+            .lines()
+            .filter(|line| line.contains("a hook failed"))
+            .collect();
+        assert_eq!(warnings.len(), usize::from(code == 1), "{log}");
+        for line in warnings {
+            assert!(
+                line.contains("claude.project.PreToolUse.1.0")
+                    && line.contains("exited with status 1"),
+                "{line}"
+            );
+        }
+        assert!(!log.contains("echo matched"), "{log}");
         let body: Value = server.received_requests().await.unwrap()[index]
             .body_json()
             .unwrap();
@@ -221,16 +283,75 @@ async fn matching_command_can_block_an_allowed_tool_even_under_continue_policy()
         assert_eq!(
             result["is_error"].as_bool().unwrap_or(false),
             blocked,
-            "{result}"
+            "{result}; failed hooks: {:#?}",
+            hook_failures(&f)
         );
         if code == 2 {
             assert!(result.to_string().contains("fixture-note"), "{result}");
         }
     }
-    assert_eq!(
-        fs::read_to_string(f.0.join("events")).unwrap(),
-        "matched\nmatched\nmatched\n"
+    assert_written(&f, "events", Some("matched\nmatched\nmatched\n"));
+    // Before a tool call, exit 2 is a decision and exit 1 a recorded failure.
+    let failure =
+        r#"hook:claude.project.PreToolUse.1.0: "pre-tool command hook exited unsuccessfully""#;
+    assert_eq!(hook_failures(&f), [failure, failure]);
+}
+
+// The shell reports a missing program only by its exit status, so without the
+// warning nobody would learn that the hook does nothing (#1366).
+#[tokio::test]
+async fn a_hook_whose_program_is_missing_warns_and_the_run_and_a_resume_go_on() {
+    let f = Fixture::new();
+    let server = serve(2).await;
+    let url = server.uri();
+    put(
+        &f,
+        "home/config/config.toml",
+        r#"
+        [[hooks.handlers]]
+        name = "misspelled"
+        point = "user_message"
+        type = "command"
+        command = "verona-fixture-missing-hook --check"
+        timeout_secs = 20
+    "#,
     );
+    put(
+        &f,
+        "user/.claude/settings.json",
+        json!({"hooks":{"Stop":[{"hooks":[
+            {"type":"command","command":"echo fixture-note; exit 1"},
+            {"type":"command","command":"echo '{}'; exit 1"}
+        ]}]}})
+        .to_string(),
+    );
+    let run = success(f.command(&url).args(["Test hooks", "-o", "json"])).await;
+    let log = String::from_utf8_lossy(&run.stderr);
+    let warnings: Vec<_> = log
+        .lines()
+        .filter(|line| line.contains("a hook failed"))
+        .collect();
+    assert_eq!(warnings.len(), 2, "{log}");
+    for (line, hook, failure) in [
+        (warnings[0], "misspelled", "exited with status 127"),
+        (warnings[1], "claude.user.Stop.0.0", "exited with status 1"),
+    ] {
+        assert!(line.contains(hook) && line.contains(failure), "{line}");
+    }
+    assert!(!log.contains("verona-fixture-missing-hook"), "{log}");
+    assert!(!log.contains("fixture-note"), "{log}");
+    let result: Value = serde_json::from_slice(&run.stdout).expect("run JSON");
+    resume(&f, &url, result["session"].as_str().expect("session ID")).await;
+    // Nothing that a failed hook printed reaches the model.
+    for request in server.received_requests().await.unwrap() {
+        let body = String::from_utf8_lossy(&request.body);
+        assert!(!body.contains("fixture-note"), "{body}");
+    }
+    let turn = [
+        r#"hook:misspelled: "command hook exited unsuccessfully""#,
+        r#"hook:claude.user.Stop.0.0: "command hook exited unsuccessfully""#,
+    ];
+    assert_eq!(hook_failures(&f), [turn, turn].concat());
 }
 
 #[tokio::test]
@@ -269,17 +390,14 @@ async fn http_and_verification_need_trust_and_share_the_configured_continuation_
         ),
     );
     start(&f, &server.uri()).await;
-    assert!(!f.0.join("checks").exists());
+    assert_written(&f, "checks", None);
     assert_eq!(endpoint.received_requests().await.unwrap().len(), 0);
     success(f.subcommand("", "trust").arg("--yes")).await;
     success(f.subcommand("", "config").arg("validate")).await;
     assert_eq!(endpoint.received_requests().await.unwrap().len(), 0);
-    assert!(!f.0.join("checks").exists());
+    assert_written(&f, "checks", None);
     let id = start(&f, &server.uri()).await;
-    assert_eq!(
-        fs::read_to_string(f.0.join("checks")).unwrap(),
-        "check\ncheck\ncheck\n"
-    );
+    assert_written(&f, "checks", Some("check\ncheck\ncheck\n"));
     let event: Value = endpoint.received_requests().await.unwrap()[0]
         .body_json()
         .unwrap();
@@ -309,7 +427,14 @@ async fn validation_ignores_untrusted_settings_and_reports_invalid_granted_comma
         .unwrap();
     assert!(!error.status.success());
     let report = String::from_utf8_lossy(&error.stderr);
-    assert!(report.contains("local Claude hooks"), "{report}");
+    assert!(
+        report.contains("cannot import local Claude hooks from ")
+            && report.contains(
+                "/.claude/settings.local.json: invalid hook at \
+                 `hooks.PreToolUse[0].hooks[0]`: invalid command or unsupported condition or option"
+            ),
+        "{report}"
+    );
     assert!(!report.contains("private-label"));
     let doctor = f
         .subcommand("http://127.0.0.1:1", "doctor")
