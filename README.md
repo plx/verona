@@ -145,7 +145,7 @@ evolve independently before sharing a definition.
 
 Hooks are managed by [hk](https://hk.jdx.dev) and configured in `hk.pkl`.
 
-- **pre-commit** fixes staged files in place (rustfmt, clippy autofixes,
+- **pre-commit** fixes staged files in place (rustfmt, buildifier, clippy autofixes,
   trailing whitespace, final newlines, line endings) and fails on anything it
   cannot fix: remaining clippy warnings, typos, merge-conflict markers, large
   files, and `actionlint` errors in workflows.
