@@ -11,7 +11,11 @@ verona_crate(
     compile_data = ["README.md"],
     disclosure = True,
     tests = {
-        "message": {"srcs": ["tests/ui/extension.rs"]},
+        "message": {"srcs": [
+            "tests/ui/extension.rs",
+            # Only so that rustfmt checks it.
+            "tests/ui.rs",
+        ]},
         # It compiles consumers with Cargo. See //bazel/tests.
         "ui": None,
     },
