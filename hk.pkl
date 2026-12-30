@@ -27,11 +27,17 @@ local clippy: Step = new {
 // fixes staged files in place and stashes unstaged work while it runs.
 steps {
   // Hygiene
-  ["trailing-whitespace"] = Builtins.trailing_whitespace
+  ["trailing-whitespace"] = (Builtins.trailing_whitespace) {
+    // A patch marks an unchanged empty line with one space.
+    exclude = List("**/*.patch")
+  }
   ["newlines"] = Builtins.newlines
   ["mixed-line-ending"] = Builtins.mixed_line_ending
   ["merge-conflict"] = Builtins.check_merge_conflict
-  ["large-files"] = Builtins.check_added_large_files
+  ["large-files"] = (Builtins.check_added_large_files) {
+    // It records a checksum for each crate on each platform.
+    exclude = List("MODULE.bazel.lock")
+  }
   ["typos"] = Builtins.typos
   ["actionlint"] = Builtins.actionlint
 
