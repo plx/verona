@@ -151,6 +151,11 @@ out of its resolution.
 | Cargo checks | `just cargo-checks`, when a manifest, `clippy.toml`, `verona-log` or a crate that it uses changes |
 | Repository | File hygiene, spelling, workflow lints and the dependency audit |
 
+**macOS.** This is the slowest job, and some failures show only there. Wait for
+it before merging. Only the repository's owner may rely on a local run instead:
+`bazel test --config=lint //...` on a Mac, at the commit to be merged, covers
+everything that the job does.
+
 **Choosing targets.** On a pull request, [bazel-diff](https://github.com/Tinder/bazel-diff)
 hashes the target graph of the change and of its base, and only targets whose
 hash differs are built and tested. A change to `.bazelrc`, `MODULE.bazel`, the
