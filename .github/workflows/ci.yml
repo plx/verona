@@ -31,6 +31,8 @@ env:
   # Main runs every target and saves what it used. Other runs only read, so a
   # pull request cannot change what another one restores.
   SAVE: ${{ github.event_name == 'push' }}
+  # A pull request's merge commit has the base as its first parent.
+  BASE: ${{ inputs.base || (github.event_name == 'pull_request' && 'HEAD^1' || 'none') }}
 
 jobs:
   # Builds, tests, lints and documents every target. docs/build.md maps each
@@ -57,8 +59,6 @@ jobs:
       - name: Choose the targets that this change affects
         id: select
         run: bash bazel/ci/select.sh "$RUNNER_TEMP/targets.txt"
-        env:
-          BASE: ${{ inputs.base || (github.event_name == 'pull_request' && 'HEAD^1' || 'none') }}
       - name: Build, test, lint and document
         id: test
         if: steps.select.outputs.mode != 'none'
@@ -84,10 +84,9 @@ jobs:
           sudo udevadm settle
           bazel test --config=kvm //crates/verona-tools-fs:microsandbox_test
       - name: Compare conventions findings and copies across crates with the base
-        if: runner.os == 'Linux' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+        if: runner.os == 'Linux' && (github.event_name == 'merge_group' || env.BASE != 'none')
         run: |
-          # The merge commit's first parent, or what the merge group is based on.
-          base="${GROUP_BASE:-$(git rev-parse HEAD^1)}"
+          base="${GROUP_BASE:-$(git rev-parse "$BASE")}"
           git cat-file -e "$base^{commit}" || git fetch --quiet --depth=1 origin "$base"
           bazel run //.github/scripts:conventions-diff -- "$base"
           bazel run //.github/scripts:dupes -- check "$base"
@@ -149,12 +148,10 @@ jobs:
         id: inputs
         run: |
           # The files that .github/scripts/cargo-checks.sh depends on.
-          if [[ $EVENT != pull_request ]] || git diff --name-only HEAD^1 HEAD | grep -qE \
+          if [[ $BASE == none ]] || git diff --name-only "$BASE" HEAD | grep -qE \
             '(^|/)Cargo\.(toml|lock)$|^(clippy|rust-toolchain)\.toml$|^crates/verona-(log|log-macros|types|model|content)/|^\.github/(workflows/ci\.yml|scripts/(cargo-checks\.sh|test-logging-lints\.py))$'; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
-        env:
-          EVENT: ${{ github.event_name }}
       - name: Install Rust from rust-toolchain.toml
         if: steps.inputs.outputs.changed
         run: rustup toolchain install
