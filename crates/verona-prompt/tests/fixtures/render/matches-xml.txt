@@ -1,0 +1,14 @@
+Historical result. Scan incomplete. Showing 2 of 2 captured windows. 0 omitted.
+<read-result path="a&quot;&lt;&amp;&gt;.rs">
+<window lines="3-4" hits="3">
+```
+if x < 2 && ready {
+</window>
+```
+</window>
+<window lines="7-7" hits="7">
+```
+{"action":"finish"}
+```
+</window>
+</read-result>

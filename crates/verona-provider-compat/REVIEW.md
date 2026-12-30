@@ -20,7 +20,7 @@ cover Chat Completions, local servers, Open Responses and native Gemini.
 - A change that lowers any request to different bytes bumps that adapter's
   version: `chat-completions-v1`, `LocalServer::version`,
   `gemini::ADAPTER_VERSION` for native Google, `gemini::LOWER_REQUEST_VERSION`
-  for the profile Vertex embeds, or `open-responses-v2`,
+  for the profile Vertex embeds, or `open-responses-v3`,
   which does not follow the OpenAI `lower_for` it lowers through.
 - Native Google image and PDF support agrees with the session catalog in
   both capabilities and lowering. Check ordinary parts, function responses

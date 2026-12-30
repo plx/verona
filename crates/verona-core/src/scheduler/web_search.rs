@@ -50,14 +50,13 @@ use verona_prompt::notices::Notice;
 use verona_provider::adapter::WireDialect;
 use verona_provider::request::{CanonicalRequest, Provenance, ToolSpec};
 use verona_roles::resolve::Resolution;
-use verona_tools_web::search::WEB_SEARCH;
-use verona_types::{AdapterId, BindingNamespace, PermissionMode};
+use verona_types::{AdapterId, BindingNamespace, BuiltinTool, PermissionMode};
 
 use super::ScheduleError;
 use crate::controls::read_object;
 use crate::inputs::{Incoming, ready_for_notice};
 use crate::r#loop::{AgentLoop, LoopError};
-use crate::prepare::{BuiltRequest, PrepareInput};
+use crate::prepare::{BuiltRequest, PrepareInput, omitted_blocks};
 use crate::roles::RoleProvider;
 use crate::scope_tools::materialize::StoreMaterializer;
 use crate::session::{EventDraft, Session};
@@ -77,7 +76,10 @@ pub(crate) enum Offer {
 impl Offer {
     pub(super) fn of(request: &CanonicalRequest) -> Self {
         let tools = &request.preamble.tools;
-        match tools.iter().find(|tool| tool.spec.name() == WEB_SEARCH) {
+        match tools
+            .iter()
+            .find(|tool| tool.spec.name() == BuiltinTool::WebSearch.name())
+        {
             None => Self::Absent,
             Some(tool) => match tool.spec {
                 ToolSpec::Function { .. } => Self::Local,
@@ -100,9 +102,9 @@ impl SentTools {
         let hosted = |tool: &Value| {
             tool["type"]
                 .as_str()
-                .is_some_and(|kind| kind.starts_with(WEB_SEARCH))
+                .is_some_and(|kind| kind.starts_with(BuiltinTool::WebSearch.name()))
         };
-        let named = |function: &Value| function["name"] == WEB_SEARCH;
+        let named = |function: &Value| function["name"] == BuiltinTool::WebSearch.name();
         // Chat Completions nests the function, and Gemini a list of them.
         let local = |tool: &Value| {
             named(tool)
@@ -208,8 +210,19 @@ impl AgentLoop {
         }
         let preamble = input.epoch.preamble_ref;
         let dropped = strip_bound(built, input.session_id);
-        let estimate =
-            self.input_estimate(&built.request, &choice.provider, &adapter, preamble, false)?;
+        // This estimate is only for the record. An adapter can refuse these
+        // items, for example while they end with a paused turn. The estimate
+        // then counts every block. If the next request is refused too, that
+        // failure is reported.
+        let omitted = omitted_blocks(&mut built.request, &*provider.adapter).unwrap_or_default();
+        let estimate = self.input_estimate(
+            &built.request,
+            &omitted,
+            &choice.provider,
+            &adapter,
+            preamble,
+            false,
+        )?;
         Ok(Some(ToolChange::Epoch(ChangedTools {
             cost: TransitionCost {
                 tokens_billed_again: estimate.estimated.get(),
@@ -236,12 +249,14 @@ impl AgentLoop {
             earlier.insert(self.sent_offer(sent)?);
         }
         let narrowest = earlier.first().copied();
-        if !self.setup.tools.contains(WEB_SEARCH) || narrowest == Some(Offer::Absent) {
+        if !self.setup.tools.contains(BuiltinTool::WebSearch.name())
+            || narrowest == Some(Offer::Absent)
+        {
             built
                 .request
                 .preamble
                 .tools
-                .retain(|tool| tool.spec.name() != WEB_SEARCH);
+                .retain(|tool| tool.spec.name() != BuiltinTool::WebSearch.name());
         } else {
             let permitted = search.hosted()
                 && narrowest != Some(Offer::Local)
@@ -261,7 +276,7 @@ impl AgentLoop {
         let paths = self.tool_paths().map_err(ScheduleError::from)?;
         let matcher = Matcher::new(&self.tool_rules()?, self.rule_path_bases(paths.as_deref()))
             .map_err(ScheduleError::from)?;
-        Ok(matcher.permits_hosted(WEB_SEARCH))
+        Ok(matcher.permits_hosted(BuiltinTool::WebSearch.name()))
     }
 
     /// Whether the frozen request of `invocation` offers hosted search that

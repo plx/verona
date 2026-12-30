@@ -13,6 +13,7 @@ notify = { workspace = true }
 base64 = { workspace = true }
 image = { workspace = true }
 lopdf = { workspace = true }
+verona-config = { workspace = true }
 verona-tools = { workspace = true }
 verona-exec = { workspace = true }
 verona-syntax = { workspace = true, features = ["structural"] }
@@ -35,6 +36,7 @@ tokio-util = { workspace = true }
 [dev-dependencies]
 tempfile = { workspace = true }
 proptest = { workspace = true }
+verona-tools = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

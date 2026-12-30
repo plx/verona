@@ -16,7 +16,6 @@ use verona_model::transition::region::{CoveredRegion, RegionError};
 use verona_provider::request::{Provenance, RequestItem};
 
 use verona_types::ToolCallId;
-use verona_types::error::ErrorChain;
 
 use super::StoreMaterializer;
 use crate::prepare::{MaterializeError, MaterializedItem, ResultLowering, load_item, sequence};
@@ -66,9 +65,7 @@ impl StoreMaterializer<'_> {
                         )
                     })
                 {
-                    return Err(MaterializeError(
-                        "cached trace must contain user text, images or documents".into(),
-                    ));
+                    return Err(MaterializeError::UnsupportedCachedTrace);
                 }
                 // The scope tool records its facts and elision as a complete
                 // footer. Preserve it verbatim when consuming its own rendering.
@@ -96,11 +93,7 @@ impl StoreMaterializer<'_> {
             verona_provider_anthropic::cuts::trace_rounds_complete(&items)
         };
         if !complete || (archived.is_empty() && cached.is_some()) {
-            let native = cached.ok_or_else(|| {
-                MaterializeError(
-                    "selected trace has an incomplete tool round and no cached rendering".into(),
-                )
-            })?;
+            let native = cached.ok_or(MaterializeError::IncompleteTrace)?;
             return Ok(ResultLowering::Trace {
                 native,
                 cached: None,
@@ -139,10 +132,14 @@ impl StoreMaterializer<'_> {
         let tree = state
             .context
             .tree()
-            .ok_or_else(|| MaterializeError("missing archive tree".into()))?;
+            .ok_or(MaterializeError::MissingArchiveTree)?;
         let selected = self.selected(attempt, entries)?;
-        let expanded = sequence::materialize(&selected, tree.epoch_id(), &self)
-            .map_err(|(id, error)| MaterializeError(format!("trace entry {id}: {error}")))?;
+        let expanded = sequence::materialize(&selected, tree.epoch_id(), &self).map_err(
+            |(entry, error)| MaterializeError::TraceEntry {
+                entry,
+                source: Box::new(error),
+            },
+        )?;
         let mut archived = Vec::new();
         for (reference, items) in entries.iter().zip(expanded) {
             for mut item in items {
@@ -167,13 +164,13 @@ impl StoreMaterializer<'_> {
                 .notes
                 .get(&reference.note_id)
                 .filter(|_| Some(reference.session_id) == state.session_id)
-                .ok_or_else(|| {
-                    MaterializeError(format!("missing trace note {}", reference.note_id))
-                })?;
-            let text =
-                crate::scope_tools::records::note_text(self.store, state, note).map_err(|e| {
-                    MaterializeError(format!("trace note {}: {}", note.id, ErrorChain::new(&e)))
-                })?;
+                .ok_or(MaterializeError::MissingTraceNote(reference.note_id))?;
+            let text = crate::scope_tools::records::note_text(self.store, state, note).map_err(
+                |error| MaterializeError::TraceNote {
+                    note: note.id,
+                    source: Box::new(error),
+                },
+            )?;
             let mut sources = vec![
                 SourceRef::Event {
                     event: note.defined_by,
@@ -210,7 +207,7 @@ impl StoreMaterializer<'_> {
         let tree = state
             .context
             .tree_containing(refs[0].entry_id)
-            .ok_or_else(|| MaterializeError("missing archive tree".into()))?;
+            .ok_or(MaterializeError::MissingArchiveTree)?;
         let region = if state.context.is_closed(id) {
             let entries = match state
                 .covered_region(id)
@@ -221,7 +218,7 @@ impl StoreMaterializer<'_> {
             // The first reference must lead to the tree covering the
             // original endpoint, even after a rebuild.
             if entries.last().is_some_and(|end| !tree.contains(*end)) {
-                return Err(MaterializeError(format!("missing covered path for {id}")));
+                return Err(MaterializeError::MissingCoveredPath(id));
             }
             entries
         } else {
@@ -233,19 +230,18 @@ impl StoreMaterializer<'_> {
                 .and_then(verona_model::tree::Path::head_id);
             let path = tree
                 .path_to(head)
-                .ok_or_else(|| MaterializeError(format!("missing covered path for {id}")))?;
+                .ok_or(MaterializeError::MissingCoveredPath(id))?;
             let mut entries = path.entries().into_iter();
             if state.attempts.get(id).is_some() {
                 let after = path
-                    .stack()
-                    .map_err(|error| MaterializeError(error.to_string()))?
+                    .stack()?
                     .find(id)
-                    .ok_or_else(|| MaterializeError(format!("missing covered attempt {id}")))?
+                    .ok_or(MaterializeError::MissingCoveredAttempt(id))?
                     .resume_point;
                 if let Some(marker) = after
                     && !entries.any(|entry| entry.id() == marker)
                 {
-                    return Err(MaterializeError(format!("missing covered region for {id}")));
+                    return Err(MaterializeError::MissingCoveredRegion(id));
                 }
             }
             entries.map(ContextEntry::id).collect()
@@ -257,40 +253,37 @@ impl StoreMaterializer<'_> {
                 if state.session_id != Some(r.session_id)
                     || !region.any(|entry| entry == r.entry_id)
                 {
-                    return Err(MaterializeError(format!(
-                        "entry {} is outside the ordered trace region for {id}",
-                        r.entry_id
-                    )));
+                    return Err(MaterializeError::OutsideTrace {
+                        entry: r.entry_id,
+                        attempt: id,
+                    });
                 }
                 Ok(r.entry_id)
             })
             .collect::<Result<_, _>>()?;
         ids.into_iter()
-            .map(|id| {
-                tree.get(id)
-                    .ok_or_else(|| MaterializeError(format!("entry {id} is not in the entry tree")))
-            })
+            .map(|id| tree.get(id).ok_or(MaterializeError::MissingEntry(id)))
             .collect()
     }
 }
 
 fn region_error(id: AttemptId, error: RegionError) -> MaterializeError {
-    MaterializeError(match error {
-        RegionError::MissingTree => "missing archive tree".into(),
+    match error {
+        RegionError::MissingTree => MaterializeError::MissingArchiveTree,
         RegionError::MissingClosure | RegionError::MissingRevision => {
-            format!("missing covered revision for {id}")
+            MaterializeError::MissingCoveredRevision(id)
         }
         RegionError::MissingFoldEnd | RegionError::MissingPath => {
-            format!("missing covered path for {id}")
+            MaterializeError::MissingCoveredPath(id)
         }
         RegionError::MissingAttempt | RegionError::MissingMarker => {
-            format!("missing covered attempt {id}")
+            MaterializeError::MissingCoveredAttempt(id)
         }
         RegionError::MissingStart | RegionError::OutsidePath => {
-            format!("missing covered region for {id}")
+            MaterializeError::MissingCoveredRegion(id)
         }
-        RegionError::Stack(error) => error.to_string(),
-    })
+        RegionError::Stack(error) => MaterializeError::Stack(error),
+    }
 }
 
 fn cached_metadata(

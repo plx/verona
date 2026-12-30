@@ -10,11 +10,19 @@ every adapter builds on.
   `Cancelled` on cancellation, and no retry inside a stream. Every decoder
   runs through the reader in `src/sse.rs` (`decoded_stream`), which checks
   the order with `ResponseAccumulator`; a new decoder does too.
+- An error whose message shows a response's body or header shows it through
+  `Escaped::line`, as `HttpStatusError` does (`src/http.rs`), and its fields
+  keep the original text. Code classifies by the fields, never by the message.
+  The message of an `ErrorDetail` stays as the provider wrote it, because JSON
+  output returns it. A command escapes it when it prints it (#1404).
 - HTTP and stream paths classify the same provider error alike. Keep the
   recognized code and safe parse diagnostics. Check that a malformed
   response cannot expose credentials or private input through its error.
-- Compare retry events with `AttemptRecord`. Check numeric attempts and
-  nanosecond delays, the selected source and the reason for stopping.
+- Compare retry events with what `RetrySchedule::after_failure` returns.
+  A caller that stops on the provider's failure without asking it calls
+  `RetrySchedule::give_up`, so that the log has the decision (#1438).
+  Check numeric attempts and nanosecond delays, the selected source and the
+  reason for stopping.
   Keep errors and partial SSE data out of diagnostics.
 - Retry follows one rule: a status with no error code the adapter recognizes
   maps to the same `ProviderError`, with the same retry class, in every
@@ -24,6 +32,12 @@ every adapter builds on.
   `RateLimited`, `Overloaded`, `Network` or `Server` from a rejected
   response passes the header on, unless its provider documents none, as for
   Bedrock. The PR lists each error whose retry class changes.
+- Lowering records each block that it leaves out whole as `OmittedBound` or
+  `Omitted` with the block's position, and maps each block that it sends with
+  its position. `LoweredRequest::omitted_blocks` (`src/adapter.rs`) reads
+  both, and verona-core's estimate leaves those blocks out. A sent block with
+  no mapping and a recorded omission, such as of its citations, would count
+  as zero.
 - What verona-core stores for each invocation still reads: the serde form
   of `AdapterInfo`, `SourceMap`, `Transformation`, and `DecodedResponse`
   with `Usage`, `StopReason` and `RawEvent`
@@ -39,7 +53,14 @@ every adapter builds on.
   ([GLOSSARY.md](../../GLOSSARY.md#secrets))
 - `HttpClient` and `BlockingHttpClient` build every `reqwest` client except
   the sandbox proxy's, with rustls, a connect timeout, `USER_AGENT` and the
-  proxy setting, and no constructor skips them. `HttpClient::new` follows no
+  proxy setting, and no constructor skips them. A client that uses the proxy
+  variables of the environment refuses every connection while it cannot read
+  one (`src/http/proxy.rs`). Its error, a log and `Debug` name the variable and
+  never show the value, which can hold a password. An address in
+  `ProxyConfig::Url` is a `Secret`, and one that cannot be read gives
+  `HttpError::ProxyAddress`, without a source. An adapter or a tool that
+  replaces the text of an `HttpError` keeps the one of `HttpError::Proxy`.
+  `HttpClient::new` follows no
   redirect, and a redirect's error hides the target, whose query can hold a
   secret. A caller that needs redirects uses `with_redirect_policy` and says
   why, and its request carries no secret or its policy checks each target.
@@ -64,6 +85,7 @@ every adapter builds on.
   URL origin and credential digest. The same allowance spans HTTP and
   WebSocket requests even when their paths differ. Keep the credential
   and its digest out of debug output.
-- A WebSocket failure keeps its cause, as `HttpError` does. Today `network` in
-  `src/ws.rs` takes a `&'static str`, so connect, upgrade and write failures
-  lose it (#791).
+- A WebSocket failure keeps the text of its causes in its `ErrorDetail`, as
+  the adapters keep an `HttpError`'s. `failed` in `src/ws.rs` writes it. The
+  text has no URL and nothing from a message, a close frame or a header that
+  the peer sent. It can name the hosts in a certificate that was refused.

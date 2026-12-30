@@ -86,13 +86,20 @@ fn settings(
             // Validate the mode as an enabled display. Keep the beta value on the wire.
             shape["display"] = Value::String("omitted".into());
         }
-        thinking = Some(
-            serde_json::from_value(shape)
-                .map_err(|_| "invalid thinking type, display, or budget")?,
-        );
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "serde's error can quote the parameter, and the message names the fields to check"
+        )]
+        let parsed = serde_json::from_value(shape)
+            .map_err(|_| "invalid thinking type, display, or budget")?;
+        thinking = Some(parsed);
     }
     let config = body.output_config.as_ref();
     let effort = match config.and_then(|v| v.extra.get("effort")) {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "serde's error can quote the parameter, and the message names the field to check"
+        )]
         Some(raw) => {
             Some(serde_json::from_value(raw.clone()).map_err(|_| "invalid output effort")?)
         }

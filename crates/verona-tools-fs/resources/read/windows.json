@@ -1,0 +1,30 @@
+{
+  "type": "object",
+  "properties": {
+    "path": {"type": "string"},
+    "source_version": {"type": "string", "minLength": 64, "maxLength": 64},
+    "scan_complete": {"type": "boolean"},
+    "source_stable": {"type": "boolean"},
+    "scanned_lines": {"type": "integer", "minimum": 0, "maximum": 65536},
+    "windows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "start_line": {"type": "integer", "minimum": 1},
+          "end_line": {"type": "integer", "minimum": 1},
+          "match_lines": {
+            "type": "array",
+            "items": {"type": "integer", "minimum": 1},
+            "minItems": 1
+          },
+          "text": {"type": "string"}
+        },
+        "required": ["start_line", "end_line", "match_lines", "text"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["path", "source_version", "scan_complete", "source_stable", "scanned_lines", "windows"],
+  "additionalProperties": false
+}

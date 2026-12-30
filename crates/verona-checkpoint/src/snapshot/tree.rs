@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
+    fmt, fs,
     io::{Seek, Write},
     path::Path,
     process::Command,
@@ -14,10 +14,35 @@ use super::{
     CheckpointError, CheckpointPath, Entry, Files, GitCheckpoints, Snapshot, TreeError, metadata,
 };
 pub(super) use crate::git::command as git;
+use crate::oid::GitOid;
 
-pub(super) const REGULAR: u32 = 0o100_644;
-pub(super) const EXECUTABLE: u32 = 0o100_755;
-pub(super) const SYMLINK: u32 = 0o120_000;
+/// The Git file modes that a capture writes. Git records only the owner's
+/// execute bit, so these are not Unix permission bits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub(super) enum FileMode {
+    Regular = 0o100_644,
+    Executable = 0o100_755,
+    Symlink = 0o120_000,
+}
+
+impl TryFrom<u32> for FileMode {
+    type Error = TreeError;
+
+    fn try_from(mode: u32) -> Result<Self, TreeError> {
+        [Self::Regular, Self::Executable, Self::Symlink]
+            .into_iter()
+            .find(|known| *known as u32 == mode)
+            .ok_or(TreeError::UnsupportedMode)
+    }
+}
+
+/// Six octal digits, as in Git's index and tree listings.
+impl fmt::Display for FileMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:o}", *self as u32)
+    }
+}
 
 fn private_git(database: &Path) -> Command {
     let mut cmd = git(database);
@@ -75,14 +100,14 @@ impl GitCheckpoints {
     pub(super) fn write_exclusions(
         &self,
         excluded: &BTreeSet<CheckpointPath>,
-    ) -> Result<String, CheckpointError> {
+    ) -> Result<GitOid, CheckpointError> {
         let repo = open(&self.database)?;
         let mut bytes = Vec::new();
         for path in excluded {
             bytes.extend_from_slice(&gix::path::into_bstr(path.as_path())?);
             bytes.push(0);
         }
-        Ok(repo.write_blob(bytes)?.to_string())
+        Ok(repo.write_blob(bytes)?.detach().into())
     }
 
     pub(super) fn read_exclusions(
@@ -90,8 +115,7 @@ impl GitCheckpoints {
         snapshot: &Snapshot,
     ) -> Result<BTreeSet<CheckpointPath>, CheckpointError> {
         let repo = open(&self.database)?;
-        let id = ObjectId::from_hex(snapshot.exclusions.as_bytes())?;
-        let blob = repo.find_blob(id)?;
+        let blob = repo.find_blob(snapshot.exclusions.object_id())?;
         let mut paths = BTreeSet::new();
         if !blob.data.is_empty() {
             let bytes = blob
@@ -107,23 +131,26 @@ impl GitCheckpoints {
 
     pub(super) fn write_tree(
         &self,
-        files: &BTreeMap<CheckpointPath, u32>,
-    ) -> Result<String, CheckpointError> {
+        files: &BTreeMap<CheckpointPath, FileMode>,
+    ) -> Result<GitOid, CheckpointError> {
         let repo = open(&self.database)?;
         let temp = tempfile::tempdir_in(&self.database)?;
         let index = temp.path().join("index");
         let mut input = tempfile::tempfile_in(temp.path())?;
         for (path, mode) in files {
             let source = self.root.join(path);
-            let id = if *mode == SYMLINK {
-                let link = fs::read_link(source)?;
-                repo.write_blob(gix::path::into_bstr(link.as_path())?.as_ref())?
-            } else {
-                repo.write_blob_stream(fs::File::open(source)?)?
+            let id = match mode {
+                FileMode::Symlink => {
+                    let link = fs::read_link(source)?;
+                    repo.write_blob(gix::path::into_bstr(link.as_path())?.as_ref())?
+                }
+                FileMode::Regular | FileMode::Executable => {
+                    repo.write_blob_stream(fs::File::open(source)?)?
+                }
             };
             // Hash raw bytes directly. Git clean filters, end-of-line
             // conversion and export attributes would change the snapshot.
-            write!(input, "{mode:o} blob {id}\t")?;
+            write!(input, "{mode} blob {id}\t")?;
             input.write_all(&gix::path::into_bstr(path.as_path())?)?;
             input.write_all(&[0])?;
         }
@@ -137,14 +164,13 @@ impl GitCheckpoints {
         let mut write = private_git(&self.database);
         write.env("GIT_INDEX_FILE", index).arg("write-tree");
         let output = run(write)?;
-        Ok(ObjectId::from_hex(output.trim_ascii())?.to_string())
+        Ok(ObjectId::from_hex(output.trim_ascii())?.into())
     }
 
     pub(super) fn read_tree(&self, snapshot: &Snapshot) -> Result<Files, CheckpointError> {
-        let id = ObjectId::from_hex(snapshot.tree.as_bytes())?;
-        open(&self.database)?.find_tree(id)?;
+        open(&self.database)?.find_tree(snapshot.tree.object_id())?;
         let mut list = private_git(&self.database);
-        list.args(["ls-tree", "-rz", &id.to_string()]);
+        list.args(["ls-tree", "-rz", &snapshot.tree.to_string()]);
         let output = run(list)?;
         let mut files = Files::new();
         for line in output.split(|&b| b == 0).filter(|s| !s.is_empty()) {
@@ -154,11 +180,8 @@ impl GitCheckpoints {
             let path = relative(fields.next().ok_or(TreeError::MissingPath)?)?;
             let (mode, oid) = header.split_once(" blob ").ok_or(TreeError::NotAFile)?;
             let mode = u32::from_str_radix(mode, 8).map_err(TreeError::Mode)?;
-            if !matches!(mode, REGULAR | EXECUTABLE | SYMLINK) {
-                return Err(TreeError::UnsupportedMode.into());
-            }
             let entry = Entry {
-                mode,
+                mode: mode.try_into()?,
                 id: oid.parse()?,
             };
             if files.insert(path, entry).is_some() {
@@ -166,5 +189,29 @@ impl GitCheckpoints {
             }
         }
         Ok(files)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_modes_that_a_capture_writes_are_read() {
+        for (mode, text) in [
+            (FileMode::Regular, "100644"),
+            (FileMode::Executable, "100755"),
+            (FileMode::Symlink, "120000"),
+        ] {
+            assert_eq!(mode.to_string(), text);
+            let read = u32::from_str_radix(text, 8).unwrap();
+            assert_eq!(FileMode::try_from(read).unwrap(), mode);
+        }
+        // A directory, a nested checkout, a mode that old versions of Git
+        // wrote, and plain Unix permissions.
+        for other in [0o040_000, 0o160_000, 0o100_664, 0o644, 0] {
+            let error = FileMode::try_from(other).unwrap_err();
+            assert!(matches!(error, TreeError::UnsupportedMode), "{other:o}");
+        }
     }
 }

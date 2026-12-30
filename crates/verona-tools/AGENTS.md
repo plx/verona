@@ -1,15 +1,14 @@
 # Agent notes: verona-tools
 
-The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
+The [root AGENTS.md](../../AGENTS.md) applies first.
 
 ## Ownership
 
 - Owns the `Tool` trait, `ToolRegistry`, `ToolOrigin`, `ToolMeta`,
   `ToolResult`, `ToolContext`, `ToolSource` and schema checks. It knows no
   concrete tool; per-call values arrive type-erased in `EnvironmentHandle`.
-- Qualified names come only from `ToolOrigin::qualify` and `prefix`. Today
-  `ToolOrigin::mcp` and `extension` accept any string, and other crates
-  spell `mcp__` by hand (#767).
+- Build qualified tool names with `ToolOrigin::qualify` and `prefix`.
+  Use the grammar in `verona_types::tool_name`.
 
 ## Rules
 
@@ -20,23 +19,36 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - `ToolResult`, `ToolDefinition` and `ToolMeta` are stored, and
   `ToolOrigin` is hashed into script stub fingerprints: a new field is
   `#[serde(default, skip_serializing_if = ..)]`.
-- A new `ToolContent` or `ClientRendering` variant also updates the
-  protocol mirror and the `verona-core` conversions. The conversions name
-  every variant, so the build fails until each handles the new one.
+- Mirror new `ToolContent` and `ClientRendering` variants in the protocol.
+  Match every variant explicitly in `verona-core` conversions.
 - Parse the tool's own arguments. The scheduler calls
-  `CompiledSchema::validate_or_repair` for presented schemas it can
+  `CompiledSchema::validate_or_repair` for legacy presented schemas it can
   compile (`crates/verona-core/src/scheduler/arguments.rs`). Scope
   tools check their own proposals.
-- What `verona-core` must know about a tool goes in `ToolMeta`. Today
-  `tool_info` (`crates/verona-core/src/scheduler.rs`) matches tool names
-  to find file edits and path arguments (#766).
+- Bind with `SchemaCache::native` before publication. Use
+  `SchemaCache::embedded_context` for full inputs,
+  `embedded_prefix_context` for checked prefixes.
+  Use `SchemaSubset::project_native` only for providers. Validate
+  strictly. Omit instance data from diagnostics.
+- Send one `Exchange::request`. Give `Exchange::finish` the observed exit
+  and complete stdout. Treat all replies as untrusted.
+- What `verona-core` must know about a tool goes in `ToolMeta`, or in a
+  method of `Tool` if it depends on the call (`missing_path_text`).
+  Declare file behavior with `ToolMeta::with_files` and read it through
+  `RegisteredTool::builtin_files` (`crates/verona-tools/src/registry.rs`).
+- Use `ToolRegistry::register_family` for static modes. Keep `NativeMode`
+  distinct from model variants. Extensions get conservative hints.
+  Preserve a built-in's file policy for every added mode.
+- Check success in `ToolResult::after_call`. Only the scheduler writes
+  `NativeResult`.
 - Remove a source with `detach_source`, which keeps the host's own
   registrations.
 
 ## Types
 
 - `ToolDefinition` here is not `verona_provider::request::ToolDefinition`.
-  Tool names are `&str` and qualified names `String` until #765 and #767.
+  Use `BuiltinTool` for built-ins, `ToolName` for qualified names and
+  `ToolNamespace` for extension and server names.
   The operation id is `verona_model`'s `OperationId`, and
   `mcp_description_id` is a `McpDescriptionId`.
 

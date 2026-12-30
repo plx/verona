@@ -1,9 +1,9 @@
 //! Lifecycle decisions at a committed journal position (spec 7, 8.3, 16, #704).
 
-use super::{read_only_env, write_json};
+use super::{ProjectDataPaths, reading, session_reader, write_json};
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::Serialize;
-use std::{collections::BTreeMap, fmt, io::Write, path::Path};
+use std::{collections::BTreeMap, fmt, io::Write};
 use verona_core::api::SessionReader;
 use verona_model::{
     apply::{AnyEvent, Payload},
@@ -142,13 +142,11 @@ impl fmt::Display for Actor {
 pub(super) fn show(
     out: &mut impl Write,
     json: bool,
-    project: &Path,
+    project: &ProjectDataPaths,
     session_id: SessionId,
-    objects: &Path,
     through: Option<Seq>,
 ) -> Result<()> {
-    let env = read_only_env(project, session_id, objects)?;
-    let reader = SessionReader::open(&env, session_id)?;
+    let reader = session_reader(project, session_id)?;
     let head = reader.head()?;
     let at = through.unwrap_or(head);
     ensure!(
@@ -156,8 +154,13 @@ pub(super) fn show(
         "session {session_id} has no event at sequence {at}"
     );
     // A malformed event can contain private data in the decoder diagnostic.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the decoder's error can quote private data of a malformed event"
+    )]
     let view = Decisions::read(&reader, at)
-        .map_err(|_| anyhow!("cannot read session {session_id} through event {at}"))?;
+        .map_err(|_| anyhow!("cannot read session {session_id} through event {at}"))
+        .with_context(|| reading(project, session_id))?;
     if json {
         write_json(out, &view)
     } else {

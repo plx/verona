@@ -10,13 +10,14 @@ use verona_catalog::model::{Catalog, Modality};
 use verona_content::{
     block::{
         Citation, CitationTarget, ContentBlock, DocumentBlock, ImageBlock, MediaSource,
-        ServerToolCallBlock, ServerToolResultBlock, TextBlock, ToolCallBlock, ToolResultBlock,
+        NativePayload, ServerToolCallBlock, ServerToolResultBlock, TextBlock, ToolCallBlock,
+        ToolResultBlock,
     },
     item::{Item, Role},
 };
 use verona_provider::{
     adapter::{AdapterInfo, Change, Credentials, LoweredRequest, ProviderAdapter},
-    error::{LowerError, ProviderError},
+    error::{ErrorDetail, LowerError, ProviderError},
     event::{DecodedResponse, ResponseAccumulator, StopReason},
     http::{HttpConfig, ProxyConfig},
     request::{
@@ -297,6 +298,21 @@ async fn invalid_requests_and_cancellation_never_reach_the_server() {
             .await,
         Some(Err(ProviderError::Auth(_)))
     ));
+    for (unusable, reason) in [
+        ("private\nkey", "failed to parse header value"),
+        ("", "blank credential"),
+    ] {
+        let unusable = Credentials::ApiKey(Secret::new(unusable));
+        let refused = adapter
+            .stream(prepared.clone(), unusable, CancellationToken::new())
+            .next()
+            .await;
+        let message = format!("the Gemini API key is not a valid header value: {reason}");
+        assert_eq!(
+            refused,
+            Some(Err(ProviderError::Auth(ErrorDetail::new(message))))
+        );
+    }
     let mut modified = prepared;
     modified
         .headers
@@ -499,6 +515,11 @@ fn another_providers_search_is_omitted_and_the_text_that_cites_it_stays() {
                 title: None,
                 native: None,
             }],
+            // Another provider's label is not sent, and is no omission (#1268).
+            native: Some(NativePayload {
+                provider: "openai".into(),
+                value: json!({"phase":"final_answer"}),
+            }),
         }
         .into(),
     );

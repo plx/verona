@@ -1,9 +1,6 @@
 //! Offline Vertex exchanges through the normal provider boundary (#223).
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use google_cloud_auth::{
     credentials::{CredentialsProvider, EntityTag},
@@ -23,7 +20,7 @@ use verona_provider::{
     request::{Provenance, RequestItem, ToolDefinition, ToolLoad},
 };
 use verona_types::secret::Secret;
-use verona_types::{BilledTokens, MediaType};
+use verona_types::{BilledTokens, MediaType, error::ErrorChain};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{header, method, path},
@@ -189,7 +186,7 @@ async fn exchange(model: &str, operation: &str, call: &str, answer: &str) {
             .blocks
             .iter()
             .any(|b| matches!(b, ContentBlock::ToolCall(c)
-        if c.id.as_str()=="read-01" && c.name=="read" && c.arguments==json!({"path":"file.txt"})))
+        if c.id.as_str()=="read-01" && c.name.as_str()=="read" && c.arguments==json!({"path":"file.txt"})))
     );
 
     let stored = serde_json::to_vec(&reply.blocks).expect("store call");
@@ -402,6 +399,24 @@ fn locations_select_only_the_documented_google_hosts() {
     }
 }
 
+/// reqwest's error for this proxy quotes the whole URL.
+#[test]
+fn a_transport_that_cannot_be_built_does_not_show_a_proxy_password() {
+    let config = HttpConfig {
+        proxy: ProxyConfig::Url("user:private@proxy.example:99999".into()),
+        ..HttpConfig::default()
+    };
+    let error = Vertex::with_credentials(
+        &project(),
+        &location("global"),
+        Rotating::default().into(),
+        config,
+    )
+    .expect_err("a refused transport");
+    let shown = format!("{error:?} {}", ErrorChain::new(&error));
+    assert!(!shown.contains("private"), "{shown}");
+}
+
 #[test]
 fn projects_and_locations_keep_the_documented_lengths_and_characters() {
     let id = |len: usize| format!("a{}", "1".repeat(len - 1));
@@ -473,6 +488,121 @@ fn projects_and_locations_keep_the_documented_lengths_and_characters() {
         location("global")
     );
     assert_eq!(PROJECT.parse::<GcpProject>().expect("parse"), project());
+}
+
+/// Model ids by the publisher each selects, or `None` for one that is refused.
+const PUBLISHERS: &[(Option<Publisher>, &[&str])] = &[
+    (
+        Some(Publisher::Claude),
+        &[
+            "claude-sonnet-4-6",
+            "claude-3.7-sonnet",
+            "claude-haiku-4-5@20251001",
+            "claude-3-5-sonnet-v2@20241022",
+            "claude-sonnet-4-5-20250929",
+            "claude-sonnet-4-5-20250929@20250929",
+            "claude-3-5-sonnet-latest",
+            "claude-opus-4-6-v1",
+            "claude-Opus_4",
+            "claude-4",
+            // `ModelIdParts` reads a platform prefix in these.
+            "claude-sonnet.x",
+            "claude-sonnet.x@20250101",
+            "claude-sonnet.claude-opus-4",
+            "claude-sonnet.gemini-pro",
+        ],
+    ),
+    (
+        Some(Publisher::Gemini),
+        &[
+            "gemini-2.5-flash",
+            "gemini-flash-latest",
+            "gemini-2.0-flash-001",
+            "gemini-Pro_1",
+            "gemini-flash.x",
+            "gemini-flash.gemini-pro",
+            "gemini-flash.claude-opus-4",
+        ],
+    ),
+    (
+        None,
+        &[
+            // No family, another one, or nothing after it.
+            "",
+            "-",
+            "claude",
+            "gemini",
+            "claude-",
+            "gemini-",
+            "-claude-sonnet-4-6",
+            "Claude-sonnet-4-6",
+            "Gemini-2.5-flash",
+            "claudes-sonnet-4-6",
+            "claude3-sonnet",
+            "gpt-5",
+            "mistral-large@20240701",
+            // The name after the family starts with a letter or digit.
+            "claude--sonnet",
+            "claude-.x",
+            "claude-_x",
+            "claude-@20250101",
+            "gemini--flash",
+            "gemini-.x",
+            "gemini-@20250101",
+            // A Claude version is one 8-digit date; Gemini has none.
+            "claude-haiku-4-5@",
+            "claude-haiku-4-5@2025100",
+            "claude-haiku-4-5@202510011",
+            "claude-haiku-4-5@2025100x",
+            "claude-haiku-4-5@latest",
+            "claude-haiku-4-5@20251001@20251001",
+            "claude-haiku-4-5@\u{661}\u{661}\u{661}\u{661}",
+            "claude-sonnet-4-5-20250929@latest",
+            "claude-sonnet.x@latest",
+            "claude@20251001-x",
+            "gemini-2.5-flash@20251001",
+            "gemini-2.5-flash@",
+            "gemini-flash.x@20251001",
+            // Routing and platform prefixes belong to other providers and
+            // to resource names.
+            "anthropic/claude-sonnet-4-6",
+            "google/gemini-2.5-flash",
+            "publishers/anthropic/models/claude-sonnet-4-6",
+            "publishers/google/models/gemini-2.5-flash",
+            "claude-x/claude-sonnet-4-6",
+            "anthropic.claude-sonnet-4-6",
+            "us.anthropic.claude-sonnet-4-6",
+            "google.gemini-2.5-flash",
+            "claude.claude-sonnet-4-6",
+            "gemini.gemini-2.5-flash",
+            // Characters outside the set allowed in the URL path segment.
+            "claude-sonnet-4-6:thinking",
+            "claude-opus-4-6-v1:0",
+            "claude-sonnet:x@20250101",
+            "claude-sonnet 4",
+            "claude-sonnet%2F4",
+            "claude-sonnet?x",
+            "claude-sonnet#x",
+            "claude-sonnet\\x",
+            "claude-sonnet\n",
+            "claude-sonn\u{e9}t",
+            "claude-\u{e9}",
+            "claude-sonnet/../x",
+            "gemini-2.5-flash:x",
+            "gemini-2.5-flash?x",
+            "gemini-2.5-flash/x",
+            "gemini-fl\u{e4}sh",
+        ],
+    ),
+];
+
+#[test]
+fn model_ids_select_a_publisher_only_in_the_checked_forms() {
+    for &(publisher, ids) in PUBLISHERS {
+        for &id in ids {
+            assert_eq!(Publisher::for_model(&ModelId::new(id)), publisher, "{id:?}");
+        }
+    }
 }
 
 proptest! {
@@ -772,7 +902,7 @@ impl CredentialsProvider for Pending {
 async fn cancellation_interrupts_sdk_lookup_before_inference() {
     let server = MockServer::start().await;
     let waiting = Arc::new(tokio::sync::Notify::new());
-    let client = local(&server, Pending(waiting.clone()));
+    let client = local(&server, Pending(Arc::clone(&waiting)));
     let (prepared, _) = prepare(&client, &question(GEMINI));
     let cancel = CancellationToken::new();
     let mut stream = client.stream(prepared, Credentials::None, cancel.clone());
@@ -851,11 +981,11 @@ async fn google_managed_claude_loads_manuals_and_keeps_ordinary_system_messages(
     let mut request = question("claude-opus-5-5");
     request.preamble.tools.push(ToolDefinition::function(
         ToolLoad::SEARCH_SOURCE,
-        ToolLoad::SEARCH,
+        "tool_search",
         "find a tool",
         json!({"type":"object"}),
     ));
-    tool_turn(&mut request, ToolLoad::SEARCH, ContentBlock::text("found"));
+    tool_turn(&mut request, "tool_search", ContentBlock::text("found"));
     let load = ToolLoad {
         call_id: "lookup".into(),
         name: "mcp__local__weather".into(),
@@ -905,6 +1035,78 @@ async fn google_managed_claude_loads_manuals_and_keeps_ordinary_system_messages(
         client.lower(&request),
         Err(LowerError::Unsupported { .. })
     ));
+}
+
+#[tokio::test]
+async fn google_managed_claude_reports_and_enforces_its_own_request_size() {
+    const LIMIT: usize = 30_000_000;
+    let server = MockServer::start().await;
+    let client = local(&server, Rotating::default());
+    let model = ModelId::new(CLAUDE);
+    let limits = client.capabilities(&model).media_limits.expect("limits");
+    assert_eq!(limits.inline_bytes, LIMIT);
+    let first_party = AnthropicClient::with_http(client.http.clone()).capabilities(&model);
+    let mut first_party = first_party.media_limits.expect("limits");
+    assert_eq!(first_party.inline_bytes, 128 * 1024 * 1024);
+    first_party.inline_bytes = LIMIT;
+    assert_eq!(limits, first_party, "only the size differs");
+
+    let mut request = question(CLAUDE);
+    request
+        .items
+        .push(RequestItem::new("padding", Item::text(Role::User, "a")));
+    let (small, _) = prepare(&client, &request);
+    let mut pad = |bytes: usize| {
+        let text = "a".repeat(1 + bytes - small.body.len());
+        request.items[1].item = Item::text(Role::User, text);
+        request.clone()
+    };
+    let largest = client.lower(&pad(LIMIT)).expect("at the limit");
+    assert_eq!(largest.body.len(), LIMIT);
+    let over = pad(LIMIT + 1);
+    let refused = client.lower(&over).expect_err("above the limit");
+    assert_eq!(
+        refused,
+        LowerError::Unsupported {
+            what: "Vertex Claude request exceeds 30,000,000 bytes".into()
+        }
+    );
+    lower::lower(&over).expect("within the first-party limit");
+}
+
+#[tokio::test]
+async fn google_managed_claude_counts_documents_toward_the_large_image_threshold() {
+    let server = MockServer::start().await;
+    let client = local(&server, Rotating::default());
+    // The header of a GIF of 3,001 by 1 pixels, which is all that lowering reads.
+    let image = ContentBlock::Image(ImageBlock {
+        source: MediaSource::Base64 {
+            media_type: MediaType::IMAGE_GIF,
+            data: "R0lGODlhuQsBAAAAADs=".into(),
+        },
+    });
+    let document = ContentBlock::Document(DocumentBlock {
+        source: MediaSource::Text {
+            media_type: MediaType::TEXT_PLAIN,
+            text: "Notes".into(),
+        },
+        title: None,
+        context: None,
+        enable_citations: false,
+    });
+    let mut request = question(CLAUDE);
+    let content = &mut request.items[0].item.content;
+    content.push(image);
+    content.extend(vec![document.clone(); 19]);
+    client.lower(&request).expect("20 images and documents");
+    request.items[0].item.content.push(document);
+    lower::lower(&request).expect("the Claude API counts one image");
+    let refused = client.lower(&request).expect_err("21 images and documents");
+    assert!(
+        matches!(&refused, LowerError::Unsupported { what }
+            if what.contains("is 3001, above the limit of 3000")),
+        "{refused}"
+    );
 }
 
 #[tokio::test]
@@ -1015,6 +1217,59 @@ async fn google_managed_claude_requires_inline_media_in_messages_and_results() {
             .is_empty()
     );
     assert_eq!(credentials.0.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_catalog_that_lists_a_new_claude_model_enables_its_media_input() {
+    const NEW: &str = "claude-fixture-9";
+    let server = MockServer::start().await;
+    let bundled = local(&server, Rotating::default());
+    // The new model accepts what claude-sonnet-4-6 does. The catalog lists no
+    // other, so claude-sonnet-4-6 itself loses its media input.
+    let mut listed = lower::bundled_catalog()
+        .get("anthropic", CLAUDE)
+        .expect("bundled model")
+        .clone();
+    listed.id = NEW.into();
+    listed.aliases.clear();
+    let catalog = Catalog::new(None, [listed]).expect("catalog");
+    let refreshed = bundled.clone().with_catalog(Arc::new(catalog));
+    assert_eq!(format!("{refreshed:?}"), "Vertex { .. }");
+
+    let known = bundled.capabilities(&CLAUDE.into());
+    assert!(known.images && known.documents);
+    let unlisted = bundled.capabilities(&NEW.into());
+    assert!(!unlisted.images && !unlisted.documents);
+    assert_eq!(refreshed.capabilities(&NEW.into()), known);
+    assert_eq!(refreshed.capabilities(&CLAUDE.into()), unlisted);
+
+    // The header of a GIF of one pixel, which is all that lowering reads.
+    let pixel = "R0lGODlhAQABAAAAADs=";
+    let with_image = |model| {
+        let mut request = question(model);
+        let source = MediaSource::Base64 {
+            media_type: MediaType::IMAGE_GIF,
+            data: pixel.into(),
+        };
+        request.items[0]
+            .item
+            .content
+            .push(ContentBlock::Image(ImageBlock { source }));
+        request
+    };
+    for (accepts, refuses, model) in [(&refreshed, &bundled, NEW), (&bundled, &refreshed, CLAUDE)] {
+        let (_, body) = prepare(accepts, &with_image(model));
+        let sent = &body["messages"][0]["content"][1];
+        assert_eq!(sent["source"]["data"], pixel, "{model}");
+        let refused = refuses
+            .lower(&with_image(model))
+            .expect_err("no image input");
+        assert!(
+            matches!(&refused, LowerError::Unsupported { what }
+                if what.contains("does not advertise this media input")),
+            "{model}: {refused}"
+        );
+    }
 }
 
 #[tokio::test]

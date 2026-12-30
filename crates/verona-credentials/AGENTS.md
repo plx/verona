@@ -7,9 +7,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Owns key resolution (`CredentialResolver`), the credential variable
   names (`DEFAULT_ENV_VARS`), the credential store and keychain, OAuth
   grants, and `SecretEnvironment`. Other crates get keys from it.
-- Depends only on `verona-config`, `verona-process` and `verona-types`,
-  and `verona-exec` depends on it, so it cannot call `verona-exec`. Run
-  child processes with `verona_process::run`, as `run_helper`
+- Depends only on `verona-config`, `verona-process`, `verona-provider` (for
+  `BlockingHttpClient`) and `verona-types`, and `verona-exec` depends on it,
+  so it cannot call `verona-exec`. Run child processes with
+  `verona_process::run`, as `run_helper`
   (`crates/verona-credentials/src/resolve.rs`) does.
 - The home directory is `verona-config`'s: `CredentialResolver::new` gets
   it from `verona_config::paths::home_dir`, and `with_env` takes it as an
@@ -34,8 +35,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Use `HttpEndpoint<OAuthUrl>` in `crates/verona-credentials/src/oauth.rs`.
   Write `as_str()` into `Record.token_url`. Keep the issuer spelling in
   `Target` (`crates/verona-credentials/src/oauth/mcp.rs`) exact.
-- A keyring error keeps its kind. Today every kind but "no entry" becomes
-  `StoreError::Keychain`, and a failed probe picks the file backend (#791).
+- A keyring error keeps its kind, `KeychainFailure`, and loses its payload.
+  Only a missing Secret Service picks the file backend.
 - Test helpers (`CredentialStore::simulated`, the memory keychain) stay
   behind `cfg(any(test, feature = "test-support"))`.
 - Read the time from the account's `Clock` (`OAuthAccount::with_clock`,
@@ -47,7 +48,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   registration keys, `verona_types::ProviderId`. Credential names are
   `CredentialName`
   (`crates/verona-credentials/src/keychain.rs`), and variable names
-  `String` until #769.
+  `verona_types::EnvVarName`.
 
 ## Tests
 

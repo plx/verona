@@ -14,16 +14,22 @@ to `verona-tools`.
   local name, never from registration order, so built-in tools stay first and
   provider prompt caches stay warm. A new or moved `ToolOrigin` variant changes
   that order for every session. ([registry docs](src/registry.rs))
-- Qualified names come only from `ToolOrigin::qualify` and `prefix`, and
-  `register` and `attach_source` run `validate_namespace`. `MAX_NAME_BYTES`
-  counts bytes. Today `ToolOrigin::mcp` and `ToolOrigin::extension` accept any
-  string, and about ten sites in other crates spell `mcp__` by hand (#767).
+- `ToolOrigin::qualify` and `prefix` use the shared grammar. Every namespace
+  is a `ToolNamespace` even after deserialization. `MAX_NAME_BYTES` counts
+  bytes of the full name.
   ([GLOSSARY.md](../../GLOSSARY.md#tool-names))
+- A static family publishes together. Check the default schema pair,
+  sharing across named modes, captured implementation, view compatibility
+  and conservative extension metadata. Every preserved built-in retains
+  its original implementation and file policy.
 - A failed listing or a name collision leaves the registry as it was.
   `attach_source` subscribes before it lists, `install_snapshot` checks every
   name before it replaces anything, a failed refresh keeps the last good
   catalogue and stays pending, and `detach_source` keeps the host's own
   registrations.
+- A native success must match its bound output contract before observers
+  see it. An implementation cannot supply a stored receipt. Old results,
+  including MCP values, retain their JSON bytes.
 - These types are stored. Each operation's result object flattens a
   `ToolResult` (`RecordedResult`, `crates/verona-core/src/scheduler.rs`), and
   the transcript reads it back (`crates/verona-core/src/api/transcript.rs`).
@@ -42,7 +48,19 @@ to `verona-tools`.
   asks for a new variant but not for a new `FileDiff` field.
 - A tool parses its own arguments. The scheduler's `check_arguments`
   (`crates/verona-core/src/scheduler/arguments.rs`) checks calls against
-  the presented schema. `verdict` uses `CompiledSchema::validate_or_repair`.
+  the presented schema for legacy calls. `verdict` uses
+  `CompiledSchema::validate_or_repair`.
   A failed check refuses the call. If the schema cannot compile, the
   scheduler records the skip and the tool still has to check its inputs.
   Scope tools check their own proposals.
+- For native contracts, require a successful `SchemaCache::native` binding
+  and use `NativeSchema::validate`. Verify `SchemaSubset::project_native`
+  preserves required inputs and leaves host validation intact. Run the shared corpus in
+  `tests/native.rs` across boundaries. Check that literal values and
+  unexpected keys cannot reach diagnostics, including through error sources,
+  and that reference expansion is bounded before copying.
+- A packaged helper returns a single, bounded, correlated document on
+  stdout and exits successfully. Keep stderr out of the protocol. In
+  `tests/exchange.rs` check that rejected input precedes launch and that
+  diagnostics and `Debug` never include either payload. A domain failure
+  and an interrupted or malformed response leave external effects unknown.

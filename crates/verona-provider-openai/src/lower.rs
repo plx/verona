@@ -9,6 +9,7 @@ use verona_content::block::{
     ContentBlock, DocumentBlock, MediaSource, ReasoningBlock, ServerToolCallBlock,
     ServerToolResultBlock, ToolResultBlock,
 };
+use verona_content::item::Role;
 use verona_provider::adapter::{
     AdapterInfo, Capabilities, Change, LoweredRequest, SourceMap, Transformation,
 };
@@ -22,7 +23,7 @@ use verona_types::{
     ReasoningEffort, ReasoningItemId,
 };
 
-use crate::wire::{Body, sdk};
+use crate::wire::{Body, message_phase, sdk};
 use verona_types::error::ErrorChain;
 
 mod search;
@@ -30,7 +31,7 @@ mod search;
 /// Stable identity recorded with frozen Responses bodies.
 #[must_use]
 pub fn adapter_info() -> AdapterInfo {
-    AdapterInfo::new(OPENAI_ADAPTER.clone(), "2")
+    AdapterInfo::new(OPENAI_ADAPTER.clone(), "3")
 }
 
 /// A canonical request could not be represented faithfully on the wire.
@@ -318,10 +319,12 @@ fn max_output_tokens(request: &CanonicalRequest) -> Result<Option<u32>, Rejectio
     if tokens == BilledTokens::ZERO {
         return Err(Rejection::Setting("zero max_output_tokens".into()));
     }
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the conversion error says only that the count does not fit, which the rejection says with the count and the field"
+    )]
     u32::try_from(tokens.get())
         .map(Some)
-        // The conversion error says only that the count does not fit, which
-        // the rejection says with the count and the field.
         .map_err(|_| Rejection::TokensOutOfRange {
             field: "max_output_tokens",
             tokens,
@@ -385,6 +388,10 @@ fn tool_choice(request: &CanonicalRequest) -> Result<Option<Value>, Rejection> {
                 ToolSpec::Function { .. } => json!({"type":"function","name":name}),
                 ToolSpec::Native { definition, .. } => {
                     let selector = json!({"type":definition["type"]});
+                    #[expect(
+                        clippy::map_err_ignore,
+                        reason = "serde's error lists the SDK's names for the types, and the rejection says what is wrong"
+                    )]
                     serde_json::from_value::<sdk::ToolChoiceTypes>(selector.clone()).map_err(
                         |_| {
                             invalid(
@@ -486,25 +493,40 @@ fn extras(
     }
     // Validate the pinned SDK's field types independently of opaque native
     // input items, whose unknown fields must survive a request round trip.
-    let mut sample = fields.clone();
-    sample.insert("input".into(), json!(""));
-    serde_json::from_value::<sdk::CreateResponse>(Value::Object(sample))
-        .map_err(|error| Rejection::Setting(error.to_string()))?;
+    for (key, value) in fields {
+        let sample = json!({"input": "", (key.as_str()): value});
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the SDK's error quotes the value, and a client of the engine reads this text (#1440)"
+        )]
+        serde_json::from_value::<sdk::CreateResponse>(sample)
+            .map_err(|_| Rejection::Setting(format!("the value of {key} is not valid")))?;
+    }
     Ok(fields.clone())
+}
+
+/// Neighboring content parts of one item, which go out as one message.
+#[derive(Default)]
+struct Message<'a> {
+    /// The `phase` that all of the parts share.
+    phase: Option<&'a str>,
+    /// Each part with its block position.
+    parts: Vec<(usize, Value)>,
 }
 
 fn flush_message(
     input: &mut Vec<Value>,
     sources: &mut Sources,
     item: &RequestItem,
-    parts: &mut Vec<(usize, Value)>,
+    message: &mut Message<'_>,
 ) {
+    let Message { phase, parts } = std::mem::take(message);
     if parts.is_empty() {
         return;
     }
     let index = input.len();
     let mut content = Vec::with_capacity(parts.len());
-    for (position, part) in parts.drain(..) {
+    for (position, part) in parts {
         sources.map.push(
             format!("/input/{index}/content/{}", content.len()),
             item.source.clone(),
@@ -515,7 +537,11 @@ fn flush_message(
     sources
         .map
         .push(format!("/input/{index}"), item.source.clone(), None);
-    input.push(json!({"type":"message","role":item.item.role.as_str(),"content":content}));
+    let mut wire = json!({"type":"message","role":item.item.role.as_str(),"content":content});
+    if let Some(phase) = phase {
+        wire["phase"] = json!(phase);
+    }
+    input.push(wire);
 }
 
 fn lower_item(
@@ -525,7 +551,7 @@ fn lower_item(
     sources: &mut Sources,
     search: &search::ClientSearch<'_>,
 ) -> Result<(), Rejection> {
-    let mut parts = Vec::new();
+    let mut message = Message::default();
     for (n, block) in item.item.content.iter().enumerate() {
         let at = &item.source;
         let original = item.provenance == Provenance::Original;
@@ -538,16 +564,15 @@ fn lower_item(
         }
         let wire = match block {
             ContentBlock::Text(_) | ContentBlock::Image(_) | ContentBlock::Document(_) => {
-                let mut part = content_part(block, item, n, sources)?;
-                if item.item.role == verona_content::item::Role::Assistant {
-                    // An assistant message holds earlier output. The API
-                    // refuses `input_text`, images and files in it (#1260).
-                    if part["type"] != "input_text" {
-                        return Err(invalid(at, Some(n), "assistant history must be text"));
-                    }
-                    part["type"] = json!("output_text");
+                let part = message_part(block, item, n, sources)?;
+                // The API labels a whole message, so text with another phase,
+                // or with none, starts a new one (#1268).
+                let phase = message_phase(item.item.role, block, &sources.provider);
+                if phase != message.phase {
+                    flush_message(input, sources, item, &mut message);
+                    message.phase = phase;
                 }
-                parts.push((n, part));
+                message.parts.push((n, part));
                 continue;
             }
             ContentBlock::ToolCall(call) if search.searched(&call.id) => {
@@ -568,13 +593,13 @@ fn lower_item(
                 serde_json::to_value(sdk::Item::FunctionCall(sdk::FunctionToolCall {
                     arguments,
                     call_id: call.id.to_string(),
-                    name: call.name.clone(),
+                    name: call.name.to_string(),
                     namespace: call.toolset.clone(),
                     ..Default::default()
                 }))?
             }
             ContentBlock::ToolResult(result) if search.searched(&result.call_id) => {
-                flush_message(input, sources, item, &mut parts);
+                flush_message(input, sources, item, &mut message);
                 search.output(&result.call_id, input.len(), sources)
             }
             ContentBlock::ToolResult(result) => function_output(result, item, n, sources)?,
@@ -618,13 +643,13 @@ fn lower_item(
                 ));
             }
         };
-        flush_message(input, sources, item, &mut parts);
+        flush_message(input, sources, item, &mut message);
         sources
             .map
             .push(format!("/input/{}", input.len()), at.clone(), Some(n));
         input.push(wire);
     }
-    flush_message(input, sources, item, &mut parts);
+    flush_message(input, sources, item, &mut message);
     Ok(())
 }
 
@@ -693,6 +718,28 @@ fn function_output(
         Value::Array(output)
     };
     Ok(json!({"type":"function_call_output","call_id":result.call_id,"output":output}))
+}
+
+/// A content part of a message. An assistant message holds earlier output,
+/// and the API refuses `input_text`, images and files in it (#1260).
+fn message_part(
+    block: &ContentBlock,
+    item: &RequestItem,
+    n: usize,
+    sources: &mut Sources,
+) -> Result<Value, Rejection> {
+    let mut part = content_part(block, item, n, sources)?;
+    if item.item.role == Role::Assistant {
+        if part["type"] != "input_text" {
+            return Err(invalid(
+                &item.source,
+                Some(n),
+                "assistant history must be text",
+            ));
+        }
+        part["type"] = json!("output_text");
+    }
+    Ok(part)
 }
 
 fn content_part(

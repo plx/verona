@@ -16,6 +16,7 @@ use verona_roles::config::{RolesConfig, RolesConfigError, load_roles};
 use verona_roles::defaults::{BUILTIN_ROLES, builtin_table};
 use verona_roles::prefs::ParamValue;
 use verona_roles::resolve::{ModelInfo, Resolver};
+use verona_testkit::checkout::config_root;
 use verona_types::{BilledTokens, ModelId, ProviderId, ReasoningEffort, RoleId};
 
 use fixture::{scratch, write};
@@ -66,7 +67,7 @@ fn loader(dir: &Path) -> Loader {
     Loader::new()
         .defaults(builtin())
         .user_file(dir.join("user.toml"))
-        .project_root(dir)
+        .project_root(&config_root(dir))
 }
 
 #[expect(
@@ -441,6 +442,30 @@ fn errors_leave_out_the_override_and_the_rejected_value() {
 }
 
 #[test]
+fn a_line_break_in_a_role_name_cannot_add_a_line_to_an_error() {
+    for (fallback, expected) in [
+        (
+            "none",
+            r"role `a\nb\u001B` falls back to a role that is not defined",
+        ),
+        (
+            r"a\nb\u001b",
+            r"role fallbacks form a cycle: a\nb\u001B -> a\nb\u001B",
+        ),
+    ] {
+        let flag = format!(r#"roles={{"a\nb\u001b"={{fallback="{fallback}"}}}}"#);
+        let config = Loader::new().flag(flag).load();
+        let error = load_roles(&config.expect("config loads")).expect_err(expected);
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "command-line overrides (flags layer): key `roles.\"a\\nb\\u001B\".fallback`: {expected}"
+            )
+        );
+    }
+}
+
+#[test]
 fn a_warning_leaves_out_the_override() {
     let config = Loader::new()
         .flag("providers.x.roles.y={model='m', params={token='sentinel'}}")
@@ -490,7 +515,7 @@ fn shipped_defaults_load_cleanly() {
     let dir = tmp.path();
     let config = Loader::new()
         .defaults(builtin_table().expect("built-in data parses"))
-        .project_root(dir)
+        .project_root(&config_root(dir))
         .load()
         .expect("config loads");
     let roles = load_roles(&config).expect("built-in roles load");

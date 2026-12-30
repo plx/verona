@@ -53,7 +53,11 @@ async fn patch(original: &str) -> String {
         FileSnapshot::new(original.as_bytes(), modified),
         ReadRange::Full,
     );
-    let physical = env.physical_path(&path).await.expect("physical path");
+    let physical = env
+        .physical_path(&path)
+        .await
+        .expect("physical path")
+        .into_path_buf();
     let access = PatchAccess::new(
         Arc::new(env),
         BTreeMap::from([(PathBuf::from("file.txt"), physical.clone())]),

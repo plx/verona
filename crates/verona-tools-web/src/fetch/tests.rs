@@ -44,7 +44,7 @@ async fn real_page_converts_to_markdown_with_explicit_untrusted_origin() {
         .expect("register");
     let result = tools
         .call(
-            WEB_FETCH,
+            "web_fetch",
             &ToolContext::new(test_operation_id(1)),
             json!({"url":format!("{}/workshop#guide",server.uri())}),
         )
@@ -228,6 +228,7 @@ async fn invalid_bodies_and_failed_responses_do_not_echo_page_bytes() {
 }
 
 #[tokio::test]
+#[expect(clippy::disallowed_methods, reason = "the test awaits the server")]
 async fn an_unannounced_body_cannot_cross_the_download_limit() {
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},

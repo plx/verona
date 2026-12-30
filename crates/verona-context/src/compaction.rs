@@ -1,13 +1,15 @@
 //! Same-session handoff under hard context pressure (spec 10.1–10.3, #271).
 //!
 //! The host obtains a summary from the conversation compaction role. This policy
-//! preserves anchored inputs verbatim, continues each open attempt, and records
-//! individual sources and dispositions for the rest of the working sequence.
+//! preserves inputs anchored to the session verbatim, continues each open
+//! attempt, and records individual sources and dispositions for the rest of the
+//! working sequence. An entry anchored to an attempt leaves with it, because
+//! every open attempt closes. The host adds what the successors need (#1320).
 
 use std::collections::BTreeSet;
 use verona_model::{
     cut::ProtocolRules,
-    entry::{EntryBody, Retention},
+    entry::{Anchor, ContextEntry, EntryBody, Retention},
     epoch::EpochReason,
     id::{EntryId, IdGen, InvocationId, ObjectRef, PolicyId, RevisionId},
     operation::{OperationDisposition, OperationDispositionKind, OperationOwner},
@@ -39,14 +41,22 @@ pub fn policy() -> PolicyId {
 }
 
 /// Working entries eligible for the summary, in their original sequence order.
-/// Open markers are re-emitted and anchored entries are carried verbatim.
+/// Open markers are re-emitted, and an anchored entry is carried verbatim or
+/// leaves with its attempt.
 #[must_use]
 pub fn sources(path: &Path) -> Vec<EntryId> {
     path.entries()
         .into_iter()
         .filter(|e| !e.body.is_scope_marker() && e.base.retention.anchor().is_none())
-        .map(verona_model::entry::ContextEntry::id)
+        .map(ContextEntry::id)
         .collect()
+}
+
+/// Whether the handoff carries a copy of this entry: an input anchored to the
+/// session.
+#[must_use]
+pub fn is_carried(entry: &ContextEntry) -> bool {
+    !entry.body.is_scope_marker() && entry.base.retention.anchor() == Some(Anchor::Session)
 }
 
 /// Facts used to commit a completed compaction. Source IDs are the live entries
@@ -99,7 +109,7 @@ impl Handoff {
         let stack = path.stack()?;
         let mut layout = Vec::new();
         for e in path.entries() {
-            if e.base.retention.anchor().is_some() && !e.body.is_scope_marker() {
+            if is_carried(e) {
                 layout.push((copy_of(session, e, ids.next_id()), Method::Copy));
                 represented.insert(e.id());
             }

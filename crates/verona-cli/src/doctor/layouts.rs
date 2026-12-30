@@ -2,62 +2,78 @@
 
 use super::{Report, Status};
 use crate::settings;
-use std::{collections::BTreeSet, fs::File, io::Read, path::Path, sync::LazyLock};
-use verona_config::{load::Config, paths::StorageLayout};
+use std::{collections::BTreeSet, fs::File, io::Read, path::Path};
+use verona_config::{layer::Location, load::Config, paths::StorageLayout};
 use verona_instructions::{
-    InstructionScope, InstructionSnapshot,
+    InstructionScope, InstructionSnapshot, config_root,
     layouts::{Harness, LayoutKind, LayoutPath, LayoutReport},
 };
-use verona_mcp::config::{
-    Inspection, MAX_MANIFEST_BYTES, ManifestError, ServerError, ServerSource, Servers,
-};
+use verona_mcp::config::{Inspection, MAX_MANIFEST_BYTES};
 use verona_skills::discover;
-use verona_types::{ByteSize, layout::PROJECT_MCP_MANIFEST};
-
-static DISCOVERY_TOO_LARGE: LazyLock<String> = LazyLock::new(|| {
-    format!(
-        "MCP discovery file exceeds {}",
-        ByteSize::new(MAX_MANIFEST_BYTES)
-    )
-});
+use verona_types::{AbsolutePath, ByteSize, layout::PROJECT_MCP_MANIFEST};
 
 const CUT: &str = "Limited by the instruction byte cap";
 
 pub(super) fn check(
     report: &mut Report,
-    cwd: &Path,
+    cwd: &AbsolutePath,
     layout: &StorageLayout,
     config: &Config,
     host: &Config,
 ) -> anyhow::Result<()> {
     let settings = settings::instruction_settings(config, host)?;
-    let claude = settings::claude_execution(config, host)?;
+    let claude_agents = settings.sources.claude;
     let homes = settings::harness_homes();
-    let loader = settings::instruction_loader(cwd, layout, settings, homes.clone());
-    let plan = loader.plan()?;
-    let inspection = Servers::inspect(
-        config,
-        &plan.root,
-        layout.config_dir(),
-        claude,
-        homes.claude_state.as_deref().filter(|_| claude),
-    )?;
+    let loader = settings::instruction_loader(cwd.as_path(), layout, settings, homes.clone());
+    let root = config_root(cwd)?;
+    let (claude, inspection) = settings::inspect_mcp_servers(config, host, layout, cwd)?;
     super::check_servers(report, &inspection);
-    if claude {
+    if let (Some(path), Err(error)) = (&claude.state, &inspection.claude_state) {
+        super::check_claude_state(report, path, error);
+    }
+    if claude.manifest {
         super::check_manifest(
             report,
-            &plan.root.join(PROJECT_MCP_MANIFEST),
+            &root.as_path().join(PROJECT_MCP_MANIFEST),
             &inspection.project,
+            config.workspace_trusted(),
         );
     }
     let mut paths = loader.harness_layouts()?;
     // A checkout can enable instructions while the host still forbids execution.
     for item in &mut paths.paths {
         if item.source == Harness::Claude && item.kind == LayoutKind::McpConfig {
-            item.enabled = claude;
+            item.enabled = match item.scope {
+                InstructionScope::Project => claude.manifest,
+                InstructionScope::User => claude.state.is_some(),
+            };
         }
     }
-    let skills = crate::skills::discover(layout, &plan, &homes, &paths);
+    let home = settings::permission_home();
+    let snapshot = match settings::validate_permissions(config, host, cwd.as_path(), home) {
+        Ok(rules) => {
+            let reads = settings::reads(rules, settings::visibility(config)?);
+            let files = settings::ProjectFiles::new(cwd, &reads)?;
+            super::agents::check(report, cwd, layout, &files, host, claude_agents)?;
+            let loader = loader.with_root(files.root.as_path());
+            let skills = crate::skills::discover(
+                layout,
+                &loader.plan()?,
+                &homes,
+                &paths,
+                files.gate.as_ref(),
+            );
+            describe_skills(report, skills);
+            Some(settings::start_instructions(&loader, &reads, cwd.as_path())?.snapshot)
+        }
+        // The permissions check reports the error. No session starts with it.
+        Err(_) => None,
+    };
+    describe(report, paths, snapshot.as_ref(), &inspection);
+    Ok(())
+}
+
+fn describe_skills(report: &mut Report, skills: discover::Discovery) {
     for skill in skills.skills {
         report.add(
             "layouts.skill",
@@ -79,14 +95,12 @@ pub(super) fn check(
             None,
         );
     }
-    describe(report, paths, &loader.load()?, &inspection);
-    Ok(())
 }
 
 fn describe(
     report: &mut Report,
     layouts: LayoutReport,
-    snapshot: &InstructionSnapshot,
+    snapshot: Option<&InstructionSnapshot>,
     inspection: &Inspection,
 ) {
     let mut shown = BTreeSet::new();
@@ -113,6 +127,9 @@ fn describe(
     // The layouts leave out imports, project `AGENTS.md` files and Verona's
     // own configuration directory. Startup logs point here for all of them
     // (#1180).
+    let Some(snapshot) = snapshot else {
+        return;
+    };
     let skipped = snapshot
         .skipped
         .iter()
@@ -132,7 +149,7 @@ fn describe(
 
 fn usage(
     item: &LayoutPath,
-    snapshot: &InstructionSnapshot,
+    snapshot: Option<&InstructionSnapshot>,
     inspection: &Inspection,
 ) -> Result<String, String> {
     if !item.enabled {
@@ -143,6 +160,9 @@ fn usage(
     }
     match item.kind {
         LayoutKind::Instruction => {
+            let Some(snapshot) = snapshot else {
+                return Err("not checked, because the permission rules cannot be used".into());
+            };
             if let Some(file) = snapshot.files.iter().find(|f| f.path == item.path) {
                 Ok(if file.truncated {
                     CUT
@@ -162,6 +182,11 @@ fn usage(
         {
             Ok("Checked by the project MCP diagnostic".into())
         }
+        LayoutKind::McpConfig
+            if item.source == Harness::Claude && inspection.claude_state.is_err() =>
+        {
+            Ok("Checked by the servers.claude diagnostic".into())
+        }
         LayoutKind::McpConfig => {
             let names = mcp_names(item, inspection)?;
             Ok(if names.is_empty() {
@@ -178,58 +203,41 @@ fn usage(
 
 // A foreign config can contain provider credentials or commands. Inspect only
 // server names at the applicable scopes and omit parser input from diagnostics.
-fn mcp_names(item: &LayoutPath, inspection: &Inspection) -> Result<BTreeSet<String>, &'static str> {
+fn mcp_names(item: &LayoutPath, inspection: &Inspection) -> Result<BTreeSet<String>, String> {
     if item.source == Harness::Codex {
         return codex_mcp_names(&item.path);
     }
-    let servers = match &inspection.claude_state {
-        Ok(Some(servers)) => servers,
-        Ok(None)
-        | Err(
-            ManifestError::Inaccessible(_)
-            | ManifestError::NotAFile
-            | ManifestError::Read(_)
-            | ManifestError::NotUtf8,
-        ) => {
-            return Err("cannot read configuration as UTF-8");
-        }
-        Err(ManifestError::TooLarge) => return Err(&DISCOVERY_TOO_LARGE),
-        Err(ManifestError::InvalidJson) => return Err("invalid Claude configuration JSON"),
-        Err(ManifestError::MissingServers | ManifestError::InvalidServers) => {
-            return Err("mcpServers must be an object");
-        }
-        Err(ManifestError::InvalidDeclaration) => {
-            return Err("an MCP server declaration is not an object");
-        }
-    };
-    if inspection.servers.values().any(|s| {
-        matches!(
-            s.enabled,
-            Err((ServerSource::ClaudeState, ServerError::Enablement))
-        )
-    }) {
-        return Err("an MCP server's enabled or disabled flag is not a boolean");
+    match &inspection.claude_state {
+        Ok(Some(servers)) => Ok(servers.iter().cloned().collect()),
+        // An error has a failed check of its own.
+        Ok(None) | Err(_) => Err("cannot read configuration".into()),
     }
-    Ok(servers.iter().cloned().collect())
 }
 
 // Verona does not load Codex MCP servers, so only their names are listed.
-fn codex_mcp_names(path: &Path) -> Result<BTreeSet<String>, &'static str> {
+fn codex_mcp_names(path: &Path) -> Result<BTreeSet<String>, String> {
     let mut text = String::new();
     File::open(path)
         .and_then(|f| f.take(MAX_MANIFEST_BYTES + 1).read_to_string(&mut text))
-        .map_err(|_| "cannot read configuration as UTF-8")?;
+        // The system's error holds no path and no content.
+        .map_err(|error| format!("cannot read configuration: {error}"))?;
     if text.len() as u64 > MAX_MANIFEST_BYTES {
-        return Err(&DISCOVERY_TOO_LARGE);
+        return Err(format!(
+            "MCP discovery file exceeds {}",
+            ByteSize::new(MAX_MANIFEST_BYTES)
+        ));
     }
-    let config = text
-        .parse::<toml::Table>()
-        .map_err(|_| "invalid Codex configuration TOML")?;
+    let config = text.parse::<toml::Table>().map_err(|error| {
+        // The parser's error quotes the line, which can hold a credential.
+        let start = error.span().map_or(0, |span| span.start);
+        let line = Location::from_offset(&text, start).line;
+        format!("invalid Codex configuration TOML on line {line}")
+    })?;
     let Some(servers) = config.get("mcp_servers") else {
         return Ok(BTreeSet::new());
     };
     servers
         .as_table()
         .map(|table| table.keys().cloned().collect())
-        .ok_or("mcp_servers must be a table")
+        .ok_or_else(|| "mcp_servers must be a table".into())
 }

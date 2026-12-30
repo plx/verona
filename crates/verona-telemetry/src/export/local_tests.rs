@@ -34,6 +34,7 @@ fn disabled_logs_need_no_projection_or_tool_catalog() {
 }
 
 #[test]
+#[expect(clippy::disallowed_methods, reason = "the test joins the thread")]
 fn a_writer_keeps_its_original_subscriber_across_thread_changes() {
     let ids = SequentialIdGen::new();
     let session = ids.next_id();

@@ -241,6 +241,10 @@ impl ArgPattern {
 
 impl fmt::Display for ArgPattern {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        #[expect(
+            clippy::use_debug,
+            reason = "`Debug` quotes and escapes the pattern, which can hold any text"
+        )]
         match self {
             ArgPattern::Domain(domain) => write!(f, "domain {domain}"),
             ArgPattern::Path(path) => write!(f, "path {path}"),

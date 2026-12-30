@@ -18,10 +18,11 @@ Shared terms and the Types table are in the
   down). It is not a scope in the spec's sense; see
   [Scope](../../GLOSSARY.md#other-words-with-more-than-one-meaning).
 - **Project root**: the explicit root when it contains the working
-  directory, else the nearest ancestor with a `.git` entry
-  (`find_git_root`), else the working directory alone (`SearchPlan`,
-  `crates/verona-instructions/src/discover.rs`). The CLI gives no explicit
-  root, so this is the [config root](../../GLOSSARY.md#paths).
+  directory, else the nearest ancestor with a `.git` entry, else the working
+  directory alone (`SearchPlan`,
+  `crates/verona-instructions/src/discover.rs`). The CLI gives no other
+  explicit root than the [config root](../../GLOSSARY.md#paths), so this is
+  the config root. `config_root` in the same file finds that one.
 - **Load order and precedence**: user files first, then project
   directories from the outermost in; later text is read as more specific.
   Within one directory, `Precedence`
@@ -31,9 +32,13 @@ Shared terms and the Types table are in the
   `CLAUDE.local.md`, followed up to `MAX_IMPORT_DEPTH` (4) hops
   (`crates/verona-instructions/src/imports.rs`). An imported file must lie
   under the project root, or for a user file under that file's directory,
-  unless `external_imports` lists it. An entry there that is not absolute,
-  such as `~/notes/rules.md`, is dropped without an error; #770 validates the
-  entries when settings load.
+  unless `external_imports` lists it, and pass the file gate.
+- **External import**: `ExternalImport`
+  (`crates/verona-instructions/src/imports.rs`), an entry of
+  `instructions.external_imports`: an absolute path, or `~/` and a path from
+  the home directory. `InstructionLoader::external_imports` returns the files
+  that the entries name, with `~` expanded. An entry that allows nothing is
+  reported as a skipped file.
 - **Cap**: the limit on file content in the snapshot text,
   `DEFAULT_CAP_BYTES` (32 KiB) unless set, in bytes; headers do not count
   (`crates/verona-instructions/src/snapshot.rs`). The closest files are cut
@@ -52,8 +57,15 @@ Shared terms and the Types table are in the
   `HarnessSources` turns each on, `HarnessHomes` locates their user
   directories, and `LayoutKind` is `instruction`, `skill_directory` or
   `mcp_config` (`crates/verona-instructions/src/layouts.rs`).
-- **Closest load**: the crate docs say `InstructionLoader::load_closest`
-  (`crates/verona-instructions/src/snapshot.rs`) loads the files for a path
-  touched later in a session. Only tests call it; the CLI loads instructions
-  once, at startup (`crates/verona-cli/src/run/setup.rs`). #797 wires it in or
-  corrects the docs.
+- **Instruction load**: `InstructionLoad`
+  (`crates/verona-instructions/src/snapshot.rs`), the record of one load: the
+  project root, the closest directory with something new, the names followed
+  and the instruction snapshot. A session has one from its start
+  (`load_at_start`) and one for each later load (`load_reached`), which
+  `verona-core` makes when a file tool reaches a directory
+  (`crates/verona-core/src/scheduler/instructions.rs`).
+- **File gate**: `FileGate` (`crates/verona-instructions/src/snapshot.rs`),
+  which decides about each file before a load opens it, and about each
+  external import, with a `Verdict`. It takes known credentials out of the text
+  of a file. The gate of a session is `Access`
+  (`crates/verona-core/src/scheduler/instructions.rs`).

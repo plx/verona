@@ -19,18 +19,20 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
+use ignore::Error;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use verona_exec::env::FileKind;
 use verona_tools::context::ToolContext;
-use verona_tools::meta::ToolMeta;
+use verona_tools::meta::{FileAccess, ToolMeta};
 use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
+use verona_types::BuiltinTool;
 
 use crate::glob::{
-    WalkLimit, environment, excluded_schema, parse_args, resolve_dir, run_blocking,
-    walk_errors_notice, walk_options,
+    WalkLimit, environment, excluded_schema, incomplete_schema, missing, parse_args, resolve_dir,
+    run_blocking, unless_cancelled, walk_errors_notice, walk_options,
 };
 use crate::ignore::IgnoreOptions;
 use crate::visibility::{PathVisibility, VisibleWalk};
@@ -152,7 +154,7 @@ Use the glob tool to find files by name pattern.";
 #[async_trait]
 impl Tool for ListTool {
     fn name(&self) -> &'static str {
-        "list"
+        BuiltinTool::List.name()
     }
 
     fn description(&self) -> &'static str {
@@ -203,10 +205,7 @@ impl Tool for ListTool {
                     "type": "boolean",
                     "description": "Whether some entries were left out.",
                 },
-                "incomplete": {
-                    "type": "boolean",
-                    "description": "Whether the walk stopped early, so `total` and `excluded` are lower bounds.",
-                },
+                "incomplete": incomplete_schema(),
                 "excluded": excluded_schema(),
                 "depth": {"type": "integer", "description": "The depth listed."},
             },
@@ -215,9 +214,17 @@ impl Tool for ListTool {
     }
 
     fn meta(&self) -> ToolMeta {
-        ToolMeta::read_only()
+        ToolMeta::read_only().with_files(FileAccess::Walk)
     }
 
+    fn missing_path_text(&self, given: &str, _displayed: &str) -> Option<String> {
+        Some(missing(given))
+    }
+
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
         let args: ListArgs = parse_args(args)?;
         let depth = self.depth.resolve("depth", args.depth)?;
@@ -227,11 +234,8 @@ impl Tool for ListTool {
         let path_arg = args.path.as_deref().unwrap_or(".");
         let dir = resolve_dir(env.as_ref(), path_arg).await?;
         let ignore = walk_options(&self.config.ignore, args.include_ignored);
-        let visible = self
-            .config
-            .visibility
-            .walk(env.as_ref(), &dir, path_arg)
-            .await?;
+        let filter = &self.config.visibility;
+        let visible = unless_cancelled(ctx, filter.walk(env.as_ref(), &dir, path_arg)).await?;
         ctx.check_cancelled()?;
 
         let scan = ListScan {
@@ -242,7 +246,7 @@ impl Tool for ListTool {
             max_scanned: self.config.max_scanned,
         };
         let cancel = ctx.cancellation().clone();
-        let walked = run_blocking(move || scan.run(&cancel)).await?;
+        let walked = unless_cancelled(ctx, run_blocking(move || scan.run(&cancel))).await?;
         let listing = select(&dir, walked.entries, limit);
 
         let mut text = String::new();
@@ -307,7 +311,13 @@ impl Tool for ListTool {
         if let Some(notice) = visible.notice(walked.excluded) {
             let _ = write!(text, "\n\n[{notice}]");
         }
-        if let Some(notice) = walk_errors_notice(walked.errors, walked.first_error.as_deref()) {
+        let unreadable = visible.unreadable_notice();
+        for notice in visible.unread_rules_notice().iter().chain(&unreadable) {
+            let _ = write!(text, "\n\n[{notice}]");
+        }
+        if let Some(notice) =
+            walk_errors_notice(env.roots(), walked.errors, walked.first_error.as_ref())
+        {
             let _ = write!(text, "\n\n{notice}");
         }
 
@@ -315,7 +325,7 @@ impl Tool for ListTool {
             "entries": structured,
             "total": listing.total,
             "truncated": truncated,
-            "incomplete": walked.incomplete,
+            "incomplete": walked.incomplete || unreadable.is_some(),
             "excluded": walked.excluded,
             "depth": depth,
         })))
@@ -375,20 +385,23 @@ struct Walked {
     excluded: usize,
     /// How many errors the walk met.
     errors: usize,
-    /// The first error's message.
-    first_error: Option<String>,
+    /// The first of them.
+    first_error: Option<Error>,
 }
 
 impl ListScan {
     fn run(self, cancel: &CancellationToken) -> Result<Walked, ToolError> {
-        let mut builder = self.ignore.filtered_walk(&self.visible, self.read_filter);
-        builder
-            .follow_links(false)
-            .max_depth(Some(self.depth))
-            .sort_by_file_name(Ord::cmp);
+        let walk = self
+            .ignore
+            .filtered_walk(&self.visible, self.read_filter, |builder| {
+                builder
+                    .follow_links(false)
+                    .max_depth(Some(self.depth))
+                    .sort_by_file_name(Ord::cmp);
+            })?;
 
         let mut walked = Walked::default();
-        for entry in builder.build() {
+        for entry in walk {
             if cancel.is_cancelled() {
                 return Err(ToolError::Cancelled);
             }
@@ -396,7 +409,7 @@ impl ListScan {
                 Ok(entry) => entry,
                 Err(err) => {
                     walked.errors += 1;
-                    walked.first_error.get_or_insert_with(|| err.to_string());
+                    walked.first_error.get_or_insert(err);
                     continue;
                 }
             };
@@ -486,6 +499,8 @@ fn select(dir: &Path, entries: Vec<Entry>, limit: usize) -> Listing {
 #[cfg(test)]
 mod tests {
     use crate::glob::tests::{ONE_LEFT_OUT, Workspace, context, hermetic};
+    #[cfg(unix)]
+    use crate::{glob::tests::one_unread, visibility::tests::SPOILED};
 
     use super::*;
 
@@ -684,6 +699,71 @@ mod tests {
         );
     }
 
+    /// A listing goes on past an unreadable ignore file below its start. It
+    /// shows the directory and nothing in it, and says so.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unreadable_ignore_file_leaves_out_its_directory() {
+        for (problem, spoil) in SPOILED {
+            let repo = sample_repo();
+            spoil(&repo.path().join("src/tools/.veronaignore"));
+            for (args, expected) in [
+                (
+                    json!({"path": "src", "depth": 3}),
+                    format!(
+                        "src/a-b.rs\nsrc/lib.rs\nsrc/tools/\n\n{}",
+                        one_unread("src/tools/.veronaignore", problem)
+                    ),
+                ),
+                // Not one that the listing does not come to.
+                (
+                    json!({"path": "src", "depth": 1}),
+                    "src/a-b.rs\nsrc/lib.rs\nsrc/tools/".to_owned(),
+                ),
+            ] {
+                let incomplete = args["depth"] == 3;
+                let result = list(repo.path(), args).await;
+                assert_eq!(result.joined_text(), expected);
+                let structured = result.structured.expect("structured");
+                assert_eq!(structured["incomplete"], incomplete);
+                assert_eq!(structured["excluded"], 0);
+            }
+            let result = list(repo.path(), json!({"path": "src/tools"})).await;
+            assert!(result.is_error, "{}", result.joined_text());
+
+            // Of several, the notice names the first, in path order.
+            spoil(&repo.path().join("tests/.veronaignore"));
+            let text = list(repo.path(), json!({"depth": 3})).await.joined_text();
+            assert!(
+                text.ends_with(&format!(
+                    "\n\n[Left out everything in 2 directories, because their ignore files \
+                     cannot be read. First: `src/tools/.veronaignore`: {problem}. Ask the user \
+                     to fix or remove them.]"
+                )),
+                "{text}"
+            );
+        }
+    }
+
+    /// The notice names one file for a directory, under the name that the
+    /// model used, however many names the directory has.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_listing_through_a_link_names_an_unreadable_ignore_file_once() {
+        let repo = Workspace::new();
+        repo.mkdir("pub/sub/.veronaignore");
+        repo.write("pub/sub/x", "x\n");
+        std::os::unix::fs::symlink("pub", repo.path().join("a")).expect("link");
+        let result = list(repo.path(), json!({"path": "a", "depth": 2})).await;
+        assert_eq!(
+            result.joined_text(),
+            format!(
+                "a/sub/\n\n{}",
+                one_unread("a/sub/.veronaignore", "it is a directory")
+            )
+        );
+    }
+
     /// A listing through a link shows nothing that the link's other names
     /// hide.
     #[cfg(unix)]
@@ -772,6 +852,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "walk defaults and ceilings must be positive")]
     fn walk_limits_reject_a_zero_host_default_before_registration() {
+        #[expect(clippy::let_underscore_must_use, reason = "the call panics")]
         let _ = ListTool::with_config(ListConfig {
             default_depth: 0,
             ..ListConfig::default()
@@ -781,8 +862,11 @@ mod tests {
     #[test]
     fn definition_is_read_only_and_schema_matches_config() {
         let definition = tool().definition();
-        assert_eq!(definition.name, "list");
-        assert_eq!(definition.meta, ToolMeta::read_only());
+        assert_eq!(definition.name.as_str(), "list");
+        assert_eq!(
+            definition.meta,
+            ToolMeta::read_only().with_files(FileAccess::Walk)
+        );
         assert_eq!(
             definition.input_schema["properties"]["depth"]["maximum"],
             usize::MAX

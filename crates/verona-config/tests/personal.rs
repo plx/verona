@@ -20,6 +20,7 @@ use verona_config::layer::{KeyPath, Layer};
 use verona_config::load::{Loader, local_file, project_file};
 use verona_config::paths::StorageLayout;
 use verona_config::personal::ProjectIdentity;
+use verona_testkit::checkout::config_root;
 
 /// A fresh directory under Cargo's per-target temporary directory, removed
 /// when the `TempDir` drops. Its path is canonical, since the target
@@ -95,7 +96,7 @@ fn key(text: &str) -> KeyPath {
 fn load(layout: &StorageLayout, root: &Path) -> verona_config::load::Config {
     let identity = ProjectIdentity::resolve(root).expect("identity");
     Loader::new()
-        .project_root(root)
+        .project_root(&config_root(root))
         .personal_file(layout.personal_file(&identity))
         .load()
         .expect("loads")

@@ -5,7 +5,10 @@ use std::{collections::BTreeMap, thread};
 use serde_json::json;
 use tempfile::TempDir;
 use verona_config::paths::StorageLayout;
-use verona_types::time::{ManualClock, Timestamp};
+use verona_types::{
+    error::ErrorChain,
+    time::{ManualClock, Timestamp},
+};
 use wiremock::{
     Mock, MockServer, Request, ResponseTemplate,
     matchers::{method, path},
@@ -68,7 +71,7 @@ async fn resource_server(issuer: &str) -> MockServer {
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "a plain blocking client reads the fixture server's metadata"
+    reason = "a plain blocking client reads the fixture server's small metadata document whole"
 )]
 fn advertised_target(base: &str) -> Target {
     let metadata: serde_json::Value =
@@ -85,7 +88,7 @@ fn advertised_target(base: &str) -> Target {
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "a plain blocking client plays the browser"
+    reason = "a plain blocking client plays the browser, on a thread that the caller joins"
 )]
 fn callback(url: &Url, expected_client: &str, issuer: Option<&str>) -> thread::JoinHandle<u16> {
     let args = form(url.query().unwrap().as_bytes());
@@ -163,7 +166,7 @@ async fn server_aliases_share_only_the_same_issuer_and_resource_grant() {
             .unwrap();
         assert_eq!(browser.unwrap().join().unwrap(), 200);
         let clock = Arc::new(ManualClock::default());
-        let reopened = TokenStore::new(&native).with_clock(clock.clone());
+        let reopened = TokenStore::new(&native).with_clock(Arc::<ManualClock>::clone(&clock));
         assert_eq!(
             reopened
                 .access_token(&alias)
@@ -276,6 +279,30 @@ async fn client_registration_is_native_single_flight_and_pinned_to_the_advertise
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn a_registration_that_does_not_parse_is_refused_without_the_answer() {
+    let web = MockServer::start().await;
+    Mock::given(path("/register"))
+        .respond_with(
+            ResponseTemplate::new(201)
+                .set_body_json(json!({"client_id": "app", "token_endpoint_auth_method": 5150})),
+        )
+        .mount(&web)
+        .await;
+    let (_home, _, store, client) = fixture();
+    let metadata = metadata(&web.uri(), false);
+    let error = tokio::task::spawn_blocking(move || {
+        client
+            .client_id(&store.registrations, &metadata)
+            .unwrap_err()
+    })
+    .await
+    .unwrap();
+    assert!(matches!(error, McpError::Registration), "{error:?}");
+    let shown = format!("{error:?} {}", ErrorChain::new(&error));
+    assert!(!shown.contains("5150"), "{shown}");
 }
 
 #[tokio::test]

@@ -266,7 +266,7 @@ async fn ctrl_c_ends_a_run_that_waits_for_another_session_to_start() {
     assert!(recorded.status.success(), "{recorded:?}");
     let lock = start_lock(&fixture.root.join("home")).expect("a session has started");
     let lock = fs::File::open(lock).expect("open the start lock");
-    lock.lock().expect("hold the start lock");
+    lock.try_lock().expect("hold the start lock");
     // Verona handles Ctrl-C by the time it runs the helper.
     let helper = fixture.root.join("helper");
     let prints_key = format!("{}; echo fixture-only-key", record_pid(&helper));
@@ -297,7 +297,7 @@ async fn ctrl_c_ends_a_run_that_waits_for_an_attachment() {
         .await;
     let attachment = MockServer::start().await;
     let requested = std::sync::Arc::new(tokio::sync::Notify::new());
-    let started = requested.clone();
+    let started = std::sync::Arc::clone(&requested);
     Mock::given(method("GET"))
         .respond_with(move |_: &wiremock::Request| {
             started.notify_one();

@@ -3,10 +3,13 @@
 
 #![cfg(test)]
 
+mod spelling;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
+use spelling::{NAME, SPELLINGS};
 use tempfile::TempDir;
 use verona_lsp::diagnostics::{CollectionError, EditDiagnostics};
 use verona_lsp::registry::Registry;
@@ -87,6 +90,45 @@ async fn unhandled_irregular_oversized_and_non_utf8_files_expect_no_report() {
         .expect("a new file starts with an empty baseline");
     let observed = feedback.after(baseline).await;
     assert!(matches!(observed, Ok(None)), "{observed:?}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_path_that_cannot_be_resolved_is_a_failure_and_not_a_file_without_a_server() {
+    use std::io::ErrorKind;
+    use std::os::unix::fs::PermissionsExt;
+    use verona_lsp::manager::ManagerError;
+    use verona_permissions::paths::PathViolation;
+
+    let (_dir, root) = workspace();
+    let mut feedback = feedback(&root, MISSING, &[], 5000);
+    let parent = root.join("folder");
+    let file = parent.join("file.diag");
+    let mut expect = async |kind| {
+        let error = feedback.before(file.clone()).await.unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                CollectionError::Route(ManagerError::Path(PathViolation::Unresolvable {
+                    source, ..
+                })) if source.kind() == kind
+            ),
+            "{error:?}"
+        );
+        assert!(std::error::Error::source(&error).is_some());
+    };
+    fs::write(&parent, "a regular file").unwrap();
+    expect(ErrorKind::NotADirectory).await;
+
+    fs::remove_file(&parent).unwrap();
+    fs::create_dir(&parent).unwrap();
+    fs::write(&file, "fine\n").unwrap();
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root can search any directory.
+    if fs::metadata(&file).is_err() {
+        expect(ErrorKind::PermissionDenied).await;
+    }
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 #[tokio::test]
@@ -243,4 +285,30 @@ async fn the_same_fixture_reports_new_diagnostics_when_it_publishes() {
         .expect("settled report");
     assert_eq!(report.messages, ["2:1 error: type mismatch in edited file"]);
     assert_eq!(report.omitted, 0);
+}
+
+/// A URI may not hold some characters of this path, and servers differ in what
+/// they encode (#1433, #1448).
+#[tokio::test]
+async fn a_path_with_special_characters_gets_its_diagnostics_in_every_spelling() {
+    for spelling in SPELLINGS {
+        let (_dir, root) = workspace();
+        let args = [&[SERVER, "--edit-diagnostics"], spelling].concat();
+        let mut feedback = feedback(&root, "python3", &args, 5000);
+        let folder = root.join(NAME);
+        fs::create_dir(&folder).unwrap();
+        let file = folder.join(format!("{NAME}.diag"));
+        fs::write(&file, "bad_type old\n").unwrap();
+        let baseline = feedback.before(file.clone()).await.unwrap();
+        let baseline = baseline.expect("settled baseline");
+        fs::write(&file, "bad_type old\nbad_type new\n").unwrap();
+        let report = feedback.after(baseline).await.unwrap();
+        let report = report.expect("settled report");
+        assert_eq!(report.path, file);
+        assert_eq!(
+            report.messages,
+            ["2:1 error: type mismatch in edited file"],
+            "{spelling:?}"
+        );
+    }
 }

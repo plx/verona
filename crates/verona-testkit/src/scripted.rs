@@ -476,7 +476,7 @@ impl Turn {
         name: impl Into<String>,
         arguments: Value,
     ) -> Self {
-        self.block(ToolCallBlock::new(id, name, arguments))
+        self.block(ToolCallBlock::new(id, name.into(), arguments))
     }
 
     /// A tool call whose argument text is sent exactly as given, in chunks,
@@ -731,7 +731,11 @@ fn block_events(index: BlockIndex, block: ContentBlock, chunking: Chunking) -> V
                     .into_iter()
                     .map(|citation| Delta::Citation { citation }),
             );
-            streamed(index, TextBlock::default().into(), deltas)
+            let start = TextBlock {
+                native: text.native,
+                ..TextBlock::default()
+            };
+            streamed(index, start.into(), deltas)
         }
         ContentBlock::Reasoning(reasoning) => {
             // A signature or encrypted state that is present but empty has no
@@ -1009,6 +1013,10 @@ impl ScriptedProvider {
     /// If a recorded body is not a canonical request, which happens only
     /// when the request was lowered by another adapter.
     #[must_use]
+    #[expect(
+        clippy::panic,
+        reason = "a test that mixes adapters must fail, as the documentation says"
+    )]
     pub fn canonical_requests(&self) -> Vec<CanonicalRequest> {
         self.lock()
             .requests
@@ -1226,6 +1234,10 @@ impl Playback {
                 Planned::Event(event) => {
                     // A raw event may break the contract on purpose; it is
                     // still sent, and the accumulator keeps what it can.
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "a raw event may break the contract on purpose, and the accumulator keeps what it can"
+                    )]
                     let _ = self.accumulator.apply(&event);
                     self.sent_any = true;
                     return Some((Ok(event), self));
@@ -1263,6 +1275,10 @@ pub async fn collect(mut stream: ProviderStream) -> Result<DecodedResponse, Prov
     let mut accumulator = ResponseAccumulator::new();
     while let Some(event) = stream.next().await {
         let event = event?;
+        #[expect(
+            clippy::panic,
+            reason = "a stream that breaks the event contract must fail the test, as the documentation says"
+        )]
         if let Err(error) = accumulator.apply(&event) {
             panic!("the stream broke the event contract at {event:?}: {error}");
         }
@@ -1441,7 +1457,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn text_keeps_its_citations() {
+    async fn text_keeps_its_citations_and_native_fields() {
         let citation = Citation {
             target: CitationTarget::Url {
                 url: "https://example.com/".into(),
@@ -1453,6 +1469,10 @@ mod tests {
         let block = TextBlock {
             text: "See the example.".into(),
             citations: vec![citation],
+            native: Some(verona_content::block::NativePayload {
+                provider: "fixture".into(),
+                value: serde_json::json!({"phase":"commentary"}),
+            }),
         };
         let provider = one(Turn::new().block(block.clone()));
         let response = respond(&provider, &request()).await.expect("ok");
@@ -1683,6 +1703,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test awaits the task that cancels"
+    )]
     async fn cancelling_ends_a_delay() {
         let provider = one(Turn::new()
             .text("first")
@@ -1837,7 +1861,9 @@ mod tests {
     #[should_panic(expected = "request 1 arrived after the script ran out")]
     async fn assert_finished_reports_violations() {
         let provider = ScriptedProvider::new(Script::new());
-        let _ = respond(&provider, &request()).await;
+        respond(&provider, &request())
+            .await
+            .expect_err("the script has no turn");
         provider.assert_finished();
     }
 
@@ -1851,10 +1877,12 @@ mod tests {
         let first = request();
         let second = with_tool_result(request(), "c1");
         let lowered = provider.lower(&first).expect("lowers");
-        let _ =
-            collect(provider.stream(lowered.clone(), Credentials::None, CancellationToken::new()))
-                .await;
-        let _ = respond(&provider, &second).await;
+        collect(provider.stream(lowered.clone(), Credentials::None, CancellationToken::new()))
+            .await
+            .expect("the first turn plays");
+        respond(&provider, &second)
+            .await
+            .expect("the second turn plays");
 
         assert_eq!(handle.requests()[0], lowered);
         assert_eq!(handle.canonical_requests(), [first, second]);

@@ -1,6 +1,8 @@
 //! Parse native command definitions and render their versioned scope templates (#180),
 //! and the validated command name (#775).
 
+pub mod typed;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
@@ -35,19 +37,23 @@ pub struct Metadata {
 }
 
 /// Whether `name` follows the rule that command and agent names share: not
-/// empty, and no `/`, `\` or whitespace.
+/// empty, and no `/`, `\`, whitespace or control characters.
 pub(crate) fn is_name(name: &str) -> bool {
-    !name.is_empty() && !name.contains(['/', '\\']) && !name.chars().any(char::is_whitespace)
+    !name.is_empty()
+        && !name.contains(['/', '\\'])
+        && !name.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
 /// Text that is not a [`CommandName`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-#[error("use a command name that is not empty and has no '/', '\\' or whitespace")]
+#[error(
+    "use a command name that is not empty and has no '/', '\\', whitespace or control characters"
+)]
 pub struct CommandNameError;
 
 verona_types::validated_string! {
     /// The name a slash command is invoked by, without the leading `/`: not
-    /// empty, and no `/`, `\` or whitespace.
+    /// empty, and no `/`, `\`, whitespace or control characters.
     ///
     /// Every source of commands produces one. A native file's stem is one, a
     /// Claude-compatible file joins its subdirectories with `:`, and an MCP
@@ -133,7 +139,9 @@ pub struct RenderedCommand {
 #[derive(Debug, Error)]
 pub enum CommandError {
     /// A definition lacks an unambiguous name.
-    #[error("expected a non-empty command filename without whitespace or path separators")]
+    #[error(
+        "expected a non-empty command filename without whitespace, control characters or path separators"
+    )]
     Name,
     /// The definition lacks an opening or closing YAML delimiter.
     #[error("expected {0} YAML frontmatter delimiter on its own line")]
@@ -160,6 +168,10 @@ impl From<UnclosedFrontMatter> for CommandError {
 
 /// Parses a definition file's stem as a name: a [`CommandName`] for a
 /// command, an [`AgentName`](crate::agent::AgentName) for an agent.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the name's error only states the rule for a name, as Name does"
+)]
 pub(crate) fn definition_name<N: FromStr>(path: &Path) -> Result<N, CommandError> {
     path.file_stem()
         .and_then(|s| s.to_str())

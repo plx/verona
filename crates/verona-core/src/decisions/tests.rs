@@ -26,7 +26,7 @@ use verona_store::{
     catalog::ModelIndexer,
     journal::{Journal, SqliteJournal},
     layout::ProjectStore,
-    objects::MemoryObjectStore,
+    objects::{FsObjectStore, MemoryObjectStore},
     search::ArchiveQuery,
 };
 
@@ -154,7 +154,7 @@ async fn each_invocation_identifies_its_selected_output_and_absent_output_is_inc
             .then_answer(vec![yes(0.96)])
             .then_answer(vec![yes(0.96)]),
     );
-    let registry = registry(point(), backend.clone());
+    let registry = registry(point(), Arc::clone(&backend));
     for (id, text) in [(first, "Blue circle"), (second, "Green triangle")] {
         let subject = Subject::Invocation { invocation_id: id };
         let result = registry
@@ -204,7 +204,12 @@ async fn only_admitted_answers_are_used_and_bundle_replay_needs_no_provider() {
     let open = |name: &str| {
         Arc::new(ProjectStore::open(dir.path().join(name), Arc::new(ModelIndexer)).unwrap())
     };
-    let env = |db: &Arc<ProjectStore>| SessionEnv::new(db.clone(), db.objects().clone());
+    let env = |db: &Arc<ProjectStore>| {
+        SessionEnv::new(
+            Arc::<ProjectStore>::clone(db),
+            Arc::<FsObjectStore>::clone(db.objects()),
+        )
+    };
     let db = open("source");
     let mut s = start(env(&db));
     let id = s.id();
@@ -220,7 +225,7 @@ async fn only_admitted_answers_are_used_and_bundle_replay_needs_no_provider() {
             })
             .then_answer(vec![yes(0.79)]),
     );
-    let registry = registry(point(), backend.clone());
+    let registry = registry(point(), Arc::clone(&backend));
     let initial = s.head();
     let original_revision = s.state().head_revision_id;
     let q = DecisionQuestion::yes_no("Should we mention the sketchmarker?").unwrap();
@@ -358,7 +363,7 @@ async fn shadow_action_is_frozen_before_approval_and_never_used() {
             .then_answer(vec![yes(0.99)])
             .then_answer(vec![yes(0.99)]),
     );
-    let registry = registry(point(), backend.clone());
+    let registry = registry(point(), Arc::clone(&backend));
     let work = registry
         .prepare(&mut s, &ROUTE, &subject, question())
         .unwrap();
@@ -372,7 +377,7 @@ async fn shadow_action_is_frozen_before_approval_and_never_used() {
     assert_eq!(request.subject, original);
     let completed = work.run(&CancellationToken::new()).await.unwrap();
     let Subject::Tool { call, .. } = &mut subject else {
-        unreachable!()
+        panic!("the subject is a tool call")
     };
     call.arguments["path"] = json!("changed.txt");
     let result = completed.commit(&mut s, &subject).unwrap();
@@ -453,7 +458,7 @@ async fn concurrent_writer_changes_to_controls_grants_and_inbox_invalidate_a_res
 async fn deadline_cancellation_and_incomplete_work_never_return_an_answer() {
     let mut s = fixture();
     let backend = scripted();
-    let registry = registry(point(), backend.clone());
+    let registry = registry(point(), Arc::clone(&backend));
     let prepare = |s: &mut Session| {
         registry
             .prepare(s, &ROUTE, &Subject::Session, question())
@@ -500,7 +505,7 @@ async fn input_cap_and_ineligible_blocks_are_explicit() {
     let mut config = point();
     config.max_chars = 10;
     let backend = scripted();
-    let result = registry(config, backend.clone())
+    let result = registry(config, Arc::clone(&backend))
         .consult(
             &mut s,
             &ROUTE,
@@ -528,7 +533,7 @@ async fn input_cap_and_ineligible_blocks_are_explicit() {
     ]))
     .unwrap();
     let backend = scripted();
-    let result = registry(point(), backend.clone())
+    let result = registry(point(), Arc::clone(&backend))
         .consult(
             &mut s,
             &ROUTE,
@@ -755,7 +760,7 @@ async fn outcome_cannot_enter_frozen_evidence_or_reopen_an_operation() {
         cwd: "/project".into(),
     };
     let backend = scripted();
-    let registry = registry(point(), backend.clone());
+    let registry = registry(point(), Arc::clone(&backend));
     let work = registry
         .prepare(&mut s, &ROUTE, &action, question())
         .unwrap();

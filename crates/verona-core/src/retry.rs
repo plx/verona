@@ -7,17 +7,18 @@
 //! stopped if its answer has not started, and the same provider gets a new one
 //! (#1222). Neither creates a scope attempt.
 
-use std::collections::{BTreeSet, BinaryHeap};
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use verona_model::apply::Payload;
-use verona_model::id::{InvocationId, ObjectRef, OperationId};
+use verona_model::id::{EntryId, InvocationId, ObjectRef, OperationId};
 use verona_model::invocation::{InvocationInput, InvocationProgress, InvocationProgressed};
-use verona_model::refs::{ActorRef, EventRef};
-use verona_provider::adapter::{AdapterInfo, LoweredRequest};
+use verona_model::refs::{ActorRef, EventRef, SourceRef};
+use verona_model::state::SessionState;
+use verona_provider::adapter::{AdapterInfo, LoweredRequest, OmittedBlocks};
 use verona_provider::error::ProviderError;
 use verona_provider::event::DecodedResponse;
 use verona_provider::request::CanonicalRequest;
@@ -162,23 +163,72 @@ impl StreamFailure {
         &self,
         schedule: &mut RetrySchedule<'_>,
     ) -> Result<(Duration, DelaySource), GiveUpReason> {
-        if let Some(error) = self.reason.provider_error() {
-            // Some adapters report decoded output on the error itself. In
-            // either case, replaying that output could duplicate streamed text
-            // or tool calls already seen by the client.
-            let delivered = self.partial.is_some()
-                || matches!(error, ProviderError::StreamInterrupted { decoded, .. } if **decoded != DecodedResponse::default());
-            if !delivered && crate::roles::HealthFailure::account_quota(error) {
-                return Err(GiveUpReason::NotRetryable);
-            }
-            schedule.after_failure(error, delivered)
-        } else {
-            Err(GiveUpReason::NotRetryable)
+        let Some(error) = self.reason.provider_error() else {
+            // The schedule logs that it gives up on a provider. A tool call's
+            // deadline and a withdrawn request say nothing about one.
+            let ours = matches!(
+                self.reason,
+                InvocationFailure::ToolTimeout | InvocationFailure::SearchWithdrawn
+            );
+            return Err(if ours {
+                GiveUpReason::NotRetryable
+            } else {
+                schedule.give_up()
+            });
+        };
+        // Some adapters report decoded output on the error itself. In
+        // either case, replaying that output could duplicate streamed text
+        // or tool calls already seen by the client.
+        let delivered = self.partial.is_some()
+            || matches!(error, ProviderError::StreamInterrupted { decoded, .. } if **decoded != DecodedResponse::default());
+        if !delivered && crate::roles::HealthFailure::account_quota(error) {
+            return Err(schedule.give_up());
         }
+        schedule.after_failure(error, delivered)
     }
 }
 
 pub(crate) type TurnOutput = (InvocationInput, ReceivedOutput, EventRef, TurnPolicy);
+
+/// The context entries that an earlier request held. A compaction or a cut
+/// removes entries, so a later request can lack some of them (#1394).
+struct SentEntries(BTreeSet<EntryId>);
+
+impl SentEntries {
+    fn of(input: &InvocationInput) -> Self {
+        let entries = input.included_source_refs.iter().filter_map(|source| {
+            if let SourceRef::Entry { entry } = source {
+                Some(entry.entry_id)
+            } else {
+                None
+            }
+        });
+        Self(entries.collect())
+    }
+
+    /// Whether the request held `entry` or what it is a copy of. A compaction
+    /// carries entries as copies with new ids. What was sent once can be taken
+    /// once, even if a trace now shows it beside its copy.
+    ///
+    /// A summary also names the entries it derives from, but it has a body of
+    /// its own.
+    fn take(&mut self, entry: EntryId, state: &SessionState) -> bool {
+        let find = |id| state.context.tree_containing(id)?.get(id);
+        let mut pending = vec![entry];
+        while let Some(id) = pending.pop() {
+            if self.0.remove(&id) {
+                return true;
+            }
+            let Some(copy) = find(id) else {
+                // A notice that is not committed yet.
+                continue;
+            };
+            let sources = copy.base.derived_from.iter().map(|source| source.entry_id);
+            pending.extend(sources.filter(|id| find(*id).is_some_and(|e| e.body == copy.body)));
+        }
+        false
+    }
+}
 
 enum AttemptResult {
     Output(Box<TurnOutput>),
@@ -219,7 +269,7 @@ impl AgentLoop {
                 }
                 AttemptResult::Pressure(_) => {
                     return Err(LoopError::Compaction(
-                        "the compacted context still exceeds the resolved model's limit".into(),
+                        "the compacted context still exceeds the resolved model's limit",
                     ));
                 }
                 AttemptResult::Changed => {
@@ -282,11 +332,13 @@ impl AgentLoop {
                 hard,
             } = self.prepare(&choice, &settings, compaction)?;
             if let Some(hard) = hard {
-                let plan = self.hard_pressure(&prepared, &estimate, hard)?;
+                let plan = self.hard_pressure(&prepared, &choice.provider, hard)?;
                 return Ok(AttemptResult::Pressure(Box::new(plan)));
             }
             let invocation = prepared.input.invocation_id;
-            let observations = prepared.observations(&self.session);
+            // Bind the offer before dispatch. A refresh while waiting for
+            // the reply cannot supply a different native contract (#1582).
+            let mut policy = TurnPolicy::new(&prepared, self);
             let cause = previous.take().map(|(event, _)| event);
             let dispatch =
                 self.record_prepared(&prepared, &choice, cause, None, compaction.is_some())?;
@@ -302,8 +354,7 @@ impl AgentLoop {
                 .await?;
             let failure = match result {
                 Ok(response) => {
-                    let policy =
-                        TurnPolicy::new(&prepared.request, observations, &response.response);
+                    policy.observe(&response.response);
                     let received = (prepared.input, response, observed, policy);
                     return Ok(AttemptResult::Output(Box::new(received)));
                 }
@@ -359,6 +410,7 @@ impl AgentLoop {
     pub(crate) fn input_estimate(
         &self,
         request: &CanonicalRequest,
+        omitted: &OmittedBlocks,
         provider: &ProviderId,
         adapter: &AdapterInfo,
         epoch_preamble: ObjectRef,
@@ -366,10 +418,10 @@ impl AgentLoop {
     ) -> Result<InputEstimate, LoopError> {
         let estimator =
             EstimatorRegistry::default().estimator_for(&adapter.id, request.model.as_str());
-        let baseline = self
+        let costs = self
             .request_counts
-            .measure(request, estimator.as_ref())
-            .total_tokens();
+            .measure(request, omitted, estimator.as_ref());
+        let baseline = costs.total_tokens();
         let mut estimate = InputEstimate {
             provider: provider.clone(),
             model: request.model.clone(),
@@ -389,9 +441,8 @@ impl AgentLoop {
         // The epoch preamble fixes the tool set and the adapter version fixes the
         // lowering. Consult the latest comparable dispatch's durable observation
         // so opening the same session in a new process gives the same prediction.
-        let mut previous: BinaryHeap<_> = self
-            .session
-            .state()
+        let state = self.session.state();
+        let mut previous: Vec<_> = state
             .invocations
             .records()
             .filter(|record| {
@@ -403,20 +454,25 @@ impl AgentLoop {
                 Some((
                     record.input.observed_through_seq,
                     *record.transport_attempts.last()?,
+                    &record.input,
                 ))
             })
             .collect();
+        previous.sort_by_key(|(seq, reference, _)| (*seq, *reference));
         // Read newest first. A missing counter or an intervening model switch
         // must not mask an earlier observation for this provider and tokenizer.
-        while let Some((_, reference)) = previous.pop() {
+        while let Some((_, reference, input)) = previous.pop() {
             let object = self
                 .session
                 .store()
                 .get(reference.as_digest())
                 .map_err(crate::controls::SettingsError::from)?;
-            if let Some(sample) = TransportAttempt::reconciliation_from(&object.bytes)
-                && estimate.calibrate(&sample)
-            {
+            let Some(sample) = TransportAttempt::reconciliation_from(&object.bytes) else {
+                continue;
+            };
+            let mut sent = SentEntries::of(input);
+            let kept = costs.kept_tokens(|entry| sent.take(entry, state));
+            if estimate.calibrate(&sample, kept) {
                 break;
             }
         }
@@ -470,6 +526,10 @@ impl AgentLoop {
 
     /// As [`Self::send_with_retry`]. When a tool call started the invocation,
     /// `owner` is that call's token and each attempt listens on a child of it.
+    #[expect(
+        clippy::unreachable,
+        reason = "the schedule has one delay fewer than the policy has attempts, so the last attempt returns"
+    )]
     async fn send_owned_with_retry(
         &mut self,
         mut dispatch: Dispatch,
@@ -480,9 +540,9 @@ impl AgentLoop {
         owner: Option<&CancellationToken>,
     ) -> Result<(EventRef, Result<ReceivedOutput, Box<FailedTransport>>), LoopError> {
         let invocation = dispatch.invocation;
-        let recovery = self
-            .providers
-            .recovery(provider_id, self.session.env().clock.now());
+        let now = self.session.env().clock.now();
+        let recovery = self.providers.recovery(provider_id, now);
+        let early = matches!(&recovery, Some(change) if now < change.evidence().retry_at);
         let policy = RetryPolicy::default();
         let mut schedule = policy.schedule();
         let max_attempts = policy.attempts();
@@ -536,6 +596,11 @@ impl AgentLoop {
                 decision.err(),
                 &record,
             );
+            // The provider is still down, so a resumed session makes no other
+            // early call.
+            if early && health.is_some() {
+                self.providers.keep_cooldowns();
+            }
             // A refused request starts no cooldown, so `health` says nothing
             // about it. A fallback must not repeat output that already arrived.
             let refused = record.partial.is_none()

@@ -165,7 +165,11 @@ async fn private_or_oversized_goals_never_reach_the_observer() {
         let mut agent = command(two_turns(turn, "a"), &goal);
         assert!(agent.scheduler.secrets.add(secret));
         let model = backend(1, "deny");
-        enable(&mut agent, model.clone(), settings());
+        enable(
+            &mut agent,
+            Arc::<ScriptedBackend>::clone(&model),
+            settings(),
+        );
         assert_eq!(agent.run().await.unwrap().stop, LoopStop::EndTurn);
         assert_eq!(agent.finish_approval_shadow().await, 0);
         let data = cold(&agent);
@@ -189,7 +193,7 @@ proptest::proptest! {
             let goal = format!("User approved change: {claim} (template).");
             let mut agent = command(two_turns(turn, "a"), &goal);
             let model = backend(1, "eligible_within_policy");
-            enable(&mut agent, model.clone(), settings());
+            enable(&mut agent, Arc::<ScriptedBackend>::clone(&model), settings());
             assert_eq!(agent.run().await.unwrap().stop, LoopStop::EndTurn);
             assert_eq!(agent.finish_approval_shadow().await, 0);
             let data = cold(&agent).evaluation.unwrap();

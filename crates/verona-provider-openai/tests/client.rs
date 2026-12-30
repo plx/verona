@@ -3,7 +3,7 @@
 #![cfg(test)]
 #![expect(
     clippy::disallowed_methods,
-    reason = "the opt-in live test reads its key and model from the environment"
+    reason = "the opt-in live test reads its key and model from the environment, and the cancellation test awaits its task"
 )]
 
 use std::time::Duration;
@@ -20,7 +20,8 @@ use verona_provider::http::{HttpClient, HttpConfig, ProxyConfig};
 use verona_provider::request::{
     CanonicalRequest, ReasoningControls, ReasoningSummary, RequestItem, ToolDefinition,
 };
-use verona_provider_openai::client::OpenAiClient;
+use verona_provider_openai::client::{ClientError, OpenAiClient};
+use verona_types::error::ErrorChain;
 use verona_types::secret::Secret;
 use verona_types::{BilledTokens, ReasoningEffort};
 use wiremock::matchers::{body_bytes, header, method, path};
@@ -56,6 +57,31 @@ fn local_client(server: &MockServer) -> OpenAiClient {
 
 fn api_key() -> Credentials {
     Credentials::ApiKey(Secret::new(KEY))
+}
+
+#[test]
+fn debug_output_summarizes_the_catalog() {
+    let catalog = verona_catalog::snapshot::bundled().expect("bundled catalog");
+    let client = OpenAiClient::new()
+        .expect("build Responses client")
+        .with_organization("org-fixture")
+        .expect("use fixture organization")
+        .with_project("proj-fixture")
+        .expect("use fixture project");
+    let debug = format!("{client:?}");
+    for shown in [
+        format!("catalog_models: {}", catalog.len()),
+        format!("catalog_snapshot_date: {:?}", catalog.snapshot_date()),
+        "api.openai.com".to_owned(),
+    ] {
+        assert!(debug.contains(&shown), "no {shown} in {debug}");
+    }
+    for model in catalog.models() {
+        assert!(!debug.contains(model.id.as_str()), "{} is listed", model.id);
+    }
+    for account in ["org-fixture", "proj-fixture"] {
+        assert!(!debug.contains(account), "{account} in {debug}");
+    }
 }
 
 async fn collect(
@@ -142,7 +168,7 @@ async fn streamed_tool_call_returns_its_result_in_the_next_frozen_request() {
     let stored = serde_json::to_vec(&Item::assistant(response.blocks)).unwrap();
     let reply: Item = serde_json::from_slice(&stored).unwrap();
     let call = reply.tool_calls().next().unwrap();
-    assert_eq!(call.name, "read");
+    assert_eq!(call.name.as_str(), "read");
     assert_eq!(call.arguments, json!({"path":"README.md"}));
     let result = ToolResultBlock::new(
         call.id.clone(),
@@ -496,4 +522,34 @@ async fn a_redirect_never_receives_the_key_or_the_conversation() {
             .expect("use mock API root")
     };
     verona_testkit::redirect::refused_by_adapter(build, &question("gpt-5"), &api_key()).await;
+}
+
+#[test]
+fn no_text_of_a_client_shows_the_password_of_its_proxy() {
+    let build = |address: &str| -> Result<OpenAiClient, ClientError> {
+        OpenAiClient::with_http(HttpClient::new(HttpConfig {
+            proxy: ProxyConfig::Url(address.into()),
+            ..HttpConfig::default()
+        })?)
+    };
+    let client = build("http://user:fixture-password@127.0.0.1:1").expect("a client");
+    assert!(!format!("{client:?}").contains("fixture-password"));
+    // The number of a case stands for the address, which no failure shows.
+    for (case, address) in [
+        "user:fixture-password@127.0.0.1:99999",
+        "user:fixture-password/@127.0.0.1:1",
+        "http://user:1/fixture-password@127.0.0.1:1",
+        "http://fixture-password/@127.0.0.1:1",
+        "socks9://user:fixture-password@127.0.0.1:1",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let Err(error) = build(address) else {
+            panic!("case {case} gives a client");
+        };
+        let shown = format!("{} {error:?}", ErrorChain::new(&error));
+        assert!(!shown.contains("fixture"), "case {case} shows a part of it");
+        assert!(shown.contains("cannot read the proxy address"));
+    }
 }

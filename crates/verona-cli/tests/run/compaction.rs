@@ -14,7 +14,10 @@ use verona_model::{
     transition::ContextTransition,
 };
 use verona_store::{
-    catalog::ModelIndexer, journal::Journal, layout::ProjectStore, objects::ObjectStore,
+    catalog::ModelIndexer,
+    journal::Journal,
+    layout::ProjectStore,
+    objects::{FsObjectStore, ObjectStore},
 };
 
 fn object<T: serde::de::DeserializeOwned>(s: &ProjectStore, r: ObjectRef) -> T {
@@ -36,7 +39,8 @@ pub(super) fn fixture(auxiliary_input: u64) -> Fixture {
     let model = |context, input, output| json!({"tool_call":true,"limit":{"context":context,"input":input,"output":output}});
     let catalog = json!({"anthropic":{"models":{
         "claude-opus-5-6":model(100_000,16_000,60_000),
-        "claude-sonnet-5-6":model(240_000,auxiliary_input,16_000)
+        "claude-sonnet-5-6":model(240_000,auxiliary_input,16_000),
+        "claude-sonnet-4-6":model(240_000,auxiliary_input,16_000)
     }}});
     std::fs::write(cache.join("models-dev.json"), catalog.to_string())
         .expect("write local catalog");
@@ -48,6 +52,21 @@ pub(super) fn fixture(auxiliary_input: u64) -> Fixture {
     )
     .expect("write command fixture");
     f
+}
+
+/// Puts the compaction role on a model that another tokenizer counts.
+fn use_older_compaction_model(f: &Fixture) {
+    use_compaction_model(f, "claude-sonnet-4-6");
+}
+
+fn use_compaction_model(f: &Fixture, model: &str) {
+    let config = f.root.join("home/config");
+    std::fs::create_dir_all(&config).expect("create fixture configuration");
+    std::fs::write(
+        config.join("config.toml"),
+        format!("[providers.anthropic.roles.compaction]\nmodel='{model}'\n"),
+    )
+    .expect("choose a model for the handoff");
 }
 
 fn scripted_turn(n: usize) -> String {
@@ -111,6 +130,49 @@ async fn hard_pressure_uses_the_compaction_role_and_inspects_the_summary_sources
     assert!(!continued.contains("observed test output"));
     assert!(!continued.contains(verona_permissions::provenance::HANDOFF_NOTICE));
     assert_history(&f, &server.uri(), id).await;
+}
+
+#[tokio::test]
+async fn the_cache_view_does_not_compare_the_conversation_with_a_handoff_on_the_main_model() {
+    let f = fixture(200_000);
+    use_compaction_model(&f, "claude-opus-5-6");
+    // The role needs a larger context window. The input limit still forces the
+    // handoff.
+    let catalog = StorageLayout::under_home(f.root.join("home"))
+        .cache_dir()
+        .join("model-catalog/models-dev.json");
+    let text = std::fs::read_to_string(&catalog).expect("local catalog");
+    assert_eq!(text.matches("100000").count(), 1);
+    std::fs::write(&catalog, text.replace("100000", "240000")).expect("raise the window");
+    let server = MockServer::start().await;
+    let turn = AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .respond_with(move |_: &wiremock::Request| {
+            let reply = scripted_turn(turn.fetch_add(1, Ordering::SeqCst));
+            let reply = cache::written_but_never_read(&reply);
+            ResponseTemplate::new(200).set_body_raw(reply, "text/event-stream")
+        })
+        .expect(3)
+        .mount(&server)
+        .await;
+    let id = open_scope(&f, &server.uri()).await;
+    let continued = resume(&f, &server.uri(), id).await;
+    assert!(
+        continued.status.success(),
+        "{}",
+        String::from_utf8_lossy(&continued.stderr)
+    );
+    // The new epoch keeps the system prompt, which the first request wrote.
+    let rows = cache::statuses(&f.inspect(&server.uri(), "cache").await);
+    assert_eq!(
+        rows,
+        [
+            ("no_known_prefix", 0),
+            ("unmarked", 0),
+            ("expected_miss", 1),
+        ]
+        .map(|(status, misses)| (json!("claude-opus-5-6"), json!(status), json!(misses)))
+    );
 }
 
 #[tokio::test]
@@ -436,6 +498,7 @@ async fn a_rejected_summary_is_absent_from_the_plain_text_reply() {
 
 async fn rejected_summary(json_output: bool) {
     let f = fixture(200_000);
+    use_older_compaction_model(&f);
     let server = MockServer::start().await;
     let turn = AtomicUsize::new(0);
     Mock::given(method("POST"))
@@ -490,6 +553,10 @@ async fn rejected_summary(json_output: bool) {
             .iter()
             .all(|event| event.data.get("rebuild").is_none())
     );
+    // The handoff was the last request, but the context is still the one of
+    // the main model (#1395).
+    let context = f.context(&server.uri()).await;
+    assert_eq!(context["estimator"], "ctok-0.1.3-v4.8");
     if json_output {
         let reply: Value = serde_json::from_slice(&result.stdout).expect("JSON reply");
         assert_eq!(reply["session"], id.to_string());
@@ -512,6 +579,7 @@ async fn partial_output_remains_visible_for_an_ordinary_role_named_compaction() 
     use verona_protocol::event::{Durable, InvocationOutcome, OutputPart};
 
     let f = fixture(200_000);
+    use_older_compaction_model(&f);
     let server = MockServer::start().await;
     let turn = AtomicUsize::new(0);
     // The same interrupted bytes first belong to a handoff, then to the person.
@@ -545,7 +613,10 @@ async fn partial_output_remains_visible_for_an_ordinary_role_named_compaction() 
         .project_data(&ProjectIdentity::resolve(&f.root).unwrap())
         .unwrap();
     let store = Arc::new(ProjectStore::open(dir.dir(), Arc::new(ModelIndexer)).unwrap());
-    let env = SessionEnv::new(store.clone(), store.objects().clone());
+    let env = SessionEnv::new(
+        Arc::<ProjectStore>::clone(&store),
+        Arc::<FsObjectStore>::clone(store.objects()),
+    );
     let reader = SessionReader::open(&env, id).unwrap();
     let mut transcript = reader.subscribe(Seq::ZERO).await.unwrap();
     let mut saw_partial = false;
@@ -573,6 +644,9 @@ async fn partial_output_remains_visible_for_an_ordinary_role_named_compaction() 
         assert_eq!(value["status"], status, "{value}");
         assert_eq!(value["text"], "Hello.");
     }
+    // A conversation on this role is no handoff, so its own model counts (#1395).
+    let context = f.context(&server.uri()).await;
+    assert_eq!(context["estimator"], "ctok-0.1.3-v3");
 }
 
 #[tokio::test]

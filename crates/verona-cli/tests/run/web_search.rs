@@ -9,6 +9,9 @@ use std::{
     process::Output,
     sync::atomic::{AtomicUsize, Ordering},
 };
+use verona_content::{block::ContentBlock, item::Item};
+use verona_core::prepare::RequestCosts;
+use verona_tokens::estimator::EstimatorRegistry;
 
 pub(super) fn configure(f: &Fixture, settings: &str) {
     let dir = f.root.join("home/config");
@@ -331,7 +334,43 @@ async fn a_session_with_a_claude_search_continues_on_every_other_wire_format() {
             ],
             "{provider}: {answer}"
         );
+        let session = first["session"].as_str().unwrap();
+        counts_only_the_text(&f, &next, session, provider).await;
     }
+}
+
+/// The search is still in the session, but the context view does not count it,
+/// because `provider` never received it (#1263).
+async fn counts_only_the_text(f: &Fixture, next: &MockServer, session: &str, provider: &str) {
+    let inspected = f
+        .subcommand("", "inspect")
+        .args(["context", "--session", session, "--json"])
+        .output()
+        .await
+        .unwrap();
+    assert!(inspected.status.success(), "{inspected:?}");
+    let view: Value = serde_json::from_slice(&inspected.stdout).unwrap();
+    let row = view["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["content"].to_string().contains("encrypted_content"))
+        .unwrap();
+    let mut answer: Item = serde_json::from_value(row["content"].clone()).unwrap();
+    answer
+        .content
+        .retain(|block| matches!(block, ContentBlock::Text(_)));
+    let requests = next.received_requests().await.unwrap();
+    let body: Value = requests[0].body_json().unwrap();
+    // Gemini names its model only in the path, and has no tokenizer here.
+    let model = body["model"].as_str().unwrap_or_default();
+    let estimator = EstimatorRegistry::default().estimator_for(&provider.into(), model);
+    assert_eq!(view["estimator"], estimator.family().as_str());
+    assert_eq!(
+        row["estimated_tokens"],
+        RequestCosts::item_tokens(&answer, estimator.as_ref()).get(),
+        "{provider}: {row}"
+    );
 }
 
 #[tokio::test]

@@ -24,6 +24,23 @@ fn tool(endpoint: String) -> WebSearch {
 }
 
 #[test]
+fn a_client_that_cannot_be_built_says_why() {
+    let config = HttpConfig {
+        user_agent: "private\nagent".into(),
+        ..HttpConfig::default()
+    };
+    let settings = Settings {
+        hosted: false,
+        searxng_url: Some("https://example.org/private".parse().unwrap()),
+    };
+    let error = WebSearch::build(settings, config).unwrap_err().to_string();
+    assert_eq!(
+        error,
+        "Could not configure web search transport: invalid HTTP client configuration: builder error: failed to parse header value"
+    );
+}
+
+#[test]
 fn frozen_search_registration_keeps_the_original_endpoint_array() {
     let hosted = WebSearch::configured(Settings {
         hosted: true,
@@ -129,7 +146,7 @@ fn only_supported_adapters_with_a_surviving_approved_tool_offer_native_search() 
         let mut request = CanonicalRequest::new(model);
         registration.select(&mut request, &adapter, true);
         assert_eq!(request.preamble.tools, Vec::<ToolDefinition>::new());
-        let function = ToolDefinition::function("original", WEB_SEARCH, "Search", json!({}));
+        let function = ToolDefinition::function("original", "web_search", "Search", json!({}));
         request.preamble.tools.push(function.clone());
         registration.select(&mut request, &adapter, false);
         assert_eq!(request.preamble.tools, std::slice::from_ref(&function));
@@ -171,7 +188,7 @@ async fn only_the_host_selects_a_destination() {
     let mut request = CanonicalRequest::new("unsupported");
     request.preamble.tools.push(ToolDefinition::function(
         "source",
-        WEB_SEARCH,
+        "web_search",
         "Search",
         json!({}),
     ));

@@ -9,14 +9,15 @@ use verona_model::event::{EventKind, JournalEvent};
 use verona_model::operation::OperationSettled;
 use verona_model::refs::ActorRef;
 use verona_permissions::rule::Effect;
-use verona_tools_session::plan::{self, Plan};
+use verona_tools_session::plan::Plan;
+use verona_types::BuiltinTool;
 
 // The scheduler alone stores an authorized call and repeats its decision at
 // settlement. Only built-ins have bare names. Inspect the request for the
 // kind of call, never for the task text, which has not yet been redacted.
 fn authorized_edit(request: &Value) -> bool {
     let auth = &request["authorization"];
-    if request["name"] != plan::NAME
+    if request["name"] != BuiltinTool::UpdatePlan.name()
         || !request["id"].is_string()
         || !request["arguments"]["items"].is_array()
         || !auth["denial"].is_null()
@@ -27,7 +28,7 @@ fn authorized_edit(request: &Value) -> bool {
     let Ok(decision) = RecordedDecision::deserialize(&auth["decision"]) else {
         return false;
     };
-    decision.tool == plan::NAME
+    decision.tool == BuiltinTool::UpdatePlan.name()
         && match decision.effect {
             Effect::Allow => auth["approval"].is_null(),
             Effect::Ask => RecordedApproval::deserialize(&auth["approval"])

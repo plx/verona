@@ -52,6 +52,10 @@ impl<const VERSION: u8> CorrelationInput for Id<'_, VERSION> {
             }
             Input::IgnoreFailure => {
                 input.component(b"prefix")?;
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the input under test ignores a failed write"
+                )]
                 let _ = input.component(&[0; INPUT_BYTES]);
                 Ok(())
             }

@@ -1,5 +1,8 @@
 //! Scripted transport retry, provider selection, steering, and replay. Owned by #112.
 
+mod omitted;
+mod removed;
+
 use std::sync::Arc;
 
 use futures::{StreamExt, TryStreamExt};
@@ -14,16 +17,18 @@ use verona_provider::adapter::{
     Capabilities, Credentials, ProviderAdapter, ProviderStream, WireDialect,
 };
 use verona_provider::error::{ErrorDetail, LowerError};
+use verona_provider::event::{Delta, ProviderEvent};
 use verona_store::journal::SqliteJournal;
 use verona_store::objects::MemoryObjectStore;
 use verona_testkit::golden::FIXTURE_EPOCH_MILLIS;
 use verona_testkit::scripted::{Script, ScriptedProvider, Turn};
 use verona_tools::registry::ToolRegistry;
-use verona_types::ModelId;
 use verona_types::time::{Clock, ManualClock};
+use verona_types::{BlockIndex, ModelId};
 
 use super::*;
 use crate::controls::read_object;
+use crate::diagnostics::tests::{not_retryable, observe_retries};
 use crate::r#loop::{LoopConfig, LoopSetup, LoopStop};
 use crate::prepare::{FrozenModelConfig, ModelConfig, RequestPreamble};
 use crate::roles::{RecordedResolution, RoleProviders};
@@ -59,8 +64,16 @@ fn harness_with_clock(first: Vec<Turn>, next: Vec<Turn>, clock: Arc<dyn Clock>) 
     let first = provider("adapter-one", first);
     let next = provider("adapter-two", next);
     let mut providers = RoleProviders::new(Catalog::default());
-    providers.register("one", first.clone(), Credentials::None);
-    providers.register("two", next.clone(), Credentials::None);
+    providers.register(
+        "one",
+        Arc::<ScriptedProvider>::clone(&first),
+        Credentials::None,
+    );
+    providers.register(
+        "two",
+        Arc::<ScriptedProvider>::clone(&next),
+        Credentials::None,
+    );
     let config = Loader::new()
         .defaults(toml::toml! {
             [roles.main]
@@ -84,7 +97,7 @@ fn harness_with_clock(first: Vec<Turn>, next: Vec<Turn>, clock: Arc<dyn Clock>) 
     let mut agent = AgentLoop::start_with_providers(
         session,
         LoopSetup {
-            adapter: first.clone(),
+            adapter: Arc::<ScriptedProvider>::clone(&first),
             credentials: Credentials::None,
             tools: Arc::new(ToolRegistry::new()),
             preamble: RequestPreamble::default(),
@@ -139,6 +152,7 @@ fn attempts_keep_their_omitted_and_prefixed_preamble_digests() {
             .agent
             .input_estimate(
                 &request,
+                &OmittedBlocks::default(),
                 &"one".into(),
                 &AdapterInfo::new("adapter-one", "test"),
                 h.agent.session().epoch().unwrap().preamble_ref,
@@ -254,6 +268,7 @@ fn an_invalid_override_cannot_train_the_main_request_after_reopen() {
     let estimate = resumed
         .input_estimate(
             &turn.prepared.request,
+            &turn.prepared.lowered.omitted_blocks(),
             &choice.provider,
             &turn.provider.adapter.info(),
             turn.prepared.input.preamble_ref,
@@ -645,7 +660,7 @@ async fn outage_skips_unhealthy_preference_across_resume_and_returns_at_deadline
             Turn::new().text("first fallback"),
             Turn::new().text("still cooling down"),
         ],
-        clock.clone(),
+        Arc::<ManualClock>::clone(&clock),
     );
     let outcome = h.agent.run().await.unwrap();
     let [failed, fallback] = outcome.invocations[..] else {
@@ -686,7 +701,7 @@ async fn outage_skips_unhealthy_preference_across_resume_and_returns_at_deadline
     assert!(
         reason.contains("overloaded")
             && reason.contains(&failed.to_string())
-            && reason.contains("96000"),
+            && reason.contains("until 1970-01-01T00:01:36Z"),
         "{reason}"
     );
 
@@ -695,8 +710,16 @@ async fn outage_skips_unhealthy_preference_across_resume_and_returns_at_deadline
     let old = h.agent.into_session();
     let session = Session::open(old.env().clone(), old.id()).unwrap();
     let mut providers = RoleProviders::new(Catalog::default());
-    providers.register("one", h.first.clone(), Credentials::None);
-    providers.register("two", h.next.clone(), Credentials::None);
+    providers.register(
+        "one",
+        Arc::<ScriptedProvider>::clone(&h.first),
+        Credentials::None,
+    );
+    providers.register(
+        "two",
+        Arc::<ScriptedProvider>::clone(&h.next),
+        Credentials::None,
+    );
     let mut agent = AgentLoop::start_with_providers(session, setup, None, providers).unwrap();
     clock.set(Timestamp::from_millis(95999));
     agent.submit(&Item::text(Role::User, "during")).unwrap();
@@ -815,7 +838,11 @@ async fn concurrent_sessions_share_health_only_for_the_same_transport_registrati
     );
     let shared = h.agent.providers.clone();
     let mut replacement = shared.clone();
-    replacement.register("one", h.first.clone(), Credentials::None);
+    replacement.register(
+        "one",
+        Arc::<ScriptedProvider>::clone(&h.first),
+        Credentials::None,
+    );
     h.agent.run().await.unwrap();
     let settings = h.agent.session().settings().unwrap();
     let now = h.agent.session().env().clock.now();
@@ -840,6 +867,36 @@ async fn concurrent_sessions_share_health_only_for_the_same_transport_registrati
 }
 
 #[tokio::test]
+async fn an_answer_that_breaks_off_or_breaks_the_contract_logs_why_the_engine_gives_up() {
+    let unknown = ProviderEvent::BlockDelta {
+        index: BlockIndex::new(7),
+        delta: Delta::Text {
+            text: "synthetic-private".into(),
+        },
+    };
+    for (turn, shown) in [
+        (
+            Turn::new().text("synthetic-private").without_stop(),
+            "the response ended before it was complete",
+        ),
+        (
+            Turn::new().event(unknown),
+            "the response stream broke its contract",
+        ),
+    ] {
+        let mut h = harness(vec![turn], vec![]);
+        let check = observe_retries();
+        let error = h.agent.run().await.unwrap_err();
+        check(&[not_retryable(1)], &["synthetic-private"]);
+        let LoopError::Invocation { reason, .. } = &error else {
+            panic!("{error:?}")
+        };
+        assert_eq!(reason.to_string(), shown);
+        assert_eq!(h.first.requests().len(), 1);
+    }
+}
+
+#[tokio::test]
 async fn explicit_account_quota_failures_switch_provider_without_retrying_the_same_account() {
     let detail = |status, code: &str| ErrorDetail {
         status: Some(status),
@@ -855,8 +912,11 @@ async fn explicit_account_quota_failures_switch_provider_without_retrying_the_sa
             should_retry: None,
         },
     ] {
+        let code = error.detail().unwrap().code.clone().unwrap();
         let mut h = harness(vec![Turn::error(error)], vec![Turn::new().text("backup")]);
+        let check = observe_retries();
         let outcome = h.agent.run().await.unwrap();
+        check(&[not_retryable(1)], &["limit reached", &code]);
         assert_eq!(outcome.invocations.len(), 2);
         assert_eq!(h.first.requests().len(), 1);
         let attempts = attempts(h.agent.session(), outcome.invocations[0]);
@@ -1026,7 +1086,7 @@ async fn a_provider_failure_that_the_server_will_not_retry_starts_a_cooldown_aft
             let shown = Turn::new().text("already shown").fail(error.clone());
             let mut h = harness(vec![shown], vec![]);
             if bare {
-                let adapter = Arc::new(BareErrors(h.first.clone()));
+                let adapter = Arc::new(BareErrors(Arc::clone(&h.first)));
                 h.agent
                     .providers
                     .register("one", adapter, Credentials::None);
@@ -1120,9 +1180,11 @@ async fn resuming_checks_both_the_account_and_deployment_before_restoring_an_out
         clock,
     );
     let key = |value| Credentials::ApiKey(Secret::new(value));
-    h.agent
-        .providers
-        .register("one", h.first.clone(), key("old-fixture-only"));
+    h.agent.providers.register(
+        "one",
+        Arc::<ScriptedProvider>::clone(&h.first),
+        key("old-fixture-only"),
+    );
     let first = h.agent.run().await.unwrap().invocations[0];
     let recorded = attempts(h.agent.session(), first).pop().unwrap();
     let serialized = serde_json::to_string(&recorded).unwrap();
@@ -1133,13 +1195,17 @@ async fn resuming_checks_both_the_account_and_deployment_before_restoring_an_out
         Script::new().adapter_info(h.first.info()),
     ));
     for (provider, credentials, expected) in [
-        (h.first.clone(), key("old-fixture-only"), "two"),
-        (h.first.clone(), key("replacement-fixture-only"), "one"),
+        (Arc::clone(&h.first), key("old-fixture-only"), "two"),
+        (Arc::clone(&h.first), key("replacement-fixture-only"), "one"),
         (replacement, key("old-fixture-only"), "one"),
     ] {
         let mut registry = RoleProviders::new(Catalog::default());
         registry.register("one", provider, credentials);
-        registry.register("two", h.next.clone(), Credentials::None);
+        registry.register(
+            "two",
+            Arc::<ScriptedProvider>::clone(&h.next),
+            Credentials::None,
+        );
         let session = Session::open(old.env().clone(), old.id()).unwrap();
         let agent =
             AgentLoop::start_with_providers(session, setup.clone(), None, registry).unwrap();

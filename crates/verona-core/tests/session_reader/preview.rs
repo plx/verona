@@ -76,7 +76,7 @@ fn an_empty_session_and_an_invalid_tool_choice_fail_without_writes() {
     let objects = Arc::new(MemoryObjectStore::new());
     let env = SessionEnv::new(
         Arc::new(SqliteJournal::open_in_memory().unwrap()),
-        objects.clone(),
+        Arc::<MemoryObjectStore>::clone(&objects),
     );
     let mut writer = Session::create(env).unwrap();
     let reader = writer.reader();

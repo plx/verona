@@ -8,7 +8,8 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
 
 - **Worker**: `verona-nono`, a separately built program (`Settings.worker`,
   `crates/verona-sandbox/src/lib.rs`) that applies the OS policy (macOS
-  Seatbelt, or Linux Landlock ABI 3 or later) and then becomes `/bin/sh`.
+  Seatbelt, or Linux Landlock ABI 3 or later) and then becomes `/bin/sh`
+  or one staged packaged executable.
   The harness never confines itself. `Settings::configured` checks the
   launcher offline. `Sandbox::probe` runs the worker before a session
   opens. `Settings::open` combines both steps.
@@ -18,6 +19,9 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
 - **Binding**: `Sandbox::bind` returns the `ConfinedShell`
   (`crates/verona-exec/src/shell_tool.rs`) for one shell call. Plan mode
   gets the worker's read profile and every other mode its write profile.
+- For a **packaged helper**, `Sandbox::run_packaged` binds only a staged
+  executable and a fresh empty directory in addition to the system
+  runtime. No workspace, network or retry grant accompanies it.
 - **Network rule**: `NetworkRule` (`allow`, `ask`, `deny`) for one exact,
   lowercase domain in `Settings.network`; an unlisted domain is `deny`.
   Domains are `String`s that `valid_domain` checks in
@@ -33,5 +37,6 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   new binding only after a live `AllowOnce` answer. `likely_denial` reads
   the exit code and output as a hint, never as authority.
 - **Approval match**: `bind_egress` and `approved_retry` accept an answer only
-  when `ApprovalOutcome.id` equals the `OperationId`'s text. The scheduler
-  mints approval ids that way; #780 writes that conversion once.
+  when `ApprovalOutcome.id` is the `ApprovalId` of the `OperationId`
+  (`answers`, `crates/verona-sandbox/src/lib.rs`). The scheduler makes
+  approval ids with the same conversion.

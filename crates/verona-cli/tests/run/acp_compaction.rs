@@ -63,14 +63,17 @@ async fn check_recording(f: &Fixture, id: &Value, fail: bool) {
     use verona_core::{api::SessionReader, session::SessionEnv};
     use verona_model::id::Seq;
     use verona_protocol::event::{ClientEvent, Durable, InvocationOutcome, OutputPart};
-    use verona_store::{catalog::ModelIndexer, layout::ProjectStore};
+    use verona_store::{catalog::ModelIndexer, layout::ProjectStore, objects::FsObjectStore};
 
     let home = StorageLayout::under_home(f.root.join("home"));
     let project = home
         .project_data(&ProjectIdentity::resolve(&f.root).expect("fixture project"))
         .expect("project data");
     let store = Arc::new(ProjectStore::open(project.dir(), Arc::new(ModelIndexer)).expect("store"));
-    let env = SessionEnv::new(store.clone(), store.objects().clone());
+    let env = SessionEnv::new(
+        Arc::<ProjectStore>::clone(&store),
+        Arc::<FsObjectStore>::clone(store.objects()),
+    );
     let id = serde_json::from_value(id.clone()).expect("session id");
     let reader = SessionReader::open(&env, id).expect("recorded session");
     let mut stream = reader.subscribe(Seq::ZERO).await.expect("replay");

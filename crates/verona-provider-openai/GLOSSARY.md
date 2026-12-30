@@ -26,6 +26,12 @@ Words common to all adapters, such as lowering and extras key, are in the
   (`crates/verona-provider-openai/src/stream.rs`). The decoder assigns its own
   block index when each block first appears. Never use a wire index as a
   block index.
+- **Message phase**: the `phase` that a Responses server gives an assistant
+  message, `commentary` before a tool call or `final_answer`. The decoder
+  keeps it on each text block of the message, in `TextBlock.native`
+  (`phase_payload`, `crates/verona-provider-openai/src/wire.rs`), and
+  `lower_for` sends it back only to the same binding namespace. It is not the
+  decoder's private `Phase`, which is the state of the stream.
 - **Stateless reasoning replay**: `lower_for` sends `store: false` and, when
   the model reasons, asks for `reasoning.encrypted_content`. The completed
   reasoning item carries the encrypted payload, which `lower_for` replays only

@@ -21,14 +21,15 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 ## Rules
 
 - Start a server only from a host-approved declaration: `.mcp.json` only in
-  a trusted workspace, and `validate_namespace` before any launch.
+  a trusted workspace, and `ToolNamespace::new` before any launch.
 - An error names the file and the server, never a value: `env` can hold
   secrets. A transport error may add a URL's scheme, host and port. Send
   every HTTP request through `Client`
   (`crates/verona-mcp/src/connection/client.rs`), which hides the rest
-  before `rmcp` logs it.
-- Apply a declaration's `env` before `SecretEnvironment::scrub`. Today `env`
-  keys are unchecked, so `ANTHROPIC_API_KEY=x` passes the scrub (#769).
+  before `rmcp` logs it. Call the OAuth client of `rmcp` under
+  `verona_log::Span::silent` (`crates/verona-mcp/src/authorization.rs`).
+- Apply a declaration's `env` before `SecretEnvironment::scrub`. Keep its keys
+  `EnvVarName`s: a key such as `ANTHROPIC_API_KEY=x` would pass the scrub.
 - Check a declared `command` and `args` with `validate_command_line`
   (`crates/verona-mcp/src/config.rs`) before building `Endpoint::Stdio`.
 - Never replay a tool call on a new connection, and resend a request only
@@ -46,8 +47,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Convert each page's lifetime to `Millis` on receipt. Keep its expiry
   as a monotonic `Instant` and the snapshot's `ttlMs` as a JSON integer.
-- `mcp_description_id` is a `McpDescriptionId`. Server names are `String`
-  until #767, and `env` keys until #769.
+- Keep enabled server names as `ToolNamespace`, `mcp_description_id` as
+  `McpDescriptionId` and `env` keys as `EnvVarName`.
 
 ## Tests
 

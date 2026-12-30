@@ -10,6 +10,10 @@ use verona_testkit::cassette::Body;
 
 use super::{Anthropic, Check, Failure, INPUT, Jev, OUTPUT, Provider, Subq};
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a scheduled run has a provider's key and answer, and its log is public, so a failure gives only its kind"
+)]
 pub(super) fn sanitize(provider: Provider, bytes: &[u8]) -> Check<Vec<Body>> {
     if matches!(provider, Subq | Jev) {
         return decisions(provider, bytes);
@@ -51,6 +55,10 @@ pub(super) fn sanitize(provider: Provider, bytes: &[u8]) -> Check<Vec<Body>> {
 }
 
 fn decisions(provider: Provider, bytes: &[u8]) -> Check<Vec<Body>> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a scheduled run has a provider's key and answer, and its log is public, so a failure gives only its kind"
+    )]
     let data: Value = serde_json::from_slice(bytes).map_err(|_| Failure::Contract)?;
     if !data["error"].is_null() || !data["errors"].is_null() {
         return Err(Failure::Contract);

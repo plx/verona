@@ -51,7 +51,7 @@ proptest! {
         let canonical = root.canonicalize().unwrap();
         prop_assert_eq!(&args[1], canonical.as_os_str());
         prop_assert_eq!(&args[1], binding.root.as_os_str());
-        let expected = if mode == PermissionMode::Plan { "--verona-nono-v2-read" } else { "--verona-nono-v2-write" };
+        let expected = if mode == PermissionMode::Plan { "--verona-nono-v3-read" } else { "--verona-nono-v3-write" };
         prop_assert_eq!(&args[0], expected);
     }
 }
@@ -117,12 +117,18 @@ fn only_an_explicit_answer_can_satisfy_ask() {
     for mode in PermissionMode::ALL {
         let grant = |domain, approval| {
             sandbox
-                .bind_egress(env.clone(), mode, domain, review, approval)
+                .bind_egress(
+                    Arc::<LocalEnvironment>::clone(&env),
+                    mode,
+                    domain,
+                    review,
+                    approval,
+                )
                 .egress
                 .is_some()
         };
         let answer = ApprovalOutcome {
-            id: review.to_string().into(),
+            id: review.into(),
             decision: ApprovalDecision::AllowOnce,
             source: ApprovalSource::Approver,
             remembered: None,
@@ -177,7 +183,7 @@ fn an_approval_for_another_operation_grants_no_egress() {
     let env = Arc::new(LocalEnvironment::new(workspace.path()).unwrap());
     let (approved, other) = (test_operation_id(1), test_operation_id(2));
     let answer = ApprovalOutcome {
-        id: approved.to_string().into(),
+        id: approved.into(),
         decision: ApprovalDecision::AllowOnce,
         source: ApprovalSource::Approver,
         remembered: None,
@@ -186,7 +192,7 @@ fn an_approval_for_another_operation_grants_no_egress() {
         let grant = |operation| {
             sandbox
                 .bind_egress(
-                    env.clone(),
+                    Arc::<LocalEnvironment>::clone(&env),
                     PermissionMode::Default,
                     domain,
                     operation,
@@ -233,7 +239,10 @@ fn write_retries_require_an_offline_original() {
     .unwrap()
     .unwrap();
     let env = Arc::new(LocalEnvironment::new(workspace.path()).unwrap());
-    let ordinary = sandbox.bind(env.clone(), PermissionMode::Default);
+    let ordinary = sandbox.bind(
+        Arc::<LocalEnvironment>::clone(&env),
+        PermissionMode::Default,
+    );
     assert!(
         sandbox
             .write_offer(&ordinary, PermissionMode::Default)

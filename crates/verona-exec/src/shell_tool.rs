@@ -47,15 +47,11 @@ use verona_tools::context::{Progress, ToolContext};
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
-use verona_types::{ByteSize, Millis};
+use verona_types::{BuiltinTool, ByteSize, Millis};
 
 use crate::env::{EnvError, Environment, Roots};
 use crate::output::{CaptureMode, CapturedOutput, CapturedStreams, OutputLimit};
 use crate::process::{CommandSpec, Outcome, ProcessExit, ProcessOutput};
-use verona_types::error::ErrorChain;
-
-/// The name the model calls the tool by.
-pub const SHELL_TOOL_NAME: &str = "shell";
 
 /// How long a command may run when the call does not say: two minutes.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -155,21 +151,19 @@ pub struct ShellTool {
     default_timeout: Duration,
     max_timeout: Duration,
     output_limit: ByteSize,
-    kill_grace: Duration,
     env: Vec<(OsString, OsString)>,
     description: String,
     egress: bool,
 }
 
 impl ShellTool {
-    /// A shell tool with the default timeouts, output cap and kill grace.
+    /// A shell tool with the default timeouts and output cap.
     #[must_use]
     pub fn new() -> Self {
         Self {
             default_timeout: DEFAULT_TIMEOUT,
             max_timeout: DEFAULT_MAX_TIMEOUT,
             output_limit: DEFAULT_OUTPUT_LIMIT,
-            kill_grace: DEFAULT_KILL_GRACE,
             env: Vec::new(),
             description: String::new(),
             egress: false,
@@ -291,7 +285,7 @@ impl Default for ShellTool {
 #[async_trait]
 impl Tool for ShellTool {
     fn name(&self) -> &str {
-        SHELL_TOOL_NAME
+        BuiltinTool::Shell.name()
     }
 
     fn description(&self) -> &str {
@@ -434,7 +428,7 @@ impl Tool for ShellTool {
         let timeout = args.timeout_ms.map_or(self.default_timeout, Duration::from);
         spec = spec
             .timeout(timeout)
-            .kill_grace(self.kill_grace)
+            .kill_grace(DEFAULT_KILL_GRACE)
             .capture(CaptureMode::Combined)
             .limit(OutputLimit::new(
                 self.output_limit.to_usize().unwrap_or(usize::MAX),
@@ -475,31 +469,31 @@ fn lower_env_error(error: EnvError, roots: &Roots) -> ToolError {
     match error {
         EnvError::OutsideRoots { path } => ToolError::invalid_arguments(format!(
             "the working directory `{}` is outside the workspace. Use a directory inside {}.",
-            path.display(),
+            roots.display(&path),
             describe_roots(roots)
         )),
         EnvError::EscapesRoots { path, target } => ToolError::invalid_arguments(format!(
             "the working directory `{}` leads to `{}`, outside the workspace. Use a directory \
              inside {}.",
-            path.display(),
-            target.display(),
+            roots.display(&path),
+            roots.display(&target),
             describe_roots(roots)
         )),
         EnvError::InvalidPath { path, reason } => ToolError::invalid_arguments(format!(
             "the working directory `{}` is not a valid path: {reason}",
-            path.display()
+            roots.display(&path)
         )),
         EnvError::NotFound { path } => ToolError::invalid_arguments(format!(
             "the working directory `{}` does not exist",
-            path.display()
+            roots.display(&path)
         )),
         EnvError::NotADirectory { path } => ToolError::invalid_arguments(format!(
             "the working directory `{}` is not a directory",
-            path.display()
+            roots.display(&path)
         )),
         other => ToolError::failed(format!(
             "The command could not run: {}",
-            ErrorChain::new(&other)
+            other.describe(roots)
         )),
     }
 }
@@ -526,6 +520,10 @@ struct Captured {
 }
 
 /// Shapes a finished command into the result the model sees.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "fmt::Write for String cannot fail"
+)]
 fn render(output: &ProcessOutput, timeout: Duration) -> ToolResult {
     let captured = combined(&output.output);
 
@@ -592,6 +590,10 @@ fn combined(streams: &CapturedStreams) -> Captured {
 }
 
 /// The first line of the result for a command that ended on its own.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "fmt::Write for String cannot fail"
+)]
 fn describe_exit(exit: ProcessExit) -> String {
     match exit {
         ProcessExit::Code(code) => format!("Exit code: {code}"),
@@ -918,6 +920,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test awaits the task that cancels"
+    )]
     async fn cancelling_stops_the_command() {
         let token = CancellationToken::new();
         let ws = Workspace::with_cancellation(token.clone());
@@ -1043,9 +1049,14 @@ mod tests {
             .call(&ws.ctx, json!({"command": "touch ran", "cwd": "link"}))
             .await
             .unwrap_err();
-        assert!(
-            error.to_string().contains("outside the workspace"),
-            "{error}"
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Invalid arguments: the working directory `link` leads to `{}`, outside the \
+                 workspace. Use a directory inside `{}`.",
+                outside.canonicalize().unwrap().display(),
+                ws.root.display()
+            )
         );
         assert!(!outside.join("ran").exists());
 
@@ -1073,14 +1084,17 @@ mod tests {
         let tool = ShellTool::new();
         std::fs::write(ws.root.join("file"), "x").unwrap();
         for (cwd, expected) in [
-            ("missing", "does not exist"),
-            ("file", "is not a directory"),
+            ("missing", "`missing` does not exist"),
+            ("sub/../file", "`file` is not a directory"),
         ] {
             let error = tool
                 .call(&ws.ctx, json!({"command": "true", "cwd": cwd}))
                 .await
                 .unwrap_err();
-            assert!(error.to_string().contains(expected), "{cwd}: {error}");
+            assert_eq!(
+                error.to_string(),
+                format!("Invalid arguments: the working directory {expected}")
+            );
         }
     }
 

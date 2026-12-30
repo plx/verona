@@ -166,8 +166,7 @@ pub struct Skill {
 
 /// A malformed or invalid SKILL.md.
 #[derive(Debug, Error)]
-#[expect(clippy::error_impl_error, reason = "renamed by #790")]
-pub enum Error {
+pub enum SkillError {
     /// The opening or closing frontmatter delimiter is absent.
     #[error("expected a {0} YAML frontmatter delimiter on its own line")]
     Delimiter(&'static str),
@@ -189,12 +188,12 @@ impl Skill {
     ///
     /// # Errors
     /// Reports missing delimiters, malformed YAML, invalid fields or a directory mismatch.
-    pub fn parse(directory_name: &str, text: &str) -> Result<Self, Error> {
-        let file =
-            FrontMatter::split(text).map_err(|UnclosedFrontMatter| Error::Delimiter("closing"))?;
-        let yaml = file.yaml().ok_or(Error::Delimiter("opening"))?;
+    pub fn parse(directory_name: &str, text: &str) -> Result<Self, SkillError> {
+        let file = FrontMatter::split(text)
+            .map_err(|UnclosedFrontMatter| SkillError::Delimiter("closing"))?;
+        let yaml = file.yaml().ok_or(SkillError::Delimiter("opening"))?;
         let metadata: Metadata =
-            serde_saphyr::from_str(yaml).map_err(|err| Error::Yaml(Box::new(err)))?;
+            serde_saphyr::from_str(yaml).map_err(|err| SkillError::Yaml(Box::new(err)))?;
         metadata.validate(directory_name)?;
         Ok(Self {
             metadata,
@@ -206,15 +205,15 @@ impl Skill {
 impl Metadata {
     /// The name itself was checked when the front matter was deserialized
     /// into a [`SkillName`]; the directory check needs the directory too.
-    fn validate(&self, directory: &str) -> Result<(), Error> {
+    fn validate(&self, directory: &str) -> Result<(), SkillError> {
         if !directory.nfkc().eq(self.name.as_str().chars()) {
-            return Err(Error::Field {
+            return Err(SkillError::Field {
                 field: "name",
                 reason: "must match the parent directory name",
             });
         }
         if self.description.trim().is_empty() || self.description.chars().count() > 1024 {
-            return Err(Error::Field {
+            return Err(SkillError::Field {
                 field: "description",
                 reason: "must contain 1–1024 characters and include non-whitespace text",
             });
@@ -224,7 +223,7 @@ impl Metadata {
             .as_ref()
             .is_some_and(|s| s.trim().is_empty() || s.chars().count() > 500)
         {
-            return Err(Error::Field {
+            return Err(SkillError::Field {
                 field: "compatibility",
                 reason: "must contain 1–500 characters when present",
             });

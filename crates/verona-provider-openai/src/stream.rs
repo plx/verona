@@ -4,6 +4,7 @@
 //! assigns a block index when each block first appears. Final item and part
 //! snapshots fill in missing suffixes without repeating streamed deltas.
 //! The completed reasoning item supplies the encrypted replay payload.
+//! Each text block keeps the `phase` of its message for the next request.
 //!
 //! [OpenAI streaming guide](https://developers.openai.com/api/docs/guides/streaming-responses)
 //! · [SDK wire types](https://docs.rs/async-openai/0.43.0/async_openai/types/responses/index.html)
@@ -28,6 +29,7 @@
 //! assert_eq!(events.last(), Some(&Ok(ProviderEvent::Stop { reason: StopReason::EndTurn })));
 //! ```
 
+use crate::wire::phase_payload;
 use async_openai::types::responses::{
     FunctionToolCall, InputTokenDetails, OutputTokenDetails, ToolCallCaller,
 };
@@ -38,7 +40,7 @@ use std::collections::BTreeMap;
 use tokio_util::sync::CancellationToken;
 use verona_content::block::{
     Citation, CitationTarget, ContentBlock, NativePayload, OpaqueBlock, ProviderBinding,
-    ReasoningBlock, ToolCallBlock, ToolCaller,
+    ReasoningBlock, TextBlock, ToolCallBlock, ToolCaller,
 };
 use verona_provider::{
     adapter::ProviderStream,
@@ -47,7 +49,7 @@ use verona_provider::{
     sse::{SseDecoder, SseEvent, decoded_stream},
 };
 use verona_types::{
-    AdapterId, BilledTokens, BindingNamespace, BlockIndex, ModelId, OPENAI_ADAPTER,
+    AdapterId, BilledTokens, BindingNamespace, BlockIndex, BuiltinTool, ModelId, OPENAI_ADAPTER,
     ProviderRequestId, ServerToolCallId, SummaryPartIndex,
 };
 
@@ -83,6 +85,8 @@ struct Item {
     id: Option<String>,
     kind: String,
     function: Option<ToolCallBlock>,
+    /// The latest `phase` of a message, for the text blocks of its parts.
+    message_phase: Option<NativePayload>,
     done: bool,
 }
 
@@ -116,6 +120,15 @@ struct Block {
 }
 
 type WireResult<T> = Result<T, String>;
+
+/// `n` in a narrower type, or `problem`.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the conversion error says only that the number does not fit, which `problem` says with what it counts"
+)]
+fn narrow<N: TryInto<T>, T>(n: N, problem: &str) -> WireResult<T> {
+    n.try_into().map_err(|_| problem.to_owned())
+}
 
 fn string<'a>(value: &'a Value, key: &str) -> WireResult<&'a str> {
     value
@@ -304,8 +317,9 @@ impl StreamDecoder {
                 ),
                 _ => false,
             };
-            // Text blocks have no phase field. Preserve a phased terminal
-            // frame for hosts that replay these original messages verbatim.
+            // Text blocks keep the phase of their message. Also pass on a
+            // phased terminal frame, for hosts that replay the original
+            // messages verbatim.
             let phased = self.adapter() != &*OPENAI_ADAPTER
                 && matches!(kind, "response.completed" | "response.incomplete")
                 && data["response"]["output"].as_array().is_some_and(|items| {
@@ -478,8 +492,7 @@ impl StreamDecoder {
                 return Err("content type changed during response".into());
             }
         } else {
-            let index =
-                BlockIndex::try_from(self.blocks.len()).map_err(|_| "too many content blocks")?;
+            let index: BlockIndex = narrow(self.blocks.len(), "too many content blocks")?;
             self.blocks.insert(
                 wire_index,
                 Block {
@@ -518,7 +531,7 @@ impl StreamDecoder {
         let function = if client_search {
             Some(ToolCallBlock::new(
                 string(value, "call_id")?,
-                verona_provider::request::ToolLoad::SEARCH,
+                BuiltinTool::ToolSearch.name(),
                 serde_json::json!({}),
             ))
         } else if kind == "function_call" {
@@ -540,6 +553,7 @@ impl StreamDecoder {
                     id: id.map(str::to_owned),
                     kind: kind.into(),
                     function: function.clone(),
+                    message_phase: None,
                     done: false,
                 },
             );
@@ -547,11 +561,12 @@ impl StreamDecoder {
         let wire_index = (i, None);
         match (kind, function) {
             ("message", _) => {
+                self.keep_phase(i, value, out);
                 if let Some(parts) = value["content"].as_array() {
                     for (p, part) in parts.iter().enumerate() {
                         self.part_snapshot(
                             i,
-                            u32::try_from(p).map_err(|_| "too many content parts")?,
+                            narrow(p, "too many content parts")?,
                             part,
                             done,
                             out,
@@ -611,6 +626,31 @@ impl StreamDecoder {
         Ok(())
     }
 
+    /// Keep the phase of a message. The text blocks that already started get
+    /// it now, and later ones start with it. A snapshot without a phase
+    /// leaves the known one.
+    fn keep_phase(&mut self, i: u32, message: &Value, out: &mut Vec<ProviderEvent>) {
+        let Some(phase) = message["phase"].as_str() else {
+            return;
+        };
+        let payload = phase_payload(self.provider(), phase);
+        let Some(item) = self.items.get_mut(&i) else {
+            return;
+        };
+        if item.message_phase.as_ref() == Some(&payload) {
+            return;
+        }
+        for (_, block) in self.blocks.range((i, None)..=(i, Some(u32::MAX))) {
+            if matches!(block.kind, BlockKind::Text | BlockKind::Refusal) {
+                out.push(ProviderEvent::TextMetadata {
+                    index: block.index,
+                    payload: payload.clone(),
+                });
+            }
+        }
+        item.message_phase = Some(payload);
+    }
+
     fn part_snapshot(
         &mut self,
         i: u32,
@@ -633,9 +673,13 @@ impl StreamDecoder {
                 out,
             );
         }
-        if self.items.get(&i).is_none_or(|item| item.kind != "message") {
+        let Some(message) = self.items.get(&i).filter(|item| item.kind == "message") else {
             return Err("content part belongs to a non-message item".into());
-        }
+        };
+        let text = TextBlock {
+            native: message.message_phase.clone(),
+            ..TextBlock::default()
+        };
         let wire_index = (i, Some(p));
         match kind {
             "output_text" | "refusal" => {
@@ -648,7 +692,7 @@ impl StreamDecoder {
                     } else {
                         BlockKind::Text
                     },
-                    ContentBlock::text(""),
+                    text.into(),
                     out,
                 )?;
                 let block = self.block(wire_index)?;
@@ -660,11 +704,7 @@ impl StreamDecoder {
                 )?;
                 if let Some(list) = value["annotations"].as_array() {
                     for (n, ann) in list.iter().enumerate() {
-                        block.annotation(
-                            u32::try_from(n).map_err(|_| "too many annotations")?,
-                            ann,
-                            out,
-                        )?;
+                        block.annotation(narrow(n, "too many annotations")?, ann, out)?;
                     }
                 }
             }
@@ -692,12 +732,7 @@ impl StreamDecoder {
 
     fn final_items(&mut self, output: &[Value], out: &mut Vec<ProviderEvent>) -> WireResult<()> {
         for (i, item) in output.iter().enumerate() {
-            self.item_snapshot(
-                u32::try_from(i).map_err(|_| "too many output items")?,
-                item,
-                true,
-                out,
-            )?;
+            self.item_snapshot(narrow(i, "too many output items")?, item, true, out)?;
         }
         Ok(())
     }
@@ -764,9 +799,8 @@ fn usage(response: &Value) -> WireResult<Usage> {
     let write = counts
         .input_tokens_details
         .and_then(|d| d.cache_write_tokens)
-        .map(u64::try_from)
-        .transpose()
-        .map_err(|_| "negative cache write count")?;
+        .map(|n| narrow::<_, u64>(n, "negative cache write count"))
+        .transpose()?;
     let input = counts
         .input_tokens
         .checked_sub(read.unwrap_or_default())
@@ -795,7 +829,7 @@ impl Block {
         for (name, is_summary) in [("summary", true), ("content", false)] {
             if let Some(parts) = value[name].as_array() {
                 for (n, part) in parts.iter().enumerate() {
-                    let n = u32::try_from(n).map_err(|_| "too many reasoning parts")?;
+                    let n: u32 = narrow(n, "too many reasoning parts")?;
                     self.update(
                         if is_summary {
                             Field::Summary(SummaryPartIndex::new(n))

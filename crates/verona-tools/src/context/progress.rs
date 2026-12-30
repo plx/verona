@@ -75,10 +75,13 @@ impl Drop for Close {
 impl ToolContext {
     pub(crate) fn for_call(&self) -> (Self, impl Drop) {
         let window = Arc::new(Window {
-            sink: self.progress.clone(),
+            sink: Arc::clone(&self.progress),
             state: Mutex::default(),
         });
-        (self.clone().with_progress(window.clone()), Close(window))
+        (
+            self.clone().with_progress(Arc::<Window>::clone(&window)),
+            Close(window),
+        )
     }
 }
 
@@ -103,7 +106,8 @@ mod tests {
             sequence in proptest::collection::vec(-25i32..80, 0..128)
         ) {
             let seen = Arc::new(Seen::default());
-            let ctx = ToolContext::new(test_operation_id(1)).with_progress(seen.clone());
+            let ctx =
+                ToolContext::new(test_operation_id(1)).with_progress(Arc::<Seen>::clone(&seen));
             let (call, active) = ctx.for_call();
             let mut expected = Vec::new();
             for value in sequence {

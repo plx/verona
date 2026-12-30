@@ -16,11 +16,11 @@ use std::{
 struct Fixture(PathBuf);
 
 impl Fixture {
-    fn create() -> Self {
+    fn create(name: &str) -> Self {
         let dir = env::temp_dir()
             .canonicalize()
             .unwrap()
-            .join(format!("verona-nono-test-{}", std::process::id()));
+            .join(format!("verona-nono-test-{name}-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         Self(dir)
     }
@@ -48,7 +48,7 @@ fn invoke(root: &Path, mode: &str, inode: u64, command: &str) -> Output {
 
 #[test]
 fn worker_checks_identity_and_mode_before_exec_and_enforces_descendant_writes() {
-    let f = Fixture::create();
+    let f = Fixture::create("shell");
     let root = f.0.join("working tree λ");
     fs::create_dir(&root).unwrap();
     fs::write(f.0.join("sibling"), "keep").unwrap();
@@ -58,7 +58,8 @@ fn worker_checks_identity_and_mode_before_exec_and_enforces_descendant_writes() 
     for (mode, id) in [
         ("--unknown", inode),
         ("--verona-nono-v1-write", inode),
-        ("--verona-nono-v2-write", inode.wrapping_add(1)),
+        ("--verona-nono-v2-write", inode),
+        ("--verona-nono-v3-write", inode.wrapping_add(1)),
     ] {
         let result = invoke(&root, mode, id, "printf ran > unexpected");
         assert_eq!(result.status.code(), Some(125), "{result:?}");
@@ -71,7 +72,7 @@ fn worker_checks_identity_and_mode_before_exec_and_enforces_descendant_writes() 
     let both = Command::new(env!("CARGO_BIN_EXE_verona-nono"))
         .current_dir(&root)
         .env_clear()
-        .arg("--verona-nono-v2-write")
+        .arg("--verona-nono-v3-write")
         .arg(&root)
         .arg(fs::metadata(&root).unwrap().dev().to_string())
         .arg(inode.to_string())
@@ -89,7 +90,7 @@ fn worker_checks_identity_and_mode_before_exec_and_enforces_descendant_writes() 
 
     let write = invoke(
         &root,
-        "--verona-nono-v2-write",
+        "--verona-nono-v3-write",
         inode,
         "printf ok > inside && /bin/sh -c 'printf changed > alias'",
     );
@@ -103,11 +104,99 @@ fn worker_checks_identity_and_mode_before_exec_and_enforces_descendant_writes() 
 
     let read = invoke(
         &root,
-        "--verona-nono-v2-read",
+        "--verona-nono-v3-read",
         inode,
         "/bin/cat inside && printf changed > inside",
     );
     assert_eq!(read.stdout, b"ok", "{read:?}");
     assert!(!read.status.success());
     assert_eq!(fs::read_to_string(root.join("inside")).unwrap(), "ok");
+}
+
+#[test]
+fn a_staged_helper_has_an_empty_directory_and_no_workspace_or_shell_grant() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::create("package");
+    let cwd = fixture.0.join("work");
+    let program = fixture.0.join("program");
+    let secret = fixture.0.join("elsewhere");
+    fs::create_dir(&cwd).unwrap();
+    fs::write(
+        &program,
+        include_bytes!("../../../verona-exec/tests/fixtures/packaged.sh"),
+    )
+    .unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o500)).unwrap();
+    fs::write(&secret, "private\n").unwrap();
+    let directory = fs::metadata(&cwd).unwrap();
+    let executable = fs::metadata(&program).unwrap();
+    let literal = "$(printf wrong); \"quoted\"\nsecond line";
+    let run = |file_id: u64| {
+        Command::new(env!("CARGO_BIN_EXE_verona-nono"))
+            .current_dir(&cwd)
+            .env_clear()
+            .env("OPENAI_API_KEY", "unavailable")
+            .arg("--verona-nono-v3-package")
+            .arg(&cwd)
+            .arg(directory.dev().to_string())
+            .arg(directory.ino().to_string())
+            .arg(&program)
+            .arg(executable.dev().to_string())
+            .arg(file_id.to_string())
+            .arg("isolated")
+            .arg(&secret)
+            .arg(literal)
+            .output()
+            .unwrap()
+    };
+    assert_eq!(
+        run(executable.ino().wrapping_add(1)).status.code(),
+        Some(125)
+    );
+    let result = run(executable.ino());
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        result.stdout,
+        format!("{}\n{literal}", cwd.display()).as_bytes()
+    );
+    assert!(fs::read_dir(&cwd).unwrap().next().is_none());
+    // The launcher need not be a Rust process. A descriptor without
+    // close-on-exec must not give the helper access to another file.
+    // The fixture fails if it can read the line through descriptor 9.
+    let launcher = || {
+        let mut command = Command::new("/bin/sh");
+        command
+            .current_dir(&cwd)
+            .env_clear()
+            .arg("-c")
+            .arg(r#"exec 9<"$1"; shift; exec "$@""#)
+            .arg("launcher")
+            .arg(&secret);
+        command
+    };
+    let control = launcher()
+        .arg(&program)
+        .arg("isolated")
+        .arg(&secret)
+        .arg(literal)
+        .output()
+        .unwrap();
+    assert_eq!(control.status.code(), Some(19), "{control:?}");
+    let inherited = launcher()
+        .arg(env!("CARGO_BIN_EXE_verona-nono"))
+        .arg("--verona-nono-v3-package")
+        .arg(&cwd)
+        .arg(directory.dev().to_string())
+        .arg(directory.ino().to_string())
+        .arg(&program)
+        .arg(executable.dev().to_string())
+        .arg(executable.ino().to_string())
+        .arg("isolated")
+        .arg(&secret)
+        .arg(literal)
+        .output()
+        .unwrap();
+    assert!(inherited.status.success(), "{inherited:?}");
+    assert_eq!(inherited.stdout, result.stdout);
 }

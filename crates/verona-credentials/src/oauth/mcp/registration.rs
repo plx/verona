@@ -25,6 +25,10 @@ impl ClientMetadata {
     /// # Errors
     /// Rejects missing names and URLs without an HTTPS origin and non-root path.
     pub fn new(document_url: &str, name: &str) -> Result<Self, McpError> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "Metadata says the whole rule for the URL, which the host wrote"
+        )]
         let url = identifier(document_url).map_err(|_| McpError::Metadata)?;
         if name.trim().is_empty() || url.scheme() != "https" || url.path() == "/" {
             return Err(McpError::Metadata);
@@ -91,17 +95,25 @@ impl ClientMetadata {
         if let Some(id) = registrations.get(&name)? {
             return Ok(id.expose_secret().to_owned());
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "every part was checked before, and http's error says only that one is invalid"
+        )]
         let request = oauth2::http::Request::builder()
             .method("POST")
             .uri(endpoint.as_str())
             .header("content-type", "application/json")
             .header("accept", "application/json")
-            .body(serde_json::to_vec(&self.native_metadata()).map_err(|_| McpError::Registration)?)
+            .body(self.native_metadata().to_string().into_bytes())
             .map_err(|_| McpError::Registration)?;
         let response = http::Http::new()?.call(request)?;
         if response.status() != oauth2::http::StatusCode::CREATED {
             return Err(McpError::Registration);
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "serde's error can quote the server's answer"
+        )]
         let grant: Registered =
             serde_json::from_slice(response.body()).map_err(|_| McpError::Registration)?;
         if grant.client_id.trim().is_empty()

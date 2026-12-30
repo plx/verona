@@ -86,6 +86,10 @@ impl<'src> Outline<'src> {
     /// Tree-sitter's offset limit, or parsing stops before producing a tree.
     pub fn parse(language: Language, source: &'src str) -> Result<Self, ParseError> {
         let grammar = language.grammar().ok_or(ParseError::Disabled(language))?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the conversion error says only that the length does not fit, as TooLarge does"
+        )]
         u32::try_from(source.len()).map_err(|_| ParseError::TooLarge)?;
         let mut parser = Parser::new();
         parser.set_language(&grammar)?;

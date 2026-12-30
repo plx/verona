@@ -7,7 +7,7 @@ use verona_catalog::{
     model::Catalog,
     usage::{SessionUsage, UsageTotals},
 };
-use verona_model::id::SessionId;
+use verona_model::id::{ProjectId, SessionId};
 use verona_types::{ModelId, ProviderId, RoleId};
 
 /// Recorded usage for one project and each of its sessions.
@@ -26,7 +26,7 @@ pub struct UsageReport {
     /// Totals for all included invocations.
     pub total: UsageTotals,
     /// Totals per project and session.
-    pub projects: BTreeMap<String, ProjectUsage>,
+    pub projects: BTreeMap<ProjectId, ProjectUsage>,
     /// Totals per recorded role across projects.
     pub roles: BTreeMap<RoleId, UsageTotals>,
     /// Totals per provider registration key across projects.
@@ -39,7 +39,7 @@ pub struct UsageReport {
 #[derive(Debug, thiserror::Error)]
 #[error("session {session} in project {project} was supplied twice")]
 pub struct DuplicateSession {
-    project: String,
+    project: ProjectId,
     session: SessionId,
 }
 
@@ -52,15 +52,15 @@ impl UsageReport {
     /// A duplicate project/session pair leaves every total unchanged.
     pub fn add_session(
         &mut self,
-        project: &str,
+        project: &ProjectId,
         session: SessionId,
         usage: &SessionUsage,
         catalog: &Catalog,
     ) -> Result<(), DuplicateSession> {
-        let project_usage = self.projects.entry(project.to_owned()).or_default();
+        let project_usage = self.projects.entry(project.clone()).or_default();
         let Entry::Vacant(row) = project_usage.sessions.entry(session) else {
             return Err(DuplicateSession {
-                project: project.to_owned(),
+                project: project.clone(),
                 session,
             });
         };
@@ -143,19 +143,19 @@ mod tests {
         };
         let mut report = UsageReport::default();
         report
-            .add_session("one", session, &first, &catalog)
+            .add_session(&"one".into(), session, &first, &catalog)
             .unwrap();
         report
-            .add_session("two", session, &second, &catalog)
+            .add_session(&"two".into(), session, &second, &catalog)
             .unwrap();
         let empty = ids.next_id();
         report
-            .add_session("one", empty, &SessionUsage::default(), &catalog)
+            .add_session(&"one".into(), empty, &SessionUsage::default(), &catalog)
             .unwrap();
         let snapshot = serde_json::to_value(&report).unwrap();
         assert!(
             report
-                .add_session("two", session, &first, &catalog)
+                .add_session(&"two".into(), session, &first, &catalog)
                 .is_err()
         );
         assert_eq!(serde_json::to_value(&report).unwrap(), snapshot);
@@ -177,6 +177,41 @@ mod tests {
         assert!(report.models["b"]["shared"].cost_usd.is_some());
     }
 
+    #[test]
+    fn the_json_report_names_a_project_by_its_bare_id() {
+        let session: SessionId = SequentialIdGen::new().next_id();
+        let mut report = UsageReport::default();
+        for project in ["verona-691889fcb8e66f2b", "Verona-691889fcb8e66f2b"] {
+            report
+                .add_session(
+                    &project.into(),
+                    session,
+                    &SessionUsage::default(),
+                    &Catalog::default(),
+                )
+                .unwrap();
+        }
+        let none = r#"{"invocations":0,"input_tokens":0,"output_tokens":0,"cache_read_tokens":0,"cache_write_tokens":0,"reasoning_tokens":0,"cost_usd":0.0}"#;
+        assert_eq!(
+            serde_json::to_string(&report).unwrap(),
+            format!(
+                r#"{{"total":{none},"projects":{{"Verona-691889fcb8e66f2b":{{"total":{none},"sessions":{{"{session}":{none}}}}},"verona-691889fcb8e66f2b":{{"total":{none},"sessions":{{"{session}":{none}}}}}}},"roles":{{}},"providers":{{}},"models":{{}}}}"#
+            )
+        );
+        let error = report
+            .add_session(
+                &"verona-691889fcb8e66f2b".into(),
+                session,
+                &SessionUsage::default(),
+                &Catalog::default(),
+            )
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("session {session} in project verona-691889fcb8e66f2b was supplied twice")
+        );
+    }
+
     proptest! {
         #[test]
         fn every_dimension_partitions_the_observed_usage(
@@ -193,7 +228,7 @@ mod tests {
             let catalog = catalog();
             let mut report = UsageReport::default();
             for ((project, id), usage) in data {
-                report.add_session(project, id, &usage, &catalog).unwrap();
+                report.add_session(&project.into(), id, &usage, &catalog).unwrap();
             }
             let output = records.len() as u128 * 4;
             let reasoning = records.len() as u128 * 2;

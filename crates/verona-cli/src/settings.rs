@@ -1,22 +1,28 @@
 //! Shared project and host configuration for run, doctor and config (#293).
 
 pub(crate) mod catalog;
+pub(crate) mod offline;
 pub(crate) mod providers;
 
 use crate::args::ConfigOverride;
 use anyhow::{Context, Result, bail};
+use std::collections::BTreeMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use verona_config::{
+    boundary::DiscoveryGate,
     env_snapshot::EnvSnapshot,
     ignore_files,
-    layer::{Layer, Origin},
+    layer::{KeyPath, Layer, Origin, Source},
     load::{Config, ConfigError, Loader},
     paths::StorageLayout,
     personal::ProjectIdentity,
     schema::{INSTRUCTIONS, PERMISSIONS, SANDBOX, WEB_SEARCH},
 };
-use verona_instructions::{find_git_root, layouts::HarnessHomes};
+use verona_core::scheduler::SchedulerConfig;
+use verona_exec::env::Roots;
+use verona_instructions::{InstructionLoad, config_root, layouts::HarnessHomes};
 use verona_permissions::approval::ApprovalConfig;
 use verona_permissions::claude::{SettingsSource, import_rules};
 use verona_permissions::matcher::{Matcher, PathBases};
@@ -25,6 +31,7 @@ use verona_permissions::section::{check_keys, default_mode};
 use verona_permissions::trust::{TrustStatus, WorkspaceTrust};
 use verona_sandbox::Sandbox;
 use verona_tools_fs::visibility::PathVisibility;
+use verona_types::{AbsolutePath, ConfigRoot, escape::Escaped};
 
 /// The host's shell choice before any worker or shell runs (#1013).
 pub(crate) enum ShellSettings {
@@ -60,14 +67,14 @@ pub(crate) fn sandbox(host: &Config, cwd: &Path) -> Result<Option<Sandbox>> {
             .and_then(|path| host.locate(&path.fold(SANDBOX.path(), |key, name| key.child(name))))
             // A missing worker has no declaration. Point to its activation.
             .or_else(|| host.locate(&SANDBOX.path().child("enabled")));
-        let context = match location {
+        let text = match &location {
             Some(at) if matches!(at.origin, Origin::Flag { .. }) => {
                 "checking host [sandbox] from the command-line overrides".into()
             }
             Some(at) => format!("checking host [sandbox] from {at}"),
             None => "checking host [sandbox]".into(),
         };
-        anyhow::Error::new(error).context(context)
+        anyhow::Error::new(error).context(SettingPlace { text, at: location })
     })
 }
 
@@ -126,7 +133,48 @@ pub(crate) fn instruction_loader(
         .with_harness_homes(homes)
 }
 
-pub(crate) fn working_directory(dir: Option<&Path>) -> Result<PathBuf> {
+/// The settings that say what the model may read. A session has them, and
+/// `verona doctor` asks them which files a session would load.
+pub(crate) fn reads(rules: RuleSet, visibility: PathVisibility) -> SchedulerConfig {
+    SchedulerConfig {
+        rules,
+        visibility,
+        home: permission_home(),
+        ..SchedulerConfig::default()
+    }
+}
+
+/// The root and read check for discovery of skills, commands and agents.
+/// Keep them together so every search uses the root the policy was built for.
+pub(crate) struct ProjectFiles {
+    pub(crate) root: ConfigRoot,
+    pub(crate) gate: Box<DiscoveryGate<'static>>,
+}
+
+impl ProjectFiles {
+    pub(crate) fn new(cwd: &AbsolutePath, reads: &SchedulerConfig) -> Result<Self> {
+        let root = config_root(cwd)?;
+        let gate = reads.discovery_gate(&root, &Roots::new(cwd.as_path())?)?;
+        Ok(Self {
+            root,
+            gate: Box::new(gate),
+        })
+    }
+}
+
+/// Loads the instruction files that a new session in `cwd` starts with. Startup
+/// and `verona doctor` share this, so that both leave out the same files
+/// (#1385). `cwd` is the root of the session's environment.
+pub(crate) fn start_instructions(
+    loader: &verona_instructions::InstructionLoader,
+    reads: &SchedulerConfig,
+    cwd: &Path,
+) -> Result<InstructionLoad> {
+    Ok(reads.load_instructions(loader, &Roots::new(cwd)?)?)
+}
+
+/// The canonical path of `dir`, or of the process's working directory.
+pub(crate) fn working_directory(dir: Option<&Path>) -> Result<AbsolutePath> {
     let cwd = dir
         .unwrap_or(Path::new("."))
         .canonicalize()
@@ -134,11 +182,11 @@ pub(crate) fn working_directory(dir: Option<&Path>) -> Result<PathBuf> {
     if !cwd.is_dir() {
         bail!("working directory must be a directory");
     }
-    Ok(cwd)
+    Ok(cwd.try_into()?)
 }
 
 pub(crate) fn load(
-    cwd: &Path,
+    cwd: &AbsolutePath,
     layout: &StorageLayout,
     overrides: &[ConfigOverride],
 ) -> Result<(Config, Config)> {
@@ -150,16 +198,19 @@ pub(crate) fn load(
     Ok((config, host))
 }
 
-pub(crate) fn workspace_trust(cwd: &Path, layout: &StorageLayout) -> Result<WorkspaceTrust> {
-    Ok(WorkspaceTrust::new(layout, &config_root(cwd))?)
+pub(crate) fn workspace_trust(
+    cwd: &AbsolutePath,
+    layout: &StorageLayout,
+) -> Result<WorkspaceTrust> {
+    Ok(WorkspaceTrust::new(layout, &config_root(cwd)?)?)
 }
 
 pub(crate) fn approval_files(
-    cwd: &Path,
+    cwd: &AbsolutePath,
     layout: &StorageLayout,
     config: &Config,
 ) -> Result<verona_permissions::remember::ApprovalFiles> {
-    let project = ProjectIdentity::resolve(config_root(cwd))?;
+    let project = ProjectIdentity::for_config_root(&config_root(cwd)?)?;
     Ok(
         verona_permissions::remember::ApprovalFiles::new(layout, project)
             .with_profile(config.selected_profile())
@@ -167,8 +218,16 @@ pub(crate) fn approval_files(
     )
 }
 
-pub(crate) fn config_root(cwd: &Path) -> PathBuf {
-    find_git_root(cwd).unwrap_or_else(|| cwd.to_owned())
+/// The skill allowances of a session in `cwd`. Startup, doctor and config
+/// validate share this (#1429).
+pub(crate) fn skill_grants(
+    config: &Config,
+    cwd: &AbsolutePath,
+) -> Result<verona_skills::grants::Policy> {
+    Ok(verona_skills::grants::Policy::from_config(
+        config,
+        &config_root(cwd)?,
+    )?)
 }
 
 /// Execution-capable imports require both host and active source opt-ins.
@@ -188,7 +247,7 @@ pub(crate) fn mcp_servers(
     config: &Config,
     host: &Config,
     layout: &StorageLayout,
-    cwd: &Path,
+    cwd: &AbsolutePath,
     secrets: &verona_credentials::environment::SecretEnvironment,
 ) -> Result<verona_mcp::config::Servers> {
     let claude = claude_execution(config, host)?;
@@ -196,7 +255,7 @@ pub(crate) fn mcp_servers(
     let state = homes.claude_state.as_deref().filter(|_| claude);
     Ok(verona_mcp::config::Servers::discover(
         config,
-        &config_root(cwd),
+        &config_root(cwd)?,
         layout.config_dir(),
         claude,
         state,
@@ -204,28 +263,66 @@ pub(crate) fn mcp_servers(
     )?)
 }
 
-pub(crate) fn hooks(config: &Config, host: &Config, cwd: &Path) -> Result<verona_hooks::Registry> {
+/// Whether each kind of Claude file can declare MCP servers here.
+pub(crate) struct ClaudeServers {
+    /// The checkout's `.mcp.json`, once the checkout is approved.
+    pub(crate) manifest: bool,
+    /// The user's Claude state file.
+    pub(crate) state: Option<PathBuf>,
+}
+
+/// Inspects the MCP servers of a session and those that await approval, for
+/// `doctor` and `config validate`. Nothing is started.
+pub(crate) fn inspect_mcp_servers(
+    config: &Config,
+    host: &Config,
+    layout: &StorageLayout,
+    cwd: &AbsolutePath,
+) -> Result<(ClaudeServers, verona_mcp::config::Inspection)> {
+    let enabled = claude_execution(config, host)?;
+    let claude = ClaudeServers {
+        // No session reads the `.mcp.json` of a checkout whose settings turn it
+        // off. Before the approval the file does not count, and after it the
+        // switch does.
+        manifest: enabled && instruction_settings(config, host)?.sources.claude,
+        state: harness_homes().claude_state.filter(|_| enabled),
+    };
+    let inspection = verona_mcp::config::Servers::inspect(
+        config,
+        &config_root(cwd)?,
+        layout.config_dir(),
+        claude.manifest,
+        claude.state.as_deref(),
+    )?;
+    Ok((claude, inspection))
+}
+
+pub(crate) fn hooks(
+    config: &Config,
+    host: &Config,
+    cwd: &AbsolutePath,
+) -> Result<verona_hooks::Registry> {
     let homes = harness_homes();
     Ok(verona_hooks::config::load(
         config,
-        cwd,
-        &config_root(cwd),
+        cwd.as_path(),
+        &config_root(cwd)?,
         claude_execution(config, host)?,
         homes.claude.as_deref(),
     )?)
 }
 
 pub(crate) fn loader(
-    cwd: &Path,
+    cwd: &AbsolutePath,
     layout: &StorageLayout,
     overrides: &[ConfigOverride],
 ) -> Result<Loader> {
-    let root = config_root(cwd);
+    let root = config_root(cwd)?;
     Ok(Loader::new()
         .defaults(verona_roles::defaults::builtin_table()?)
         .user_file(layout.user_file())
         .project_root(&root)
-        .personal_file(layout.personal_file(&ProjectIdentity::resolve(&root)?))
+        .personal_file(layout.personal_file(&ProjectIdentity::for_config_root(&root)?))
         .process_env()
         .overrides(overrides.iter().cloned()))
 }
@@ -268,21 +365,92 @@ fn harness_homes_in(env: &EnvSnapshot) -> HarnessHomes {
     homes
 }
 
-/// Check permissions offline for both doctor and config validate (#1011).
-/// Building the matcher compiles globs and runs each rule's examples.
+/// Check permissions offline and return the rules that a session uses. Startup,
+/// doctor and config validate share this check (#1011, #1353).
+///
+/// Building the matcher compiles globs and runs each rule's examples. The
+/// scheduler does the same before it judges a turn's calls, so pass the working
+/// directory and the home directory that the session gets.
 pub(crate) fn validate_permissions(
     config: &Config,
     host: &Config,
     cwd: &Path,
     home: Option<PathBuf>,
-) -> Result<()> {
+) -> Result<RuleSet> {
     default_mode(config)?;
     default_mode(host)?;
     ApprovalConfig::from_config(config)?;
     let mut bases = PathBases::new(cwd);
     bases.home = home;
-    Matcher::new(&rules(config)?, bases)?;
-    Ok(())
+    let LocatedRules { rules, entries } = rules(config)?;
+    Matcher::new(&rules, bases).map_err(|error| {
+        let entry = error
+            .rule()
+            .and_then(|(layer, index)| entries.get(&layer)?.get(index))
+            .cloned();
+        let error = anyhow::Error::new(error);
+        match entry {
+            Some(entry) => error.context(entry),
+            None => error,
+        }
+    })?;
+    Ok(rules)
+}
+
+/// Where a setting is written. It is the context of an error, and it has no
+/// value.
+#[derive(Clone, Debug)]
+pub(crate) struct SettingPlace {
+    /// Shows `at`, if it does, as its own `Display` does, so that
+    /// `run::client_error` can replace it for a client.
+    pub(crate) text: String,
+    pub(crate) at: Option<Source>,
+}
+
+impl fmt::Display for SettingPlace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+/// What Verona did with a permission rule or a list of them, and where that is
+/// written. It is the context of an error, and it has no value.
+#[derive(Clone, Debug)]
+pub(crate) struct RulePlace {
+    step: &'static str,
+    pub(crate) key: KeyPath,
+    /// The rule's index in the list at `key`.
+    index: Option<usize>,
+    /// Where the list is set, without the text of a `-c` argument.
+    pub(crate) at: Source,
+}
+
+impl fmt::Display for RulePlace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.step, self.key)?;
+        if let Some(index) = self.index {
+            write!(f, "[{index}]")?;
+        }
+        write!(f, " from {}", self.at)
+    }
+}
+
+/// The configured rules, and where each one is written.
+#[derive(Default)]
+struct LocatedRules {
+    rules: RuleSet,
+    /// The list entry and the source of each rule, by the rule's index in its
+    /// layer. That index is not always the one in the list: a layer has up to
+    /// four lists, one Claude rule can become several, and an allow rule of an
+    /// untrusted checkout is left out.
+    entries: BTreeMap<RuleLayer, Vec<RulePlace>>,
+}
+
+impl LocatedRules {
+    fn push(&mut self, layer: RuleLayer, rule: Rule, entry: RulePlace) {
+        self.rules.push(layer, rule);
+        self.entries.entry(layer).or_default().push(entry);
+    }
 }
 
 /// Decode one layer's `permissions.rules`, naming a rule that does not decode
@@ -295,15 +463,27 @@ fn read_rules(layer: RuleLayer, raw: &toml::Value) -> Result<Vec<Rule>> {
         .map(|(index, entry)| {
             entry
                 .try_into()
+                .map_err(shown_rule_error)
                 .with_context(|| format!("rule {index} of the {layer} rules"))
         })
         .collect()
 }
 
-pub(crate) fn rules(config: &Config) -> Result<RuleSet> {
+/// Keeps the line that the decoder adds to name the field at fault. The
+/// decoder's own message is one line, so a line break in it comes from the
+/// file and could pass for a line of Verona's own.
+fn shown_rule_error(error: toml::de::Error) -> Escaped<toml::de::Error> {
+    if error.message().contains('\n') {
+        Escaped::line(error)
+    } else {
+        Escaped::block(error)
+    }
+}
+
+fn rules(config: &Config) -> Result<LocatedRules> {
     // An unknown key can be a misspelled `deny` or `ask` list (#1228).
     check_keys(config)?;
-    let mut rules = RuleSet::new();
+    let mut located = LocatedRules::default();
     for layer in config.layers() {
         let source = match layer.layer() {
             Layer::Default => RuleLayer::Builtin,
@@ -313,16 +493,24 @@ pub(crate) fn rules(config: &Config) -> Result<RuleSet> {
             Layer::Local => RuleLayer::Local,
             Layer::Env | Layer::Flags => RuleLayer::Flags,
         };
+        let place = |step, key: &KeyPath, index| RulePlace {
+            step,
+            key: key.clone(),
+            index,
+            at: layer.source_of(key).without_override_value(),
+        };
+        let entry = |key: &KeyPath, index| place("checking", key, Some(index));
         let key = PERMISSIONS.key(["rules"]);
-        let mut entries: Vec<Rule> = key
+        let mut entries: Vec<(Rule, RulePlace)> = key
             .lookup(layer.values())
             .map(|raw| read_rules(source, raw))
             .transpose()
-            .with_context(|| {
-                let source = layer.source_of(&key).without_override_value();
-                format!("reading {key} from {source}")
-            })?
-            .unwrap_or_default();
+            .with_context(|| place("reading", &key, None))?
+            .unwrap_or_default()
+            .into_iter()
+            .enumerate()
+            .map(|(index, rule)| (rule, entry(&key, index)))
+            .collect();
         let anchors = if layer.layer() == Layer::User {
             SettingsSource::User
         } else {
@@ -334,24 +522,29 @@ pub(crate) fn rules(config: &Config) -> Result<RuleSet> {
                 let strings: Vec<String> = raw
                     .clone()
                     .try_into()
-                    .with_context(|| format!("reading {key} in the {} layer", layer.layer()))?;
-                let imported = import_rules(effect, anchors, strings.iter().map(String::as_str))
-                    .with_context(|| {
-                        format!("importing permissions in the {} layer", layer.layer())
-                    })?;
-                entries.extend(imported);
+                    .with_context(|| place("reading", &key, None))?;
+                let import = |strings: &[String]| {
+                    import_rules(effect, anchors, strings.iter().map(String::as_str))
+                        .with_context(|| place("importing", &key, None))
+                };
+                // Name every entry that has no translation at once.
+                import(&strings)?;
+                for (index, string) in strings.iter().enumerate() {
+                    let imported = import(std::slice::from_ref(string))?;
+                    entries.extend(imported.into_iter().map(|rule| (rule, entry(&key, index))));
+                }
             }
         }
-        for rule in entries {
+        for (rule, entry) in entries {
             if config.workspace_trusted()
                 || !matches!(source, RuleLayer::Project | RuleLayer::Local)
                 || rule.effect != Effect::Allow
             {
-                rules.push(source, rule);
+                located.push(source, rule, entry);
             }
         }
     }
-    Ok(rules)
+    Ok(located)
 }
 
 #[cfg(test)]
@@ -405,7 +598,7 @@ mod env_tests {
 }
 
 #[cfg(test)]
-fn user_config(text: &str) -> Config {
+pub(crate) fn user_config(text: &str) -> Config {
     use verona_config::{layer::LayerData, schema::Schema};
 
     let layer = LayerData::from_toml(Layer::User, "config.toml", text).unwrap();
@@ -470,7 +663,7 @@ mcp_description_id = "1ff28929422717d74e648482a67b31b423e83858609e2ae1aef3ab9f77
 "#;
 
     fn read(text: &str) -> Result<RuleSet> {
-        rules(&user_config(text))
+        Ok(rules(&user_config(text))?.rules)
     }
 
     /// What the rules that load from `text` say about one `shell` command.
@@ -614,7 +807,7 @@ mod trust_tests {
                 policy.get(&HOOKS.key(["command"])).unwrap().as_str(),
                 Some(if approved { "local" } else { "private" })
             );
-            let set = rules(&all).unwrap();
+            let set = rules(&all).unwrap().rules;
             for which in [RuleLayer::Project, RuleLayer::Local] {
                 assert_eq!(
                     set.layer(which).iter().any(|r| r.effect == Effect::Allow),

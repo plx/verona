@@ -1,11 +1,11 @@
-//! Frozen user attachments and harness-authored notice receipts (#260).
+//! Frozen user attachments, harness notices and command expansions (#260, #1596).
 
 use crate::session::{Session, SessionError};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use verona_content::{
     block::{ContentBlock, ImageBlock, MediaSource},
-    item::Item,
+    item::{Item, Role},
 };
 use verona_exec::env::Environment;
 use verona_model::{
@@ -23,7 +23,7 @@ use verona_protocol::{
     command::InputPart,
     event::{ErrorInfo, ErrorKind},
 };
-use verona_types::{LineNumber, LineRange, error::ErrorChain};
+use verona_types::error::ErrorChain;
 
 /// Resolve the content from a recorded user receipt, even after a carry.
 /// Notices and peer messages can also be rendered in the user role (#665, #666).
@@ -69,6 +69,7 @@ pub(crate) struct Incoming {
     attachments: Vec<Attachment>,
     submitted_parts: Option<Vec<InputPart>>,
     notice: Option<NoticeSource>,
+    command_source: Option<ObjectRef>,
     pub(crate) budget_notice: Option<crate::budgets::BudgetStop>,
 }
 
@@ -88,7 +89,17 @@ impl Incoming {
             attachments: vec![],
             submitted_parts: None,
             notice: None,
+            command_source: None,
             budget_notice: None,
+        }
+    }
+
+    /// Preserve the package definition with a normal user receipt. The
+    /// existing input-sources edge includes this record in session bundles.
+    pub(crate) fn expansion(text: &str, source: ObjectRef) -> Self {
+        Self {
+            command_source: Some(source),
+            ..Self::plain(Item::text(Role::User, text))
         }
     }
 
@@ -137,14 +148,10 @@ impl Incoming {
                     let path = path.into();
                     let mention = match lines {
                         None => Mention::Path { path },
-                        Some(lines) => {
-                            let lines = LineNumber::new(lines.start())
-                                .ok()
-                                .zip(LineNumber::new(lines.end()).ok())
-                                .and_then(|(start, end)| LineRange::new(start, end).ok())
-                                .ok_or_else(|| invalid(AttachmentError::Range.to_string()))?;
-                            Mention::Selection { path, lines }
-                        }
+                        Some(lines) => Mention::Selection {
+                            path,
+                            lines: (*lines).into(),
+                        },
                     };
                     (env, mention)
                 }
@@ -182,6 +189,7 @@ impl Incoming {
             attachments: Vec::new(),
             submitted_parts: None,
             budget_notice: None,
+            command_source: None,
             notice: Some(NoticeSource {
                 notice,
                 template: rendered.template,
@@ -203,6 +211,7 @@ impl Incoming {
             .iter()
             .map(|a| s.put_json(a))
             .collect::<Result<_, _>>()?;
+        sources.extend(self.command_source);
         if let Some(notice) = &self.notice {
             sources.push(s.put_json(notice)?);
         }
@@ -255,6 +264,7 @@ mod tests {
     use super::*;
     use verona_exec::local::LocalEnvironment;
     use verona_prompt::attachments::Origin;
+    use verona_types::{LineNumber, LineRange};
 
     fn text(incoming: &Incoming) -> String {
         incoming
@@ -333,7 +343,7 @@ mod tests {
         std::fs::write(dir.path().join("big"), big).unwrap();
         let env: Arc<dyn Environment> = Arc::new(LocalEnvironment::new(dir.path()).unwrap());
         let attach = |parts: Vec<InputPart>| {
-            let env = env.clone();
+            let env = Arc::clone(&env);
             async move { Incoming::user(parts, Some(&env)).await }
         };
         let literal = |path: &str, start, end| InputPart::AttachmentPath {

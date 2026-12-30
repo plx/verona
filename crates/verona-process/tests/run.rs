@@ -2,16 +2,22 @@
 #![cfg(unix)]
 #![expect(
     clippy::disallowed_methods,
-    reason = "the tests build the std commands that verona_process::run takes, and check for perl with a short run"
+    reason = "the tests build the std commands that verona_process::run takes, check for perl with a short run, and join the thread that runs a command; one test reads from its environment that it plays the host"
 )]
 
+use std::error::Error;
+use std::io::{Read as _, Write as _};
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
 use tokio::time::Instant;
 use verona_process::{RunError, run};
+
+const MINUTE: Duration = Duration::from_secs(60);
 
 /// `sh -c script` with null stdin and both output streams piped.
 fn sh(script: &str) -> Command {
@@ -89,7 +95,7 @@ fn a_timeout_kills_a_grandchild_and_keeps_the_output() {
     };
     assert_eq!(timeout, Duration::from_millis(300));
     assert_eq!(output.stdout, b"started\n");
-    assert!(!output.status.success());
+    assert_eq!(output.status.signal(), Some(9), "{:?}", output.status);
     assert_never_created(&marker, Duration::from_millis(1500));
 }
 
@@ -138,6 +144,51 @@ fn background_jobs_do_not_outlive_the_command() {
     // The background job holds stdout open; the run must not wait for it.
     assert!(started.elapsed() < Duration::from_millis(900));
     assert_never_created(&marker, Duration::from_millis(1500));
+}
+
+#[test]
+fn no_process_outlives_a_tree_that_is_starting_processes() {
+    // As in `STARTING_SHELL` in tests/tree.rs: the newest process is always
+    // about to start the next one, which a single kill can miss on macOS.
+    let starting = "start() { [ $1 -lt 100 ] || exec sleep 30; \
+        sleep 30 & (start $(($1 + 1))); }; start 0; wait";
+    // The main process is killed, or has exited when its background job is.
+    let timed_out = format!("echo started; {starting}");
+    let completed = format!("({starting}) & echo started");
+    for _ in 0..20 {
+        for (script, mut timeout) in [
+            (&timed_out, Duration::from_millis(20)),
+            (&completed, MINUTE),
+        ] {
+            loop {
+                // Every process of the tree holds the write end of this pipe.
+                let (mut reader, writer) = std::io::pipe().expect("pipe");
+                let mut command = sh(script);
+                command.stderr(writer);
+                let result = run(command, Some(timeout));
+                let output = match &result {
+                    Ok(output) | Err(RunError::TimedOut { output, .. }) => output,
+                    Err(error) => panic!("unexpected error: {error:?}"),
+                };
+                assert_eq!(result.is_ok(), timeout == MINUTE, "{result:?}");
+                // `run` has dropped the command, and the write end with it.
+                let (gone, all_gone) = mpsc::channel();
+                thread::spawn(move || gone.send(std::io::copy(&mut reader, &mut std::io::sink())));
+                all_gone
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("a process outlived its tree")
+                    .expect("read");
+                // On a busy machine the timeout can pass before the shell runs its
+                // script (#1550). Such a round had no tree yet, so repeat it.
+                if result.is_ok() || !output.stdout.is_empty() {
+                    assert_eq!(output.stdout, b"started\n");
+                    break;
+                }
+                timeout *= 2;
+                assert!(timeout < MINUTE, "the shell never started");
+            }
+        }
+    }
 }
 
 #[test]
@@ -340,4 +391,136 @@ fn debug_output_does_not_show_what_the_command_wrote() {
     assert_eq!(output.stdout, b"secret-value\n");
     assert!(!format!("{error:?}").contains("secret-value"));
     assert!(!error.to_string().contains("secret-value"));
+}
+
+/// Whether the system keeps the exit status for a host that ignores `SIGCHLD`
+/// only because its launcher does. macOS does. Linux does not.
+const KEEPS_STATUS: bool = cfg!(target_vendor = "apple");
+
+/// Whether this is a host whose launcher ignores `SIGCHLD`. If not, this runs
+/// the test `name` again as that host and checks that it passes. Python starts
+/// it, so that the other tests keep the signal's default.
+fn plays_the_host(name: &str) -> Result<bool, Box<dyn Error>> {
+    const HOST: &str = "SIGCHLD_TEST_HOST";
+    if std::env::var_os(HOST).is_some() {
+        return Ok(true);
+    }
+    let mut launcher = Command::new("python3");
+    launcher
+        .arg("-c")
+        .arg(
+            "import os, signal, sys
+signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+os.execv(sys.argv[1], sys.argv[1:])",
+        )
+        .arg(std::env::current_exe()?)
+        .args(["--exact", name])
+        .env(HOST, "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped());
+    let host = run(launcher, Some(MINUTE))?;
+    let stdout = String::from_utf8_lossy(&host.stdout);
+    assert!(stdout.contains(" 1 passed"), "{stdout}");
+    Ok(false)
+}
+
+/// Check that `error` says that the exit status was lost, and why.
+fn assert_status_lost(error: &RunError) {
+    let text = |error: Option<&dyn Error>| error.map_or_default(ToString::to_string);
+    let lost = error.source();
+    assert!(
+        text(lost).contains("exit status of the command was lost"),
+        "{error:?}"
+    );
+    let no_child = std::io::Error::from(rustix::io::Errno::CHILD);
+    assert_eq!(text(lost.and_then(Error::source)), no_child.to_string());
+}
+
+/// Linux reaps the main process as it ends, so the ID of its group can already
+/// belong to another one (#1544). macOS does not reap it in this host, so there
+/// the background process is killed as usual.
+#[test]
+fn a_group_whose_main_process_the_system_reaped_is_not_signalled() {
+    if !plays_the_host("a_group_whose_main_process_the_system_reaped_is_not_signalled")
+        .expect("run the host")
+    {
+        return;
+    }
+    for timeout in [None, Some(MINUTE)] {
+        let (input, mut to_background) = std::io::pipe().expect("pipe");
+        let (mut from_background, output) = std::io::pipe().expect("pipe");
+        // The background process keeps the group's ID in use, so a signal to
+        // the group would reach it and no other process.
+        let mut command = sh("exec 3<&0; cat <&3 & exit 3");
+        command.stdin(input).stdout(output);
+        let result = run(command, timeout);
+
+        // It answers only if it was not killed. If it was, this can fail.
+        let sent = to_background.write_all(b"alive");
+        drop(to_background);
+        let mut answer = String::new();
+        from_background.read_to_string(&mut answer).expect("read");
+        if KEEPS_STATUS {
+            assert_eq!(result.expect("run").status.code(), Some(3));
+            assert_eq!(answer, "");
+        } else {
+            assert_status_lost(&result.expect_err("Linux keeps no status"));
+            sent.expect("the background process still reads");
+            assert_eq!(answer, "alive");
+        }
+    }
+}
+
+/// The kill at the timeout ends the main process, which Linux then reaps
+/// (#1544). macOS keeps its status, so there this is a timeout as usual.
+#[test]
+fn a_timeout_says_that_the_status_was_lost_if_the_system_reaped_the_command() {
+    if plays_the_host("a_timeout_says_that_the_status_was_lost_if_the_system_reaped_the_command")
+        .expect("run the host")
+    {
+        let error = run(sh("sleep 30"), Some(Duration::ZERO)).expect_err("times out");
+        if KEEPS_STATUS {
+            assert!(matches!(error, RunError::TimedOut { .. }), "{error:?}");
+        } else {
+            assert_status_lost(&error);
+        }
+    }
+}
+
+/// A host whose launcher ignores `SIGCHLD` does what the crate documentation
+/// asks for (#1540). Without that, Linux drops the status. macOS keeps it, but
+/// the command starts with the signal ignored.
+#[tokio::test]
+async fn a_host_that_handles_sigchld_gets_the_status_although_its_launcher_ignored_it() {
+    if !plays_the_host(
+        "a_host_that_handles_sigchld_gets_the_status_although_its_launcher_ignored_it",
+    )
+    .expect("run the host")
+    {
+        return;
+    }
+
+    let disposition = || {
+        let script = "import signal; print(signal.getsignal(signal.SIGCHLD).name); exit(3)";
+        let mut command = Command::new("python3");
+        command
+            .args(["-c", script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped());
+        run(command, None)
+    };
+    let ignored = disposition();
+    if KEEPS_STATUS {
+        let output = ignored.expect("macOS keeps the status");
+        assert_eq!(output.status.code(), Some(3));
+        assert_eq!(output.stdout, b"SIG_IGN\n");
+    } else {
+        assert_status_lost(&ignored.expect_err("Linux keeps no status"));
+    }
+
+    let child = tokio::signal::unix::SignalKind::child();
+    drop(tokio::signal::unix::signal(child).expect("handle SIGCHLD"));
+    let output = disposition().expect("run");
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(output.stdout, b"SIG_DFL\n");
 }

@@ -1,0 +1,7 @@
+<read-result path="{{ result.path | attr_escape }}" stable="{{ result.source_stable }}" scanned="{{ result.scanned_lines }}">
+{% for w in result.windows[:presentation.shown_windows] %}
+<window lines="{{ w.start_line }}-{{ w.end_line }}" hits="{{ w.match_lines | join(',') }}">
+{{ w.text | fenced }}
+</window>
+{% endfor %}
+</read-result>

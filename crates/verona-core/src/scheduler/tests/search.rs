@@ -5,7 +5,7 @@ use verona_model::entry::Retention;
 
 #[tokio::test]
 async fn frozen_search_route_only_resumes_with_the_same_endpoint() {
-    use verona_tools_web::search::{Settings, WEB_SEARCH, WebSearch};
+    use verona_tools_web::search::{Settings, WebSearch};
 
     let setup = |endpoint: &str| {
         let search = WebSearch::configured(Settings {
@@ -39,7 +39,7 @@ async fn frozen_search_route_only_resumes_with_the_same_endpoint() {
         let session = Session::open(first.session.env().clone(), first.session.id()).unwrap();
         let (_, next) = setup(endpoint);
         let reopened = AgentLoop::start(session, next).unwrap();
-        assert_eq!(reopened.setup.tools.contains(WEB_SEARCH), retained);
+        assert_eq!(reopened.setup.tools.contains("web_search"), retained);
         assert_eq!(
             reopened.setup.preamble.web_search(),
             first.setup.preamble.web_search()

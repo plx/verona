@@ -41,17 +41,17 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use verona_tools::context::ToolContext;
-use verona_tools::meta::ToolMeta;
+use verona_tools::meta::{FileAccess, ToolMeta};
 use verona_tools::result::{ClientRendering, FileDiff, ToolError, ToolResult};
 use verona_tools::tool::Tool;
-use verona_types::ByteSize;
+use verona_types::{BuiltinTool, ByteSize, LineNumber};
 
 use crate::detect::FileLimits;
 use crate::state::{FileStateTracker, StaleFile, WriteCheck};
 use crate::structural::Dialect;
 use crate::text::{self, LineEnding, convert_line_endings, normalize_line_endings};
 use crate::visibility::PathVisibility;
-use crate::write::{self, Target, plural, unified_diff};
+use crate::write::{self, Target, plural};
 
 /// One exact replacement in a file.
 ///
@@ -118,8 +118,8 @@ pub enum NearMatch {
     /// The lines of `old_string` match lines of the file apart from
     /// indentation and trailing whitespace.
     Whitespace {
-        /// The line where the match starts, counted from 1.
-        line: usize,
+        /// The line where the match starts.
+        line: LineNumber,
     },
 }
 
@@ -462,7 +462,7 @@ fn strip_line_numbers(old: &str) -> Option<String> {
 
 /// The line where the lines of `old`, ignoring blank lines at either end,
 /// match lines of `text` apart from leading and trailing whitespace.
-fn whitespace_match(text: &str, old: &str) -> Option<usize> {
+fn whitespace_match(text: &str, old: &str) -> Option<LineNumber> {
     let wanted: Vec<&str> = old.lines().map(str::trim).collect();
     let first = wanted.iter().position(|line| !line.is_empty())?;
     let last = wanted.iter().rposition(|line| !line.is_empty())?;
@@ -471,7 +471,7 @@ fn whitespace_match(text: &str, old: &str) -> Option<usize> {
     lines
         .windows(wanted.len())
         .position(|window| window == wanted)
-        .map(|index| index + 1)
+        .map(|index| LineNumber::FIRST.saturating_add(index as u64))
 }
 
 /// `line 4`, `lines 4 and 9`, `lines 4, 9 and 30`, listing at most ten
@@ -621,7 +621,7 @@ struct EditArgs {
 #[async_trait]
 impl Tool for EditTool {
     fn name(&self) -> &'static str {
-        "edit"
+        BuiltinTool::Edit.name()
     }
 
     fn description(&self) -> &str {
@@ -661,7 +661,9 @@ impl Tool for EditTool {
     }
 
     fn meta(&self) -> ToolMeta {
-        ToolMeta::conservative().with_open_world(false)
+        ToolMeta::conservative()
+            .with_files(FileAccess::Edit)
+            .with_open_world(false)
     }
 
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
@@ -753,7 +755,7 @@ struct MultiEditArgs {
 #[async_trait]
 impl Tool for MultiEditTool {
     fn name(&self) -> &'static str {
-        "multi_edit"
+        BuiltinTool::MultiEdit.name()
     }
 
     fn description(&self) -> &str {
@@ -795,7 +797,9 @@ impl Tool for MultiEditTool {
     }
 
     fn meta(&self) -> ToolMeta {
-        ToolMeta::conservative().with_open_world(false)
+        ToolMeta::conservative()
+            .with_files(FileAccess::Edit)
+            .with_open_world(false)
     }
 
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
@@ -899,25 +903,23 @@ async fn edit_file(
     let env = write::environment(ctx)?.as_ref();
     let target = Target::resolve(env, path, visibility).await?;
     let Some(existing) = write::load(env, &target, limits).await? else {
-        return Err(ToolError::failed(if files.get(&target.path).is_some() {
-            format!("{} was deleted after it was last read.", target.display)
-        } else {
-            format!(
+        let missing = files.check_write(&target.path, &target.display, None);
+        return Err(ToolError::failed(match missing {
+            Err(deleted) => deleted.to_string(),
+            Ok(_) => format!(
                 "{} does not exist. Check the path, or use write to create a new file.",
                 target.display
-            )
+            ),
         }));
     };
-    let seen = match files.check_write(&target.path, Some(&existing.snapshot)) {
+    let seen = match files.check_write(&target.path, &target.display, Some(&existing.snapshot)) {
         Ok(WriteCheck::Unchanged(record)) => record.range,
         // Only a missing file counts as new, and this one exists.
         Ok(WriteCheck::NewFile) => {
-            let error = StaleFile::NotRead {
-                path: target.path.clone(),
-            };
-            return Err(write::stale_error(&target, &error));
+            let shown = target.display;
+            return Err(ToolError::failed(StaleFile::NotRead { shown }.to_string()));
         }
-        Err(error) => return Err(write::stale_error(&target, &error)),
+        Err(error) => return Err(ToolError::failed(error.to_string())),
     };
 
     let decoded = text::decode_for_edit(&target.display, &existing.bytes)
@@ -968,11 +970,12 @@ async fn edit_file(
 
     ctx.check_cancelled()?;
     write::commit(env, files, &target, &bytes, seen).await?;
-    let diff = unified_diff(
-        &target.display,
-        Some(&decoded.normalized()),
-        &normalize_line_endings(&applied.text),
-    );
+    let diff = write::diff_of_write(
+        &target,
+        Some(decoded.normalized().into_owned()),
+        normalize_line_endings(&applied.text).into_owned(),
+    )
+    .await?;
     Ok(Edited {
         target,
         applied,
@@ -1009,7 +1012,7 @@ mod tests {
     use crate::read::ReadTool;
     use crate::state::ReadRange;
     use crate::write::WriteTool;
-    use crate::write::testing::Workspace;
+    use crate::write::testing::{Workspace, with_one_blocking_thread};
 
     fn apply(text: &str, ending: LineEnding, edits: &[Edit]) -> Result<Applied, EditFailure> {
         apply_edits(text, ending, edits)
@@ -1252,7 +1255,9 @@ mod tests {
         assert_eq!(
             error,
             EditError::NotFound {
-                near: Some(NearMatch::Whitespace { line: 2 })
+                near: Some(NearMatch::Whitespace {
+                    line: LineNumber::FIRST.saturating_add(1)
+                })
             }
         );
         assert!(error.to_string().contains("starts at line 2"), "{error}");
@@ -1515,8 +1520,14 @@ mod tests {
     async fn a_partial_read_is_enough_to_edit() {
         let ws = Workspace::new();
         ws.put("a.txt", "1\n2\n3\n");
-        ws.read_range("a.txt", ReadRange::Lines { first: 2, count: 1 })
-            .await;
+        ws.read_range(
+            "a.txt",
+            ReadRange::Lines {
+                first: LineNumber::FIRST.saturating_add(1),
+                count: 1,
+            },
+        )
+        .await;
         edit(
             &ws,
             json!({"path": "a.txt", "old_string": "2", "new_string": "two"}),
@@ -1882,6 +1893,27 @@ mod tests {
         assert_eq!(ws.get("a.txt"), b"a\n");
     }
 
+    #[test]
+    fn an_edit_cancelled_during_its_diff_still_reports_the_change() {
+        with_one_blocking_thread(async {
+            let ws = Workspace::new();
+            ws.put("a.txt", "one\ntwo\n");
+            ws.read("a.txt").await;
+            let args = json!({"path": "a.txt", "old_string": "two", "new_string": "2"});
+            let result = ws.cancel_during_diff(&edit_tool(&ws), "a.txt", args).await;
+            assert_eq!(ws.get("a.txt"), b"one\n2\n");
+            assert_eq!(
+                result.rendering,
+                Some(ClientRendering::Diff {
+                    files: vec![FileDiff::new(
+                        "a.txt",
+                        "--- a.txt\n+++ a.txt\n@@ -1,2 +1,2 @@\n one\n-two\n+2\n"
+                    )],
+                })
+            );
+        });
+    }
+
     #[tokio::test]
     async fn agent_ignored_paths_are_not_edited() {
         let ws = Workspace::new();
@@ -1999,7 +2031,7 @@ mod tests {
         );
 
         let edit = EditTool::new(Arc::clone(&files)).definition();
-        assert_eq!(edit.name, "edit");
+        assert_eq!(edit.name.as_str(), "edit");
         assert_eq!(
             edit.input_schema["required"],
             json!(["path", "old_string", "new_string"])
@@ -2010,7 +2042,7 @@ mod tests {
         );
 
         let multi = MultiEditTool::new(files).definition();
-        assert_eq!(multi.name, "multi_edit");
+        assert_eq!(multi.name.as_str(), "multi_edit");
         assert_eq!(multi.input_schema["required"], json!(["path", "edits"]));
         assert_eq!(
             multi.input_schema["properties"]["edits"]["items"]["required"],

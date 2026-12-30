@@ -3,11 +3,32 @@
 use super::*;
 use proptest::prelude::*;
 
+#[test]
+fn the_log_shows_a_name_on_one_line_and_a_point_as_settings_spell_it() {
+    use verona_log::{Context, render};
+
+    let name = HandlerName::new("review: input\nend").unwrap();
+    assert_eq!(render(&Context::strict(), &name), "review: input\\nend");
+    for point in [
+        Point::SessionStart,
+        Point::SessionEnd,
+        Point::BeforeTool,
+        Point::AfterTool,
+        Point::UserMessage,
+        Point::Stop,
+        Point::ScopeEnter,
+        Point::ScopeClose,
+    ] {
+        let logged = render(&Context::strict(), &point);
+        assert_eq!(serde_json::to_value(point).unwrap(), logged);
+    }
+}
+
 struct Observer;
 
 #[async_trait]
 impl Handler for Observer {
-    async fn run(&self, _: &Request) -> Result<Outcome, String> {
+    async fn run(&self, _: &Request) -> Result<Outcome, HandlerError> {
         Ok(Outcome::Continue {})
     }
 }
@@ -22,11 +43,16 @@ fn subscriptions_are_named_and_ordered_per_point() {
     ] {
         registry.register(point, name, Arc::new(Observer)).unwrap();
     }
-    for name in ["first", "", "  ", "\t\u{2003}"] {
-        assert!(
-            registry
-                .register(Point::BeforeTool, name, Arc::new(Observer))
-                .is_err()
+    let blank = RegisterError::Name(HandlerNameError);
+    for (name, error) in [
+        ("first", RegisterError::Duplicate),
+        ("", blank),
+        ("  ", blank),
+        ("\t\u{2003}", blank),
+    ] {
+        assert_eq!(
+            registry.register(Point::BeforeTool, name, Arc::new(Observer)),
+            Err(error)
         );
     }
     assert_eq!(
@@ -74,9 +100,9 @@ fn older_stop_requests_remain_observations() {
 #[test]
 fn every_decision_at_every_point_preserves_error_precedence() {
     let ok = Ok(());
-    let stop = Err("continuation requires a stop event");
-    let proposal = Err("only a proposed tool can be blocked or edited");
-    let ending = Err("cannot add context while ending a session");
+    let stop = Err(OutcomeError::NoStop);
+    let proposal = Err(OutcomeError::NoProposal);
+    let ending = Err(OutcomeError::SessionEnding);
     let decisions = [
         Outcome::Continue {},
         Outcome::RequireContinuation {
@@ -118,16 +144,16 @@ fn every_decision_at_every_point_preserves_error_precedence() {
         let blank = || " \t\n".to_owned();
         assert_eq!(
             Outcome::Block { reason: blank() }.validate(point),
-            Err("empty hook block reason")
+            Err(OutcomeError::BlankBlock)
         );
         assert_eq!(
             Outcome::AddContext { text: blank() }.validate(point),
-            Err("empty hook context")
+            Err(OutcomeError::BlankContext)
         );
         assert_eq!(
             Outcome::RequireContinuation { reason: blank() }.validate(point),
             if point == Point::Stop {
-                Err("empty continuation reason")
+                Err(OutcomeError::BlankContinuation)
             } else {
                 stop
             }
@@ -139,7 +165,7 @@ fn every_decision_at_every_point_preserves_error_precedence() {
             }
             .validate(point),
             if point == Point::BeforeTool {
-                Err("empty hook context")
+                Err(OutcomeError::BlankContext)
             } else {
                 proposal
             }

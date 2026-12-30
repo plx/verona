@@ -51,7 +51,7 @@ fn concurrent_calls_survive_partial_reply_and_cold_restore() {
         };
         let paused = runtime().restore(&snapshot, ceiling).unwrap();
         assert_eq!(paused.calls().len(), 1);
-        assert_eq!(paused.call().name, "second");
+        assert_eq!(paused.call().name.as_str(), "second");
         assert_eq!(paused.call().arguments, &json!({"key":"b"}));
         let step = paused.resume(HostReply::Value(json!(5))).unwrap();
         assert!(matches!(step,Step::Complete(value) if value==json!(42)));
@@ -61,9 +61,9 @@ fn concurrent_calls_survive_partial_reply_and_cold_restore() {
     let batch = pending(runtime().start(source, LIMITS).unwrap());
     let calls = batch.calls();
     assert_eq!(calls.len(), 2);
-    assert_eq!(calls[0].name, "first");
+    assert_eq!(calls[0].name.as_str(), "first");
     assert_eq!(calls[0].arguments, &json!({"key":"a"}));
-    assert_eq!(calls[1].name, "second");
+    assert_eq!(calls[1].name.as_str(), "second");
     let paused = pending(batch.resume(HostReply::Value(json!(37))).unwrap());
     let snapshot = paused.snapshot().unwrap().unwrap();
     assert_eq!(snapshot.runtime, "monty");
@@ -102,7 +102,7 @@ fn limits_and_replies_survive_each_suspension() {
     let source =
         "x = await missing_tool(a={'x': [1, True, None, 2.5]})\ny = await again({'key': x})\ny";
     let first = pending(rt.start(source, LIMITS).unwrap());
-    assert_eq!(first.call().name, "missing_tool");
+    assert_eq!(first.call().name.as_str(), "missing_tool");
     assert_eq!(
         first.call().arguments,
         &json!({"a":{"x":[1,true,null,2.5]}})
@@ -325,7 +325,7 @@ fn restore_checks_consumed_time_before_exposing_pending_calls() {
         ..LIMITS
     };
     let pending = rt.restore(&saved, enough).unwrap();
-    assert_eq!(pending.call().name, "write");
+    assert_eq!(pending.call().name.as_str(), "write");
     assert_eq!(pending.call().arguments, &json!({"value":199_990_000}));
     let result = pending.resume(HostReply::Value(json!(42))).unwrap();
     assert!(matches!(result, Step::Complete(v) if v == json!(42)));

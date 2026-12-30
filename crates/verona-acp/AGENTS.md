@@ -27,21 +27,23 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   runs inline to claim the prompt slot in receive order, so it reads no
   journal. `finish_prompt` reads the start position in the `JoinSet`.
 - `McpServers::parse` errors and `Debug` never show a declared value.
-  Today variable names are checked by hand (#769).
+  `EnvVarName` checks a variable's name. Check its value for NUL here.
 - Comment each wildcard arm over a protocol enum in
   `crates/verona-acp/src/events.rs` with what a new variant does there.
 - Send a resource link's path as a literal path
   (`InputPart::AttachmentPath`), never as mention syntax.
-- Take a tool call's ACP `kind` from the tool. Today `tool_kind` matches
-  tool names (#766).
+- Map every `BuiltinTool` to its ACP `kind` in `tool_kind`
+  (`crates/verona-acp/src/events.rs`). Use `other` for unknown names.
 
 ## Types
 
 - `StopReason` (`crates/verona-acp/src/lib.rs`) is how an ACP prompt turn
   ended, not the provider's or the protocol's `StopReason`.
-- A `toolCallId` is the approval id's text for a permission request and
-  the operation id's text for a started call. `Events` keys them by
-  `String` until #780.
+- A `toolCallId` is the text of the operation id, for a started call and
+  for each permission request about it. `Events` keys calls by `ApprovalId`.
+  Convert with `ApprovalId::from(operation)`, and take the call that a
+  question is about from `events::tool_call`. Answer a question by its own
+  `approval` id: one call can ask two.
 
 ## Tests
 

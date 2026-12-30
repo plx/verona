@@ -44,7 +44,7 @@ async fn attachment_source_digest_keeps_the_recorded_json() {
     let mention = "note".parse().unwrap();
     // Receipts from before #1000. The temporary path also appears, quoted,
     // in the label. Both versions of the path vary with the test directory.
-    let path = serde_json::to_string(&env.resolve(Path::new("note")).unwrap()).unwrap();
+    let path = serde_json::to_string(env.resolve(Path::new("note")).unwrap().as_path()).unwrap();
     for (source_bytes, digest, truncated, notice, preview) in [
         (
             10,
@@ -112,7 +112,10 @@ async fn files_selections_and_directories_keep_provenance_and_freeze_included_by
         file.origin,
         Origin::Workspace {
             environment: env.id().to_string(),
-            path: env.resolve(Path::new("greeting.txt")).unwrap()
+            path: env
+                .resolve(Path::new("greeting.txt"))
+                .unwrap()
+                .into_path_buf()
         }
     );
     assert_eq!(

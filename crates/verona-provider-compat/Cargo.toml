@@ -24,7 +24,7 @@ verona-types = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
 tokio-tungstenite = { workspace = true }
 verona-testkit = { workspace = true }
 wiremock = { workspace = true }

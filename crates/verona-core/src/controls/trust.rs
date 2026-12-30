@@ -40,17 +40,16 @@ pub(super) fn policy(config: &Config, host: &Config) -> Result<Vec<toml::Table>,
             restrict_rules,
         );
     }
-    for (index, layer) in layers.iter().enumerate().rev().filter(|(_, layer)| {
-        config.workspace_trusted() || !matches!(layer.layer(), Layer::Project | Layer::Local)
-    }) {
-        if let Some(command) = crate::checks::command(layer.values())? {
-            insert(
-                &mut values[index],
-                CHECKS.key(["after_edit"]).segments(),
-                command.into(),
-            );
-            break;
-        }
+    // The highest layer that may start a process supplies the check.
+    let check = CHECKS.key(["after_edit"]);
+    let supplier = layers.iter().rposition(|layer| {
+        (config.workspace_trusted() || !matches!(layer.layer(), Layer::Project | Layer::Local))
+            && check.lookup(layer.values()).is_some()
+    });
+    if let Some(index) = supplier
+        && let Some(command) = crate::checks::configured(config.execution_settings()?.as_ref())?
+    {
+        insert(&mut values[index], check.segments(), command.into());
     }
     Ok(values)
 }

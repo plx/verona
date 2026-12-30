@@ -17,6 +17,10 @@ fn check(input: &[u8]) {
             }
         }
     }
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the test only checks that this returns"
+    )]
     let _ = shell::command_pattern(&text);
 }
 

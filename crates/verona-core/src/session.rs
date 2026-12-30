@@ -52,10 +52,10 @@ use verona_model::refs::{ActorRef, EventRef, SourceRef};
 use verona_model::session::SessionCreated;
 use verona_model::state::SessionState;
 use verona_model::transition::{Append, NewEntry, TransitionError, append};
-use verona_protocol::command::CommandId as ClientCommandId;
+use verona_protocol::command::ClientCommandId;
 use verona_store::journal::{Journal, JournalError};
 use verona_store::layout::ProjectStore;
-use verona_store::objects::{ObjectError, ObjectStore};
+use verona_store::objects::{FsObjectStore, ObjectError, ObjectStore};
 use verona_telemetry::export::{Batch, Writer};
 use verona_types::MediaType;
 use verona_types::time::{Clock, SystemClock};
@@ -95,10 +95,10 @@ impl SessionEnv {
     #[must_use]
     pub fn for_project(project: &Arc<ProjectStore>) -> Self {
         Self {
-            journal: project.clone(),
-            store: project.objects().clone(),
-            ids: project.ids().clone(),
-            clock: project.clock().clone(),
+            journal: Arc::<ProjectStore>::clone(project),
+            store: Arc::<FsObjectStore>::clone(project.objects()),
+            ids: Arc::clone(project.ids()),
+            clock: Arc::clone(project.clock()),
         }
     }
 
@@ -269,6 +269,12 @@ impl SessionError {
     }
 }
 
+/// The envelope's extension field for the client's own command id. The
+/// generated `command_id` stands next to it (spec 3.2).
+/// [`Session::with_command`] stamps both on each commit, and a repeated
+/// command is found through this one.
+pub(crate) const CLIENT_COMMAND_ID: &str = "client_command_id";
+
 /// One session: the single writer of its journal, and the state derived
 /// from it (spec 3.1, 14.1).
 pub struct Session {
@@ -353,6 +359,11 @@ impl Session {
 
     /// Opens a session by replaying its journal (spec 3.1).
     ///
+    /// Logs one warning if the recorded working directory is not an absolute
+    /// path here, because [`SessionInfo::working_directory`] then has none.
+    ///
+    /// [`SessionInfo::working_directory`]: verona_model::state::SessionInfo::working_directory
+    ///
     /// # Errors
     ///
     /// [`SessionError::NotFound`] when the journal holds no events for the
@@ -362,6 +373,12 @@ impl Session {
         session.catch_up()?;
         if session.state.applied_through_seq.is_none() {
             return Err(SessionError::NotFound(id));
+        }
+        let info = &session.state.session;
+        if info.recorded_working_directory().is_some() && info.working_directory().is_none() {
+            verona_log::warn!(
+                "ignoring the session's recorded working directory: it is not an absolute path here";
+                session = id);
         }
         Ok(session)
     }
@@ -394,6 +411,10 @@ impl Session {
         self.state = state;
         self.epoch = epoch;
         if count != 0 {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the send fails only when nobody listens"
+            )]
             let _ = self
                 .notices
                 .send(crate::api::Notice::Committed(self.head()));
@@ -451,9 +472,15 @@ impl Session {
         self.epoch = epoch;
         if let Some(trace) = &mut self.trace {
             trace.commit(spans, |key| {
+                // absent-ok: a trace can leave out a counter or a label, and
+                // the commit has succeeded.
                 self.env.store.get(key.as_digest()).ok().map(|o| o.bytes)
             });
         }
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the send fails only when nobody listens"
+        )]
         let _ = self
             .notices
             .send(crate::api::Notice::Committed(self.head()));
@@ -527,7 +554,7 @@ impl Session {
             let mut extensions = Map::new();
             let command_id = self.command.as_ref().map(|(model, client)| {
                 extensions.insert(
-                    "client_command_id".into(),
+                    CLIENT_COMMAND_ID.into(),
                     serde_json::Value::String(client.as_str().to_owned()),
                 );
                 *model
@@ -884,6 +911,72 @@ mod tests {
         assert_eq!(opened.epoch(), session.epoch());
     }
 
+    /// Hosts can have recorded such a path before #770, and a session can come
+    /// from another operating system.
+    #[test]
+    fn a_working_directory_that_is_no_absolute_path_replays_with_one_warning() {
+        use crate::diagnostics::tests::{ALL_EVENTS, observe};
+        use serde_json::json;
+        use verona_model::session::RecordedWorkingDirectory;
+
+        for (dirs, warns) in [
+            (&["private/work"][..], true),
+            (&["private/work", "private/other"], true),
+            (&["C:\\private\\work"], true),
+            (&["private/work", "/work"], false),
+            (&["/work"], false),
+            (&[], false),
+        ] {
+            let env = env();
+            let mut session = Session::create(env.clone()).unwrap();
+            for dir in dirs {
+                let assigned = json!({
+                    "project_id": "p", "basis": "declared", "working_directory": dir,
+                });
+                let assigned = serde_json::from_value(assigned).unwrap();
+                let event = EventDraft::new(
+                    session.next_id(),
+                    ActorRef::Harness,
+                    Payload::SessionProjectAssigned(assigned),
+                );
+                session.commit(vec![event]).unwrap();
+            }
+            let title = "Later".to_owned();
+            let event = EventDraft::new(
+                session.next_id(),
+                ActorRef::User,
+                Payload::SessionRenamed(SessionRenamed { title }),
+            );
+            session.commit(vec![event]).unwrap();
+
+            let check = observe(ALL_EVENTS, "verona_core::session", "WARN");
+            let mut reopened = Session::open(env, session.id()).unwrap();
+            assert_eq!(reopened.catch_up().unwrap(), 0);
+            let warning = json!({
+                "message": "ignoring the session's recorded working directory: \
+                            it is not an absolute path here",
+                "session": session.id(),
+            });
+            check(
+                if warns {
+                    std::slice::from_ref(&warning)
+                } else {
+                    &[]
+                },
+                &["private"],
+            );
+
+            assert_eq!(reopened.state(), session.state());
+            let info = &reopened.state().session;
+            assert_eq!(info.title.as_deref(), Some("Later"));
+            let recorded = info
+                .recorded_working_directory()
+                .map(RecordedWorkingDirectory::as_str);
+            assert_eq!(recorded, dirs.last().copied());
+            assert_eq!(info.working_directory().is_none(), warns || dirs.is_empty());
+        }
+    }
+
     #[test]
     fn targeted_cancellation_is_written_at_its_own_version_and_replays_on_reopen() {
         use verona_model::control::{CancellationRequested, CancellationTarget};
@@ -987,7 +1080,7 @@ mod tests {
                 .with_simple_exporter(memory.clone())
                 .build(),
         );
-        let count = writes.clone();
+        let count = Arc::clone(&writes);
         let dispatch = LogConfig {
             filter: Some("verona_telemetry::span=info".into()),
             ..LogConfig::default()
@@ -1051,6 +1144,7 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    #[expect(clippy::disallowed_methods, reason = "the test awaits each task")]
     async fn an_engine_session_commits_only_where_blocking_is_allowed() {
         fn rename(session: &mut Session, title: &str) {
             session

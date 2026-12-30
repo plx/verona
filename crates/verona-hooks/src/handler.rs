@@ -6,6 +6,10 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use verona_content::{block::ToolCallBlock, item::Item};
+use verona_log::{
+    Loggable, RenderResult, Visible,
+    policy::{Public, Rules},
+};
 use verona_model::{
     id::{AttemptId, InvocationId, MessageId, OperationId, ScopeId, SessionId},
     operation::OperationState,
@@ -13,8 +17,10 @@ use verona_model::{
 };
 use verona_tools::result::ToolResult;
 
+use crate::error::{HandlerError, OutcomeError, RegisterError};
+
 /// A point in the engine lifecycle. Handlers subscribe to individual points.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Point {
     /// First startup of a session.
@@ -33,6 +39,24 @@ pub enum Point {
     ScopeEnter,
     /// A closed scope attempt.
     ScopeClose,
+}
+
+/// Logged under the name that settings and the recorded [`Event`] use (#1343).
+impl Loggable for Point {
+    type Policy = Rules<Public>;
+
+    fn write_visible(&self, out: &mut Visible<'_>) -> RenderResult {
+        out.text(match self {
+            Self::SessionStart => "session_start",
+            Self::SessionEnd => "session_end",
+            Self::BeforeTool => "before_tool",
+            Self::AfterTool => "after_tool",
+            Self::UserMessage => "user_message",
+            Self::Stop => "stop",
+            Self::ScopeEnter => "scope_enter",
+            Self::ScopeClose => "scope_close",
+        })
+    }
 }
 
 /// Why the engine stopped a turn.
@@ -155,6 +179,15 @@ pub struct HandlerNameError;
 verona_types::validated_string! {
     /// A nonblank registration name. All whitespace and punctuation are
     /// significant. The registry enforces uniqueness at each hook point.
+    ///
+    /// The name is a label, never a secret. A log shows it (#1343), the journal
+    /// stores it, and the model reads it when the hook withholds a call. Only a
+    /// host, its settings or a trusted checkout's settings can choose one.
+    #[derive(verona_log::Loggable)]
+    #[loggable(
+        public,
+        reason = "A label from the host or trusted settings that the journal and the model already get"
+    )]
     pub struct HandlerName(String);
     error = HandlerNameError;
     validate = |name: &str| if name.trim().is_empty() {
@@ -256,7 +289,7 @@ impl Outcome {
     /// # Errors
     /// Rejects blank messages, attempts to change an already-observed event
     /// and context additions to a session being sealed.
-    pub fn validate(&self, point: Point) -> Result<(), &'static str> {
+    pub fn validate(&self, point: Point) -> Result<(), OutcomeError> {
         // Error precedence is part of the handler protocol. Check the point
         // first for continuation and combined edits, the text first for blocks
         // and context-only responses.
@@ -268,11 +301,11 @@ impl Outcome {
             | Point::UserMessage
             | Point::Stop
             | Point::ScopeEnter
-            | Point::ScopeClose => Err("only a proposed tool can be blocked or edited"),
+            | Point::ScopeClose => Err(OutcomeError::NoProposal),
         };
         let context = |text: &str| {
             if text.trim().is_empty() {
-                Err("empty hook context")
+                Err(OutcomeError::BlankContext)
             } else {
                 Ok(())
             }
@@ -280,7 +313,7 @@ impl Outcome {
         match self {
             Self::Continue {} => Ok(()),
             Self::RequireContinuation { reason } => match point {
-                Point::Stop if reason.trim().is_empty() => Err("empty continuation reason"),
+                Point::Stop if reason.trim().is_empty() => Err(OutcomeError::BlankContinuation),
                 Point::Stop => Ok(()),
                 Point::BeforeTool
                 | Point::AfterTool
@@ -288,11 +321,11 @@ impl Outcome {
                 | Point::SessionEnd
                 | Point::UserMessage
                 | Point::ScopeEnter
-                | Point::ScopeClose => Err("continuation requires a stop event"),
+                | Point::ScopeClose => Err(OutcomeError::NoStop),
             },
             Self::Block { reason } => {
                 if reason.trim().is_empty() {
-                    return Err("empty hook block reason");
+                    return Err(OutcomeError::BlankBlock);
                 }
                 proposal()
             }
@@ -304,7 +337,7 @@ impl Outcome {
             Self::AddContext { text } => {
                 context(text)?;
                 match point {
-                    Point::SessionEnd => Err("cannot add context while ending a session"),
+                    Point::SessionEnd => Err(OutcomeError::SessionEnding),
                     Point::BeforeTool
                     | Point::AfterTool
                     | Point::SessionStart
@@ -365,9 +398,11 @@ pub trait Handler: Send + Sync {
     /// Observe a single event.
     ///
     /// # Errors
-    /// Return a diagnostic on failure. Failed pre-tool handlers withhold
-    /// dispatch by default. Failures at observational points never undo the event.
-    async fn run(&self, request: &Request) -> Result<Outcome, String>;
+    /// Returns why the run failed. The engine records the error's message, so
+    /// leave credentials out of it. Return a failure of your own as
+    /// [`HandlerError::Host`]. Failed pre-tool handlers withhold dispatch by
+    /// default. Failures at observational points never undo the event.
+    async fn run(&self, request: &Request) -> Result<Outcome, HandlerError>;
 }
 
 #[derive(Clone)]
@@ -402,8 +437,6 @@ impl std::fmt::Debug for Registry {
     }
 }
 
-const INVALID_NAME: &str = "expected a unique nonempty handler name at this hook point";
-
 impl Registry {
     /// Set the maximum number of extra turns per run, shared by every
     /// stop handler. The default is one. Zero allows observation only.
@@ -431,9 +464,8 @@ impl Registry {
         point: Point,
         name: impl Into<String>,
         handler: Arc<dyn Handler>,
-    ) -> Result<(), &'static str> {
-        let name = HandlerName::new(name).map_err(|_| INVALID_NAME)?;
-        self.register_when(point, name, handler, None)
+    ) -> Result<(), RegisterError> {
+        self.register_when(point, HandlerName::new(name)?, handler, None)
     }
 
     pub(crate) fn register_when(
@@ -442,9 +474,9 @@ impl Registry {
         name: HandlerName,
         handler: Arc<dyn Handler>,
         filter: Option<crate::config::Selector>,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), RegisterError> {
         if self.matching(point).any(|(n, _)| n == &name) {
-            return Err(INVALID_NAME);
+            return Err(RegisterError::Duplicate);
         }
         self.handlers.push(Registration {
             point,

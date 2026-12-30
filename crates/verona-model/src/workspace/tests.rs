@@ -20,6 +20,15 @@ struct Evidence {
     comparisons: Cell<u32>,
     unavailable: bool,
     skipped: Option<ObjectRef>,
+    /// The model may see no path.
+    hidden: bool,
+}
+
+impl Evidence {
+    fn list(&self, paths: &[&str]) -> Option<Vec<String>> {
+        let shown = if self.hidden { &[] } else { paths };
+        (!self.unavailable).then(|| shown.iter().map(ToString::to_string).collect())
+    }
 }
 
 impl Workspace for Evidence {
@@ -36,11 +45,11 @@ impl Workspace for Evidence {
 
     fn changed_paths(&self, _: &WorkspaceRef, _: &WorkspaceRef) -> Option<Vec<String>> {
         self.comparisons.set(self.comparisons.get() + 1);
-        (!self.unavailable).then(|| vec!["src/main.rs".into(), "two\nlines".into()])
+        self.list(&["src/main.rs", "two\nlines"])
     }
 
-    fn skipped_paths(&self, _: ObjectRef) -> Option<Vec<String>> {
-        Some(vec!["large.bin".into()])
+    fn skipped_paths(&self, _: &WorkspaceRef) -> Option<Vec<String>> {
+        self.list(&["large.bin"])
     }
 }
 
@@ -254,6 +263,51 @@ fn unchanged_and_undiffable_references_take_distinct_rewind_paths() {
         s.commit_transition(plan.transition);
         assert_eq!(s.replay(), s.state);
     }
+}
+
+/// An empty list would say that something hidden changed or was skipped (#1374).
+#[test]
+fn a_notice_says_nothing_of_paths_that_the_model_may_not_see() {
+    let mut s = Session::new();
+    s.work(1);
+    let mut workspace = Evidence {
+        files: "before".into(),
+        skipped: Some(obj("skipped")),
+        ..Default::default()
+    };
+    let cp = Tracker::default().checkpoint(&mut workspace, cut(&s));
+    workspace.files = "after".into();
+    let now = workspace.capture(cp.checkpoint.defined_by).unwrap();
+    let notice = |workspace: &Evidence, now: &WorkspaceRef| {
+        let notice = cp.notice(Some(now), workspace).unwrap();
+        notice.map(|(bytes, sources)| (message(&bytes), sources))
+    };
+    let skipped = SourceRef::Object {
+        object: obj("skipped"),
+    };
+
+    workspace.hidden = true;
+    assert_eq!(notice(&workspace, &now), None);
+    // The rewind still says that drift is unknown, and not that files were
+    // skipped.
+    let mut incomparable = now.clone();
+    incomparable.kind = "another_store".into();
+    let (text, sources) = notice(&workspace, &incomparable).unwrap();
+    assert!(text.contains("drift is unknown"), "{text}");
+    assert!(!text.contains("skipped"), "{text}");
+    assert!(!sources.contains(&skipped));
+
+    workspace.unavailable = true;
+    let (text, sources) = notice(&workspace, &now).unwrap();
+    assert!(
+        text.contains("The changed paths are unavailable."),
+        "{text}"
+    );
+    assert!(
+        text.contains("The skipped paths are unavailable."),
+        "{text}"
+    );
+    assert!(sources.contains(&skipped));
 }
 
 #[test]

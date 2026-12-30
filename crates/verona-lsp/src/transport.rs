@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use async_lsp::ResponseError;
 use lsp_types::request::Request;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
@@ -55,6 +56,10 @@ pub(super) async fn read_frame(
             .split_once(':')
             .ok_or_else(|| invalid("malformed LSP header"))?;
         if key.eq_ignore_ascii_case("Content-Length") {
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "the parser's error says only that the value is not a length, as the reason does"
+            )]
             let size = value
                 .trim()
                 .parse::<usize>()
@@ -88,7 +93,7 @@ pub(super) async fn write_frames(
     writer.shutdown().await
 }
 
-type Replies = HashMap<i32, oneshot::Sender<Result<Value, ResponseError>>>;
+type Replies = HashMap<i32, oneshot::Sender<Result<Value, ClientError>>>;
 
 #[derive(Debug, Default)]
 struct Requests {
@@ -161,6 +166,10 @@ impl Connection {
     }
 
     pub(super) async fn writable(&self) -> Result<(), ClientError> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a closed channel's error says only that, and `closed` gives the reason that the connection recorded"
+        )]
         let permit = self.outgoing.reserve().await.map_err(|_| self.closed())?;
         drop(permit);
         Ok(())
@@ -178,8 +187,10 @@ impl Connection {
     }
 
     pub(super) async fn reply(&self, value: Value) -> Result<(), CloseReason> {
-        // The queue closes after a failed write, whose own error is already
-        // recorded and stays the reason.
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the queue closes after a failed write, whose own error is already recorded and stays the reason"
+        )]
         self.outgoing
             .send(value)
             .await
@@ -192,9 +203,11 @@ impl Connection {
             .and_then(|id| i32::try_from(id).ok())
             .ok_or(CloseReason::Protocol("invalid response id"))?;
         let result = match (message.get("error"), message.get("result")) {
-            (Some(error), None) => Err(serde_json::from_value(error.clone())?),
+            // A reply that is wrong fails its request and no other.
+            (Some(error), None) => Err(ResponseError::deserialize(error)
+                .map_or_else(ClientError::Json, ClientError::Response)),
             (None, Some(result)) => Ok(result.clone()),
-            _ => return Err(CloseReason::Protocol("invalid response payload")),
+            _ => Err(ClientError::Protocol("invalid response payload")),
         };
         if let Some(tx) = self
             .pending
@@ -203,6 +216,10 @@ impl Connection {
             .as_mut()
             .and_then(|p| p.replies.remove(&id))
         {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the send fails only when nobody waits for the answer any more"
+            )]
             let _ = tx.send(result);
         }
         Ok(())
@@ -243,6 +260,10 @@ impl Connection {
         message["id"] = json!(id);
         self.send(message)?;
         guard.cancel = Some(cancel);
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a timeout's error says only that it passed, and a closed channel's only that, while `closed` gives the reason that the connection recorded"
+        )]
         let response = timeout(limit, rx)
             .await
             .map_err(|_| ClientError::Timeout(R::METHOD))?
@@ -383,6 +404,10 @@ mod tests {
 
     proptest! {
         #[test]
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test awaits the writer"
+        )]
         fn framed_messages_round_trip_through_fragmented_pipes(values in prop::collection::vec(".{0,64}", 1..10)) {
             let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
             runtime.block_on(async {

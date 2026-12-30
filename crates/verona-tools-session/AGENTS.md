@@ -24,9 +24,6 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - These tools declare `ToolMeta::read_only()` with
   `ConcurrencyClass::Write`. A tool here that changes the workspace never
   declares `read_only`.
-- `verona-core` matches these tools by their `NAME` constants, so a rename
-  compiles and breaks `script_target`
-  (`crates/verona-core/src/scheduler/scripts.rs`) and other checks (#765).
 - `ask_user` returns only an option the question offers or free text it
   allows (`Question::resolve`), and cancellation wins over a pending
   answer.
@@ -36,8 +33,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- `QuestionHost::ask` takes an `OperationId`. `TARGET` is the protocol's
-  `PermissionMode`.
+- `QuestionHost::ask` takes an `OperationId`. `TARGET` is a
+  `verona_types::PermissionMode`.
 
 ## Tests
 

@@ -24,7 +24,7 @@ async fn fixture(
         .register(Point::BeforeTool, "report", Arc::new(hook))
         .unwrap();
     hooks
-        .register(Point::BeforeTool, "later", trace.clone())
+        .register(Point::BeforeTool, "later", Arc::<Trace>::clone(&trace))
         .unwrap();
     let script = Script::new().turn(call()).turn(
         Turn::new()
@@ -70,7 +70,7 @@ async fn a_real_endpoint_can_refuse_and_the_journal_matches_the_request() {
         decision
     );
     assert!(matches!(sent.event, Event::BeforeTool { call, .. }
-        if call.name == "probe" && call.arguments["label"] == "original"));
+        if call.name.as_str() == "probe" && call.arguments["label"] == "original"));
     let cold = Session::open(session.env().clone(), session.id()).unwrap();
     assert_eq!(cold.state(), session.state());
     assert_eq!(server.received_requests().await.unwrap().len(), 1);

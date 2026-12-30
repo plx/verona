@@ -5,9 +5,7 @@
 
 use serde_json::Value;
 use url::{Host, Url};
-
-/// Registered tool accepting the `url` argument.
-pub const WEB_FETCH: &str = "web_fetch";
+use verona_types::BuiltinTool;
 
 /// Parse the HTTP(S) destination checked by the permission engine. Embedded
 /// credentials are never sent, and fragments have no part in an HTTP request.
@@ -71,7 +69,7 @@ impl Pattern {
     }
 
     pub(crate) fn matches(&self, tool: &str, args: &Value) -> bool {
-        if tool != WEB_FETCH {
+        if tool != BuiltinTool::WebFetch.name() {
             return false;
         }
         let Some(name) = host(args) else {
@@ -108,7 +106,7 @@ mod tests {
             ("[::1]", "https://[0:0:0:0:0:0:0:1]/"),
         ] {
             let args = json!({"url":url,"domain":"ignored.example"});
-            assert!(pattern(domain).matches(WEB_FETCH, &args));
+            assert!(pattern(domain).matches(BuiltinTool::WebFetch.name(), &args));
             assert!(!pattern(domain).matches("other_tool", &args));
         }
         for value in [
@@ -124,7 +122,7 @@ mod tests {
 
     #[test]
     fn remembering_a_fetch_cannot_grant_an_unrelated_host() {
-        let tool = ToolInfo::new(WEB_FETCH);
+        let tool = ToolInfo::new(BuiltinTool::WebFetch.name());
         let args = json!({"url":"https://Docs.Example.org./book"});
         let matcher = Matcher::new(&RuleSet::new(), PathBases::default()).expect("matcher");
         let decision = matcher.decide(&tool, &args, PermissionMode::Default);
@@ -132,7 +130,7 @@ mod tests {
         assert_eq!(rule.args, [ArgPattern::Domain("docs.example.org".into())]);
         let rules = RuleSet::new().with(Layer::Session, rule).with(
             Layer::User,
-            Rule::deny(ToolSelector::name(WEB_FETCH))
+            Rule::deny(ToolSelector::name(BuiltinTool::WebFetch.name()))
                 .with_arg(ArgPattern::Domain("*.example.org".into())),
         );
         let matcher = Matcher::new(&rules, PathBases::default()).expect("matcher");
@@ -163,7 +161,7 @@ mod tests {
                 (format!("example.org.{label}"), false),
                 ("example.org".to_owned(), false),
             ] {
-                prop_assert_eq!(rule.matches(WEB_FETCH, &json!({"url":format!("https://{name}/")})), expected);
+                prop_assert_eq!(rule.matches(BuiltinTool::WebFetch.name(), &json!({"url":format!("https://{name}/")})), expected);
             }
         }
     }

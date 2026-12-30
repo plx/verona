@@ -18,6 +18,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Keep prompts, model output and tool input and output out of all logs.
   Use `ContentSummary` for byte and line counts.
 - Wrap every sink that `LogConfig::build_inner` creates in `Redacting`.
+- Call `init::finish` only as a process exits.
 - Keep `ScopedFilter` in `crates/verona-telemetry/src/init/scoped.rs` on
   every sink. Reject the `verona_types::CONTENT_TARGET` prefix and the
   `notify` module tree even under dynamic span directives.
@@ -35,6 +36,11 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   labels with `ModelLabels` and `OperationName::registered`.
 - Pass a checked `OtlpEndpoint` to `Exporter::otlp`
   (`crates/verona-telemetry/src/export.rs`). Keep the URL out of errors.
+  Build its client through `verona_provider::http::BlockingHttpClient` and
+  follow no redirect.
+- Log a failed export or rejected spans only as an `ExportFailure`
+  (`crates/verona-telemetry/src/export/report.rs`). Keep `internal-logs` off,
+  and never decode the collector's message.
 
 ## Types
 
@@ -43,8 +49,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - `Outcome` (`crates/verona-telemetry/src/span.rs`) is a span's outcome,
   not `verona_model::outcome::Outcome`.
 - `UsageReport` keys roles, providers and models by
-  `verona_types::{RoleId, ProviderId, ModelId}`, and projects by `String`
-  until #784.
+  `verona_types::{RoleId, ProviderId, ModelId}`, and projects by
+  `ProjectId`.
 
 ## Tests
 

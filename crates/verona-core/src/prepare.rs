@@ -12,19 +12,23 @@
 //!    item's [`RequestSourceRef`] is its entry's id ([`entry_source`]), so
 //!    the adapter's source map leads back to entries.
 //! 2. **Hooks.** [`PrepareHooks`] places cache breakpoints, given the resume
-//!    points of the open attempts, and checks that the request fits. A
-//!    request that does not fit is a preparation failure (spec 13.2).
-//!    [`CachePlacement`] places breakpoints with `verona_context::cache`, and
-//!    [`ContextFit`] measures the path with `verona_model::pressure` and
-//!    refuses a hard measurement. One [`ContextFit`] can wrap a
-//!    [`CachePlacement`], so a single hooks value does both.
+//!    points of the open attempts. [`CachePlacement`] places them with
+//!    `verona_context::cache`. After step 3 the hooks can refuse a request
+//!    that does not fit, which is a preparation failure (spec 13.2). By
+//!    default they accept every request.
 //! 3. **Lower.** The adapter's [`ProviderAdapter::lower`] produces the exact
-//!    body, a source map, and the transformations it made.
+//!    body, a source map, and the transformations it made. [`RequestCosts`]
+//!    reads there which blocks the adapter left out, so they cost nothing.
 //! 4. **Freeze.** [`prepare`] stores the body bytes, the source map, the
 //!    model configuration, and the transformations as objects, and builds
 //!    the [`InvocationInput`] that names them. Its `cache_marks` name the
 //!    entries whose breakpoints the adapter sent: a breakpoint the adapter
 //!    reports as [`Change::CacheBreakpointDropped`] is left out.
+//!
+//! The agent loop then measures the prepared request itself. Its
+//! `RequestCounter` counts the request, reusing earlier counts of the same
+//! text, and the calibrated estimate is compared with [`fit_thresholds`]. The
+//! loop handles input over the budget as spec section 10 describes.
 //!
 //! The result is a [`PreparedInvocation`]. Its only journal payload is
 //! `invocation.prepared`: a prepared request is never recorded as received
@@ -59,64 +63,103 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use verona_catalog::family::ModelFamily;
-use verona_catalog::model::{Catalog, Model as CatalogModel};
+use verona_catalog::model::Model as CatalogModel;
 use verona_content::block::{ContentBlock, DocumentBlock, MediaSource};
 use verona_content::item::Item;
 use verona_context::accounting::ModelLimits;
 use verona_context::cache::{CachePlan, CachePolicy, Placement};
 use verona_context::tool_catalog::DeferredTools;
+use verona_instructions::InstructionLoad;
 use verona_model::apply::Payload;
+use verona_model::capability::CapabilityError;
 use verona_model::entry::{CapabilityAction, ContextEntry};
 use verona_model::epoch::Epoch;
 use verona_model::id::{
-    AttemptId, EntryId, InvocationId, ObjectRef, OutcomeId, ProjectionId, RevisionId, Seq,
-    SessionId,
+    AttemptId, EntryId, EpochId, InvocationId, NoteId, ObjectRef, OutcomeId, ProjectionId,
+    RevisionId, Seq, SessionId,
 };
 use verona_model::invocation::InvocationInput;
-use verona_model::pressure::{
-    Measurement, PressureThresholds, PressureTier, ThresholdError, TokenCosts, measure,
-};
+use verona_model::pressure::{PressureThresholds, ThresholdError};
 use verona_model::refs::{EntryRef, EventRef, SourceRef};
+use verona_model::state::SessionState;
 use verona_model::tree::{Path, StackError};
 use verona_permissions::provenance::Observations;
 use verona_prompt::system::SystemPrompt;
-use verona_provider::adapter::{Capabilities, Change, LoweredRequest, ProviderAdapter};
+use verona_provider::adapter::{
+    Capabilities, Change, LoweredRequest, OmittedBlocks, ProviderAdapter,
+};
 use verona_provider::error::LowerError;
 use verona_provider::request::{
-    CanonicalRequest, OutputLimits, Preamble, PreambleSource, ReasoningControls, RequestSourceRef,
-    SystemBlock, ToolChoice, ToolDefinition, ToolSpec,
+    CanonicalRequest, OutputLimits, Preamble, PreambleSource, ReasoningControls, RequestItem,
+    RequestSourceRef, SystemBlock, ToolChoice, ToolDefinition, ToolLoad, ToolSpec,
 };
 use verona_store::objects::{ObjectError, ObjectStore};
 use verona_tokens::estimator::TokenEstimator;
 use verona_tokens::heuristic::{MESSAGE_OVERHEAD_TOKENS, REQUEST_OVERHEAD_TOKENS};
 use verona_tools::{
     registry::{RegisteredTool, ToolOrigin, ToolRegistry},
-    tool::ToolVariant,
+    tool::{NativeMode, ToolVariant},
 };
 use verona_tools_patch::selection::{EditPolicy, EditStyle};
 use verona_types::{
-    BaselineTokens, BindingNamespace, McpDescriptionId, MediaType, ModelId, ProviderId, ToolCallId,
+    BaselineTokens, BindingNamespace, BuiltinTool, McpDescriptionId, MediaType, ModelId,
+    ToolCallId, ToolName,
 };
 
+use crate::api::ApiError;
+use crate::scope_tools::{SCOPE_GUIDANCE_SOURCE, scope_guidance};
+
+pub mod commands;
 mod counts;
+mod native;
+pub use native::NativeInputError;
+pub mod packages;
 mod pdf;
+pub mod render;
+pub mod schemas;
 pub(crate) mod sequence;
+pub mod tools;
+pub mod views;
 pub(crate) use counts::RequestCounter;
 pub use sequence::MaterializedItem;
-use verona_types::error::ErrorChain;
 
 /// The request source reference for a context entry: the entry id's text
 /// form.
 #[must_use]
 pub fn entry_source(id: EntryId) -> RequestSourceRef {
-    RequestSourceRef::new(id.to_string())
+    placed_source(&id.to_string(), 0)
 }
 
 /// The entry a request source reference names, if it names one. Preamble
-/// sources name no entry. Repeated placements append an occurrence number.
+/// sources name no entry. Every placement of an entry names that entry.
 #[must_use]
 pub fn entry_of(source: &RequestSourceRef) -> Option<EntryId> {
-    source.as_str().split('#').next()?.parse().ok()
+    split_occurrence(source).0.parse().ok()
+}
+
+/// The source of the placement of `base` that `occurrence` earlier ones
+/// precede: `<base>` for the first and `<base>#<occurrence>` after it.
+///
+/// `base` names an entry or a note by its id, so it contains no `#`. Frozen
+/// requests and source maps record this text, so its form stays as it is.
+fn placed_source(base: &str, occurrence: usize) -> RequestSourceRef {
+    if occurrence == 0 {
+        base.into()
+    } else {
+        format!("{base}#{occurrence}").into()
+    }
+}
+
+/// The base and occurrence that [`placed_source`] wrote. Any other text,
+/// including every preamble source, is a base of its own with occurrence 0.
+fn split_occurrence(source: &RequestSourceRef) -> (&str, usize) {
+    let text = source.as_str();
+    text.split_once('#')
+        .and_then(|(base, occurrence)| Some((base, occurrence.parse().ok()?)))
+        .filter(|&(base, occurrence)| {
+            source.as_preamble().is_none() && placed_source(base, occurrence) == *source
+        })
+        .unwrap_or((text, 0))
 }
 
 /// The preamble of an epoch, in request form: system blocks, then tool
@@ -133,6 +176,14 @@ pub struct RequestPreamble {
     /// Alternative presentations snapshotted under each qualified tool name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     variants: BTreeMap<String, BTreeMap<ModelFamily, ToolVariant>>,
+    // The canonical input stays on the registered definition. Only its
+    // projection reaches a provider, after selecting an active tool (#1582).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    native_inputs: BTreeMap<String, native::NativeInput>,
+    // Refuse incomplete host assembly before a canonical schema reaches
+    // a provider. Complete epochs and all older epochs omit this field.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    unbound_modes: BTreeSet<String>,
     /// Named immutable manuals advertised at this epoch's start.
     #[serde(
         default,
@@ -149,6 +200,10 @@ pub struct RequestPreamble {
     /// only the corresponding metadata block in the base preamble.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) skill_catalog_ref: Option<ObjectRef>,
+    /// Immutable host package index for this epoch. Its objects never
+    /// become provider content simply by being registered (#1580).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) package_index_ref: Option<ObjectRef>,
     /// Snapshotted outside the provider-visible base preamble (#246).
     #[serde(default, skip_serializing_if = "DeferredTools::is_empty")]
     deferred_tools: DeferredTools,
@@ -160,6 +215,11 @@ pub struct RequestPreamble {
     // provider content (§4.5). This affects display only, never permission.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) label_tool_results: bool,
+    /// The load whose text a system block holds. It is not part of the stored
+    /// preamble. A session that starts with this preamble records it as a
+    /// snapshot of its own (#797).
+    #[serde(skip)]
+    pub(crate) instructions: Option<std::sync::Arc<InstructionLoad>>,
 }
 
 impl Default for RequestPreamble {
@@ -173,13 +233,17 @@ impl From<Preamble> for RequestPreamble {
         Self {
             base,
             variants: BTreeMap::new(),
+            native_inputs: BTreeMap::new(),
+            unbound_modes: BTreeSet::new(),
             capability_index: verona_model::capability::Index::default(),
             editing: None,
             web_search: None,
             skill_catalog_ref: None,
+            package_index_ref: None,
             deferred_tools: DeferredTools::default(),
             mcp_descriptions: BTreeMap::new(),
             label_tool_results: true,
+            instructions: None,
         }
     }
 }
@@ -220,19 +284,27 @@ impl RequestPreamble {
             })
             .collect();
         let mut variants = BTreeMap::new();
-        let (definitions, deferred_tools) = if let Some(defer) = defer {
+        let unbound_modes = tools
+            .iter()
+            .filter(|tool| tool.native_mode().is_some())
+            .map(|tool| tool.name().to_owned())
+            .collect();
+        let required = |tool: &RegisteredTool| tool.native_mode().is_some_and(NativeMode::deferred);
+        let (definitions, deferred_tools) = if defer.is_some() || tools.iter().any(required) {
             system.push(SystemBlock::new(
                 DeferredTools::INDEX_SOURCE,
                 DeferredTools::INDEX,
             ));
-            DeferredTools::select(tools, defer)
+            DeferredTools::select(tools, |tool| {
+                required(tool) || defer.is_some_and(|choose| choose(tool))
+            })
         } else {
             (tools.definitions(), DeferredTools::default())
         };
-        let editing = ["edit", "apply_patch"]
+        let editing = [BuiltinTool::Edit.name(), BuiltinTool::ApplyPatch.name()]
             .iter()
             .all(|name| {
-                definitions.iter().any(|tool| tool.name == *name)
+                definitions.iter().any(|tool| tool.name.as_str() == *name)
                     && tools
                         .get(name)
                         .is_some_and(|t| t.origin() == &ToolOrigin::Builtin)
@@ -243,26 +315,44 @@ impl RequestPreamble {
             .into_iter()
             .map(|tool| {
                 if let Some(id) = tool.mcp_description_id {
-                    mcp_descriptions.insert(tool.name.clone(), id);
+                    mcp_descriptions.insert(tool.name.to_string(), id);
                 }
                 if !tool.variants.is_empty() {
-                    variants.insert(tool.name.clone(), tool.variants);
+                    variants.insert(tool.name.to_string(), tool.variants);
                 }
-                let source = RequestSourceRef::preamble(PreambleSource::Tool(&tool.name));
+                let source = RequestSourceRef::preamble(PreambleSource::Tool(tool.name.as_str()));
                 ToolDefinition::function(source, tool.name, tool.description, tool.input_schema)
             })
             .collect();
         Self {
             base: Preamble { system, tools },
             variants,
+            native_inputs: BTreeMap::new(),
+            unbound_modes,
             capability_index: verona_model::capability::Index::default(),
             editing,
             web_search: None,
             skill_catalog_ref: None,
+            package_index_ref: None,
             deferred_tools,
             mcp_descriptions,
             label_tool_results: true,
+            instructions: None,
         }
+    }
+
+    /// Adds the instruction files that a session starts with, as a system
+    /// block. A session that starts with this preamble records the load, so
+    /// that it loads none of these files again when a tool reaches them
+    /// ([`SchedulerConfig::instructions`](crate::scheduler::SchedulerConfig::instructions)).
+    pub fn set_instructions(&mut self, load: std::sync::Arc<InstructionLoad>) {
+        if !load.snapshot.text.is_empty() {
+            self.push_system(SystemBlock::new(
+                PreambleSource::Block("project-instructions"),
+                load.snapshot.text.clone(),
+            ));
+        }
+        self.instructions = Some(load);
     }
 
     /// The editing interface that the epoch's policy selects for `model`.
@@ -271,8 +361,9 @@ impl RequestPreamble {
         Some(self.editing.as_ref()?.select(model.as_str()))
     }
 
-    /// Lower only the presentations declared in this frozen epoch. A tool keeps
-    /// its registered name, source identity and position for every family.
+    /// Lower only the presentations declared in this frozen epoch. A mode
+    /// uses its recorded provider spelling. Model variants keep the same
+    /// tool name, source identity and position across families.
     fn for_model(
         &self,
         model: &ModelId,
@@ -284,6 +375,15 @@ impl RequestPreamble {
         }
         let mut selected = BTreeMap::new();
         for tool in &mut preamble.tools {
+            if let ToolSpec::Function {
+                name, input_schema, ..
+            } = &mut tool.spec
+                && let Some(projected) = self.native_projection(name)
+            {
+                input_schema.clone_from(&projected.schema);
+                self.project_name(name);
+                continue;
+            }
             if let ToolSpec::Function {
                 name,
                 description,
@@ -299,6 +399,7 @@ impl RequestPreamble {
                 selected.insert(name.clone(), variant.map(|(key, _)| key.clone()));
             }
         }
+        self.mode_cues(&mut preamble);
         (preamble, selected)
     }
 
@@ -315,19 +416,36 @@ impl RequestPreamble {
 
     /// Retains the base definitions and family-specific presentations of the allowed tools.
     pub(crate) fn retain_tools(&mut self, allows: impl Fn(&str) -> bool) {
-        if !allows(verona_tools_web::search::WEB_SEARCH) {
+        if !allows(BuiltinTool::WebSearch.name()) {
             self.web_search = None;
         }
         self.base.tools.retain(|tool| allows(tool.spec.name()));
         self.variants.retain(|name, _| allows(name));
+        self.native_inputs.retain(|name, _| allows(name));
+        self.unbound_modes.retain(|name| allows(name));
         self.mcp_descriptions.retain(|name, _| allows(name));
         self.deferred_tools.retain(allows);
-        if !["edit", "apply_patch"]
+        if ![BuiltinTool::Edit.name(), BuiltinTool::ApplyPatch.name()]
             .iter()
             .all(|name| self.tool_names().any(|n| n == *name))
         {
             self.editing = None;
         }
+    }
+
+    /// Removes what the engine's own system blocks say about tools that the
+    /// preamble does not declare (#1330).
+    pub(crate) fn retain_guidance(&mut self) {
+        let Preamble { system, tools } = &mut self.base;
+        let declared = |name: &str| tools.iter().any(|tool| tool.spec.name() == name);
+        system.retain_mut(|block| match block.source.as_preamble() {
+            Some(DeferredTools::INDEX_SOURCE) => declared(BuiltinTool::ToolSearch.name()),
+            Some(SCOPE_GUIDANCE_SOURCE) => {
+                block.text = scope_guidance(declared);
+                !block.text.is_empty()
+            }
+            _ => true,
+        });
     }
 
     // Editor sources arrive after the host assembled its preamble. Preserve
@@ -352,7 +470,7 @@ impl RequestPreamble {
             self.deferred_tools
                 .definitions()
                 .iter()
-                .map(|tool| tool.name.clone()),
+                .map(|tool| tool.name.to_string()),
         );
         (_, self.deferred_tools) = DeferredTools::select(tools, |tool| names.contains(tool.name()));
     }
@@ -361,6 +479,14 @@ impl RequestPreamble {
     #[must_use]
     pub const fn deferred_tools(&self) -> &DeferredTools {
         &self.deferred_tools
+    }
+
+    /// A load is active only for the same frozen definition. Check the
+    /// original before substituting a projection for model input.
+    pub(crate) fn matches_load(&self, load: &ToolLoad) -> bool {
+        self.deferred_tools.get(&load.name).is_some_and(|tool| {
+            tool.input_schema == load.input_schema && tool.description == load.description
+        })
     }
 
     pub(crate) fn mcp_description_id(&self, name: &str) -> Option<McpDescriptionId> {
@@ -556,9 +682,141 @@ pub enum ResultLowering {
 }
 
 /// Why an entry could not be materialized.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{0}")]
-pub struct MaterializeError(pub String);
+///
+/// A scope tool's refusal shows this error with its causes to the model, and
+/// the journal stores the refusal. So a changed message, or a message on a
+/// transparent variant, changes what both get. Write the error as text with
+/// [`ErrorChain`](verona_types::error::ErrorChain), because `Display` leaves
+/// out the causes.
+#[derive(Debug, thiserror::Error)]
+pub enum MaterializeError {
+    /// An object could not be read.
+    #[error(transparent)]
+    Store(#[from] ObjectError),
+    /// An object is not the JSON of an item or a capability.
+    #[error(transparent)]
+    Decode(#[from] serde_json::Error),
+    /// A capability's manual is invalid.
+    #[error(transparent)]
+    Capability(#[from] CapabilityError),
+    /// The scope markers on the path of a covered attempt derive no stack.
+    #[error(transparent)]
+    Stack(#[from] StackError),
+    /// An archived entry that a trace selects could not be materialized.
+    #[error("trace entry {entry}")]
+    TraceEntry {
+        /// The archived entry.
+        entry: EntryId,
+        /// Why.
+        source: Box<MaterializeError>,
+    },
+    /// A note that a trace states as a fact could not be read.
+    #[error("trace note {note}")]
+    TraceNote {
+        /// The note.
+        note: NoteId,
+        /// Why.
+        source: Box<ApiError>,
+    },
+    /// The materializer has no session state to find the result in.
+    #[error("scope results require session state")]
+    NoState,
+    /// No closure of the attempt has the outcome that the entry names.
+    #[error("missing matching closure for {0}")]
+    MissingClosure(AttemptId),
+    /// The session has no such outcome.
+    #[error("missing outcome {0}")]
+    MissingOutcome(OutcomeId),
+    /// The outcome is not the one that the entry names, or it is another
+    /// attempt's.
+    #[error("scope result belongs to a different outcome or attempt")]
+    ForeignOutcome,
+    /// The outcome does not have the selected projection.
+    #[error("outcome {outcome} has no projection {projection}")]
+    MissingProjection {
+        /// The outcome.
+        outcome: OutcomeId,
+        /// The projection that the entry selects.
+        projection: ProjectionId,
+    },
+    /// The projection selects entries, states facts or leaves something out,
+    /// and has no rendering that shows it.
+    #[error("projection {0} requires a trace rendering")]
+    NoRendering(ProjectionId),
+    /// The projection's rendering has a role or a block that a result cannot
+    /// have.
+    #[error("projection {0} must render user text, images or documents")]
+    UnsupportedRendering(ProjectionId),
+    /// The session has no such attempt.
+    #[error("missing attempt {0}")]
+    MissingAttempt(AttemptId),
+    /// No entry tree has the attempt's opening marker.
+    #[error("missing opening tree for {0}")]
+    MissingOpeningTree(AttemptId),
+    /// The attempt's opening marker is not in its entry tree.
+    #[error("missing opening marker for {0}")]
+    MissingOpeningMarker(AttemptId),
+    /// The revision that started the attempt is missing.
+    #[error("missing opening revision for {0}")]
+    MissingOpeningRevision(AttemptId),
+    /// The path before an opening marker is broken.
+    #[error("missing opening prefix")]
+    MissingOpeningPrefix,
+    /// A tool call opened the attempt, and no acknowledgment follows its
+    /// marker.
+    #[error("missing opening acknowledgment for {0}")]
+    MissingAcknowledgment(AttemptId),
+    /// The attempt's opening acknowledgment answers a call that is not in its
+    /// protocol group.
+    #[error("opening acknowledgment for {0} answers an unknown call")]
+    UnknownCall(AttemptId),
+    /// The entry tree that a trace selects from is missing.
+    #[error("missing archive tree")]
+    MissingArchiveTree,
+    /// The session does not have a note that a trace states as a fact.
+    #[error("missing trace note {0}")]
+    MissingTraceNote(NoteId),
+    /// The attempt is missing, or the path that it covers does not open it.
+    #[error("missing covered attempt {0}")]
+    MissingCoveredAttempt(AttemptId),
+    /// The attempt has no closure, or no revision comes before it.
+    #[error("missing covered revision for {0}")]
+    MissingCoveredRevision(AttemptId),
+    /// The path that the attempt covers is missing or is in another tree.
+    #[error("missing covered path for {0}")]
+    MissingCoveredPath(AttemptId),
+    /// The attempt's region does not start on the path that it covers.
+    #[error("missing covered region for {0}")]
+    MissingCoveredRegion(AttemptId),
+    /// A trace selects an entry of another region or session, or repeats an
+    /// entry or takes one out of order.
+    #[error("entry {entry} is outside the ordered trace region for {attempt}")]
+    OutsideTrace {
+        /// The selected entry.
+        entry: EntryId,
+        /// The attempt that the trace stands for.
+        attempt: AttemptId,
+    },
+    /// A selected entry is not in the tree that the trace selects from.
+    #[error("entry {0} is not in the entry tree")]
+    MissingEntry(EntryId),
+    /// A trace's cached rendering has a role or a block that a result cannot
+    /// have.
+    #[error("cached trace must contain user text, images or documents")]
+    UnsupportedCachedTrace,
+    /// The provider would refuse the selected calls, and the trace has no
+    /// cached rendering to show instead.
+    #[error("selected trace has an incomplete tool round and no cached rendering")]
+    IncompleteTrace,
+    /// An earlier item has the id of a selected call, and the trace has no
+    /// cached rendering to show instead.
+    #[error("selected trace repeats an earlier tool call id and has no cached rendering")]
+    RepeatedCall,
+    /// Another implementation of [`Materialize`] failed for a reason of its
+    /// own.
+    #[error(transparent)]
+    Host(Box<dyn std::error::Error + Send + Sync>),
+}
 
 /// Turns entries into request items: the `materialize` step of spec 13.2.
 ///
@@ -615,10 +873,35 @@ pub trait Materialize {
         entry: &ContextEntry,
         action: CapabilityAction,
         reference: &ObjectRef,
-    ) -> Result<Option<verona_provider::request::RequestItem>, MaterializeError> {
+    ) -> Result<Option<RequestItem>, MaterializeError> {
         Ok(self
             .capability(entry, action, reference)?
-            .map(|item| verona_provider::request::RequestItem::new(entry_source(entry.id()), item)))
+            .map(|item| RequestItem::new(entry_source(entry.id()), item)))
+    }
+
+    /// The displayed item and the identity of its text. Plain consultation
+    /// can share text with a skill without sharing its activation.
+    ///
+    /// # Errors
+    /// When the capability cannot be read.
+    fn capability_placement(
+        &self,
+        entry: &ContextEntry,
+        action: CapabilityAction,
+        reference: &ObjectRef,
+    ) -> Result<Option<(RequestItem, ObjectRef)>, MaterializeError> {
+        Ok(self
+            .capability_item(entry, action, reference)?
+            .map(|item| (item, *reference)))
+    }
+
+    /// Complete placements in the last conversation request. Without a
+    /// delivery record a new command must prefer its own placement.
+    ///
+    /// # Errors
+    /// When a recorded request cannot be read.
+    fn delivered_manuals(&self, _epoch: EpochId) -> Result<BTreeSet<EntryId>, MaterializeError> {
+        Ok(BTreeSet::new())
     }
 }
 
@@ -631,10 +914,8 @@ pub fn load_item(
     store: &dyn ObjectStore,
     content_ref: &ObjectRef,
 ) -> Result<Item, MaterializeError> {
-    let object = store
-        .get(content_ref.as_digest())
-        .map_err(|error| MaterializeError(ErrorChain::new(&error).to_string()))?;
-    serde_json::from_slice(&object.bytes).map_err(|error| MaterializeError(error.to_string()))
+    let object = store.get(content_ref.as_digest())?;
+    Ok(serde_json::from_slice(&object.bytes)?)
 }
 
 /// The request fails the fit check (spec 13.2, section 10).
@@ -643,26 +924,22 @@ pub fn load_item(
 pub struct FitFailure {
     /// Why the request does not fit.
     pub reason: String,
-    /// The measurement that failed, when the check measured the path. Its
-    /// tier is [`PressureTier::Hard`].
-    pub measurement: Option<Measurement>,
 }
 
 impl FitFailure {
-    /// A failure with a reason and no measurement.
+    /// A failure with a reason.
     #[must_use]
     pub fn new(reason: impl Into<String>) -> Self {
         Self {
             reason: reason.into(),
-            measurement: None,
         }
     }
 }
 
-/// Hooks run on the built request before it is lowered.
+/// Hooks run on the built request, before and after it is lowered.
 ///
-/// Cache placement (#99) and the fit check (#98) plug in here. The defaults
-/// place no breakpoints and accept every request.
+/// Cache placement (#99) plugs in here, and a host can add a fit check. The
+/// defaults place no breakpoints and accept every request.
 pub trait PrepareHooks {
     /// Places cache breakpoints on `request`.
     ///
@@ -680,8 +957,10 @@ pub trait PrepareHooks {
 
     /// Checks that `request`, built from `path`, fits the model.
     ///
-    /// Runs after [`place_cache_breakpoints`](Self::place_cache_breakpoints)
-    /// and before the request is lowered.
+    /// Runs once the adapter has lowered `request`, and before anything is
+    /// stored. `lowered` is what would be stored. It says what the adapter
+    /// left out ([`LoweredRequest::omitted_blocks`]) and what preparation
+    /// converted.
     ///
     /// # Errors
     ///
@@ -690,9 +969,10 @@ pub trait PrepareHooks {
         &self,
         path: &Path,
         request: &CanonicalRequest,
+        lowered: &LoweredRequest,
         capabilities: &Capabilities,
     ) -> Result<(), FitFailure> {
-        let _ = (path, request, capabilities);
+        let _ = (path, request, lowered, capabilities);
         Ok(())
     }
 }
@@ -775,29 +1055,38 @@ impl PrepareHooks for CachePlacement<'_> {
 /// size of one large image; a long PDF can cost more.
 pub const MEDIA_TOKENS: BaselineTokens = BaselineTokens::new(1_600);
 
-/// The share of the budget, in percent, at which [`ContextFit`] starts the
-/// soft tier unless told otherwise.
+/// The share of the budget, in percent, at which the engine starts the soft
+/// tier. It passes this to [`fit_thresholds`].
 pub const DEFAULT_SOFT_PERCENT: u8 = 80;
 
 /// The token costs of the entries of one built request, counted with a
-/// [`TokenEstimator`]: the [`TokenCosts`] that [`ContextFit`] measures with.
-/// Every cost is a baseline count.
+/// [`TokenEstimator`]. The agent loop calibrates their total
+/// ([`Self::total_tokens`]) and compares it with the budget. Every cost is a
+/// baseline count.
 ///
 /// Each item is charged to the entry its source names ([`entry_of`]), plus
-/// [`MESSAGE_OVERHEAD_TOKENS`] for its role and message framing. The
-/// preamble, [`REQUEST_OVERHEAD_TOKENS`] for the request's own framing, and
-/// any item that names no entry are fixed tokens. Text is
-/// counted as the model reads it: block text, tool names, and the JSON of
-/// tool arguments and schemas. What text counting cannot see costs
-/// [`MEDIA_TOKENS`]. Provider-bound blocks are counted even on copies, where
-/// the adapter will omit them, so the estimate errs high.
+/// [`MESSAGE_OVERHEAD_TOKENS`] for its role and message framing. A note that a
+/// trace states names no entry and follows the trace's own last item, so an
+/// item without an entry is charged to the entry before it. The preamble,
+/// [`REQUEST_OVERHEAD_TOKENS`] for the request's own framing, and any item that
+/// has no entry before it either are fixed tokens. Text is counted as the
+/// model reads it: block text, tool names, and the JSON of tool arguments and
+/// schemas. What text counting cannot see costs [`MEDIA_TOKENS`].
+///
+/// A block that the adapter left out costs nothing. The [`OmittedBlocks`] of
+/// the lowered request say which blocks those are, such as another provider's
+/// search results or bound blocks on a copy. A block that the adapter sent
+/// without some part of it counts in full, so the estimate errs high.
 ///
 /// It counts the built request rather than the stored content objects, so
 /// scope results and capabilities are charged as they are materialized.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RequestCosts {
     entries: BTreeMap<EntryId, BaselineTokens>,
-    fixed: BaselineTokens,
+    /// Items that are charged to no entry.
+    other: BaselineTokens,
+    /// The preamble and the request's own framing.
+    preamble: BaselineTokens,
 }
 
 impl RequestCosts {
@@ -809,29 +1098,66 @@ impl RequestCosts {
         self.entries
             .values()
             .copied()
-            .fold(self.fixed, BaselineTokens::saturating_add)
+            .fold(self.fixed(), BaselineTokens::saturating_add)
+    }
+
+    /// The part of the total that an earlier request with the same preamble
+    /// held too: the preamble, the framing and the entries that `held` accepts.
+    /// An item that is charged to no entry counts as new.
+    pub(crate) fn kept_tokens(&self, mut held: impl FnMut(EntryId) -> bool) -> BaselineTokens {
+        self.entries
+            .iter()
+            .filter(|(entry, _)| held(**entry))
+            .map(|(_, tokens)| *tokens)
+            .fold(self.preamble, BaselineTokens::saturating_add)
+    }
+
+    fn fixed(&self) -> BaselineTokens {
+        self.preamble.saturating_add(self.other)
     }
 
     /// Estimates one materialized item's baseline token cost including
-    /// message framing. Shared by preparation and the offline context
-    /// inspector.
+    /// message framing, with every block it holds. For an item of a request
+    /// that an adapter lowered, use [`Self::sent_tokens`].
     #[must_use]
     pub fn item_tokens(item: &Item, estimator: &dyn TokenEstimator) -> BaselineTokens {
-        item.content
-            .iter()
-            .map(|block| block_tokens(block, estimator))
-            .fold(
-                BaselineTokens::new(MESSAGE_OVERHEAD_TOKENS),
-                BaselineTokens::saturating_add,
-            )
+        message_tokens(&item.content, estimator)
     }
 
-    /// Counts `request` with `estimator`.
+    /// Estimates what one item of a lowered request costs: its message framing
+    /// and the blocks that are not in `omitted`. An item that has no block
+    /// left sends no message, so it costs nothing. Shared by preparation and
+    /// the offline context inspector.
     #[must_use]
-    pub fn count(request: &CanonicalRequest, estimator: &dyn TokenEstimator) -> Self {
+    pub fn sent_tokens(
+        item: &RequestItem,
+        omitted: &OmittedBlocks,
+        estimator: &dyn TokenEstimator,
+    ) -> BaselineTokens {
+        let content = item.item.content.iter();
+        let sent: Vec<_> = content
+            .enumerate()
+            .filter(|(position, _)| !omitted.contains(&item.source, *position))
+            .map(|(_, block)| block)
+            .collect();
+        if sent.is_empty() {
+            return BaselineTokens::ZERO;
+        }
+        message_tokens(sent, estimator)
+    }
+
+    /// Counts `request` with `estimator`, without the blocks in `omitted`,
+    /// which an adapter reports when it lowers the request
+    /// ([`LoweredRequest::omitted_blocks`]).
+    #[must_use]
+    pub fn count(
+        request: &CanonicalRequest,
+        omitted: &OmittedBlocks,
+        estimator: &dyn TokenEstimator,
+    ) -> Self {
         let text = |text: &str| estimator.count_text(text).tokens;
         let json = |value: &Value| text(&value.to_string());
-        let mut fixed = request
+        let mut preamble = request
             .preamble
             .system
             .iter()
@@ -851,40 +1177,41 @@ impl RequestCosts {
                     .saturating_add(json(input_schema)),
                 ToolSpec::Native { definition, .. } => json(definition),
             };
-            fixed = fixed.saturating_add(tokens);
+            preamble = preamble.saturating_add(tokens);
         }
+        let mut other = BaselineTokens::ZERO;
         let mut entries: BTreeMap<EntryId, BaselineTokens> = BTreeMap::new();
+        let mut charged = None;
         for item in &request.items {
-            let tokens = Self::item_tokens(&item.item, estimator);
-            match entry_of(&item.source) {
+            let tokens = Self::sent_tokens(item, omitted, estimator);
+            charged = entry_of(&item.source).or(charged);
+            match charged {
                 Some(entry) => {
                     let total = entries.entry(entry).or_default();
                     *total = total.saturating_add(tokens);
                 }
-                None => fixed = fixed.saturating_add(tokens),
+                None => other = other.saturating_add(tokens),
             }
         }
-        Self { entries, fixed }
+        Self {
+            entries,
+            other,
+            preamble,
+        }
     }
 }
 
-/// Hands the costs to [`verona_model::pressure`], whose thresholds are in
-/// billed tokens. Each baseline count is taken as billed without
-/// calibration ([`BaselineTokens::as_uncalibrated_billed`]), so a
-/// measurement made with these costs is not calibrated.
-impl TokenCosts for RequestCosts {
-    fn entry_tokens(&self, entry: &ContextEntry) -> u64 {
-        self.entries
-            .get(&entry.id())
-            .copied()
-            .unwrap_or(BaselineTokens::ZERO)
-            .as_uncalibrated_billed()
-            .get()
-    }
-
-    fn fixed_tokens(&self) -> u64 {
-        self.fixed.as_uncalibrated_billed().get()
-    }
+fn message_tokens<'a>(
+    content: impl IntoIterator<Item = &'a ContentBlock>,
+    estimator: &dyn TokenEstimator,
+) -> BaselineTokens {
+    content
+        .into_iter()
+        .map(|block| block_tokens(block, estimator))
+        .fold(
+            BaselineTokens::new(MESSAGE_OVERHEAD_TOKENS),
+            BaselineTokens::saturating_add,
+        )
 }
 
 fn block_tokens(block: &ContentBlock, estimator: &dyn TokenEstimator) -> BaselineTokens {
@@ -897,7 +1224,9 @@ fn block_tokens(block: &ContentBlock, estimator: &dyn TokenEstimator) -> Baselin
             .iter()
             .map(|summary| text(summary))
             .fold(text(&block.text), BaselineTokens::saturating_add),
-        ContentBlock::ToolCall(call) => text(&call.name).saturating_add(json(&call.arguments)),
+        ContentBlock::ToolCall(call) => {
+            text(call.name.as_str()).saturating_add(json(&call.arguments))
+        }
         ContentBlock::ToolResult(result) => result
             .content
             .iter()
@@ -905,7 +1234,9 @@ fn block_tokens(block: &ContentBlock, estimator: &dyn TokenEstimator) -> Baselin
             .sum(),
         ContentBlock::Image(_) => MEDIA_TOKENS,
         ContentBlock::Document(document) => document_tokens(document, estimator),
-        ContentBlock::ServerToolCall(call) => text(&call.name).saturating_add(json(&call.input)),
+        ContentBlock::ServerToolCall(call) => {
+            text(call.name.as_str()).saturating_add(json(&call.input))
+        }
         ContentBlock::ServerToolResult(result) => json(&result.content),
         ContentBlock::Opaque(block) => json(&block.raw),
     }
@@ -947,176 +1278,6 @@ pub fn fit_thresholds(
     ModelLimits::of(model).thresholds(reserve, soft_percent)
 }
 
-/// Where [`ContextFit`] takes its thresholds from.
-#[derive(Debug, Clone)]
-enum ThresholdSource<'a> {
-    Fixed(PressureThresholds),
-    Catalog {
-        catalog: &'a Catalog,
-        provider: ProviderId,
-        soft_percent: u8,
-    },
-}
-
-/// Hooks that check the request fits with [`verona_model::pressure`] (#98).
-///
-/// The check measures the live path with [`RequestCosts`], counted by a
-/// [`TokenEstimator`], against [`PressureThresholds`] that are either given
-/// or derived from the model catalog with [`fit_thresholds`]. Its
-/// measurement is not calibrated: the baseline costs are taken as billed
-/// tokens ([`BaselineTokens::as_uncalibrated_billed`]), with no observed
-/// overhead. The agent loop measures a calibrated `InputEstimate` instead. A
-/// [`PressureTier::Hard`] measurement fails preparation with a
-/// [`FitFailure`] that carries it, so nothing is stored or sent (spec 10.1,
-/// 13.2). A soft measurement prepares; acting on it is the caller's.
-///
-/// Thresholds come from the catalog entry for the request's model under the
-/// configured provider. A model the catalog does not list has no known
-/// window, so the check passes and records no measurement.
-///
-/// Repeated checks reuse token counts by text digest and tokenizer family.
-/// The cache is bounded and belongs to this checker. Each check still
-/// measures the current request and applies the current model's budget.
-///
-/// Cache placement is delegated to the wrapped hooks: wrap a
-/// [`CachePlacement`] with [`ContextFit::with_placement`] so one hooks value
-/// does both. The wrapped hooks' own fit check runs after this one.
-#[derive(Debug)]
-pub struct ContextFit<'a, H = NoHooks> {
-    estimator: &'a dyn TokenEstimator,
-    counts: RequestCounter,
-    thresholds: ThresholdSource<'a>,
-    inner: H,
-    measurement: RefCell<Option<Measurement>>,
-}
-
-impl<'a> ContextFit<'a> {
-    /// A fit check with fixed thresholds.
-    #[must_use]
-    pub fn new(estimator: &'a dyn TokenEstimator, thresholds: PressureThresholds) -> Self {
-        Self {
-            estimator,
-            counts: RequestCounter::default(),
-            thresholds: ThresholdSource::Fixed(thresholds),
-            inner: NoHooks,
-            measurement: RefCell::new(None),
-        }
-    }
-
-    /// A fit check whose thresholds come from `catalog`'s entry for the
-    /// request's model under `provider`, with the soft tier at
-    /// [`DEFAULT_SOFT_PERCENT`] of the budget.
-    #[must_use]
-    pub fn from_catalog(
-        estimator: &'a dyn TokenEstimator,
-        catalog: &'a Catalog,
-        provider: impl Into<ProviderId>,
-    ) -> Self {
-        Self {
-            estimator,
-            counts: RequestCounter::default(),
-            thresholds: ThresholdSource::Catalog {
-                catalog,
-                provider: provider.into(),
-                soft_percent: DEFAULT_SOFT_PERCENT,
-            },
-            inner: NoHooks,
-            measurement: RefCell::new(None),
-        }
-    }
-}
-
-impl<'a, H> ContextFit<'a, H> {
-    /// Wraps `inner`, which places cache breakpoints and may add its own
-    /// fit check.
-    #[must_use]
-    pub fn with_placement<I: PrepareHooks>(self, inner: I) -> ContextFit<'a, I> {
-        ContextFit {
-            estimator: self.estimator,
-            counts: self.counts,
-            thresholds: self.thresholds,
-            inner,
-            measurement: self.measurement,
-        }
-    }
-
-    /// The last measurement, once preparation has run the check: what
-    /// `context.pressure_measured` records. `None` when the model's
-    /// thresholds were unknown.
-    #[must_use]
-    pub fn measurement(&self) -> Option<Measurement> {
-        *self.measurement.borrow()
-    }
-
-    /// The wrapped hooks, such as a [`CachePlacement`] whose plan the next
-    /// turn needs.
-    #[must_use]
-    pub fn into_inner(self) -> H {
-        self.inner
-    }
-
-    fn thresholds(&self, request: &CanonicalRequest) -> Option<PressureThresholds> {
-        match &self.thresholds {
-            ThresholdSource::Fixed(thresholds) => Some(*thresholds),
-            ThresholdSource::Catalog {
-                catalog,
-                provider,
-                soft_percent,
-            } => catalog
-                .get(provider, &request.model)
-                .and_then(|model| fit_thresholds(model, &request.output, *soft_percent).ok()),
-        }
-    }
-}
-
-impl<H: PrepareHooks> PrepareHooks for ContextFit<'_, H> {
-    fn place_cache_breakpoints(
-        &self,
-        request: &mut CanonicalRequest,
-        resume_points: &[usize],
-        capabilities: &Capabilities,
-    ) {
-        self.inner
-            .place_cache_breakpoints(request, resume_points, capabilities);
-    }
-
-    fn check_fit(
-        &self,
-        path: &Path,
-        request: &CanonicalRequest,
-        capabilities: &Capabilities,
-    ) -> Result<(), FitFailure> {
-        let measured = self.thresholds(request).map(|thresholds| {
-            let mut costs = self.counts.measure(request, self.estimator);
-            // Archived trace sources can be outside the live path. Their
-            // bytes are still in the request and must count against its budget.
-            let live: BTreeSet<_> = path.iter_rev().map(ContextEntry::id).collect();
-            costs.entries.retain(|source, tokens| {
-                if live.contains(source) {
-                    true
-                } else {
-                    costs.fixed = costs.fixed.saturating_add(*tokens);
-                    false
-                }
-            });
-            measure(path, &costs, thresholds)
-        });
-        *self.measurement.borrow_mut() = measured;
-        if let Some(measured) = measured
-            && measured.tier == PressureTier::Hard
-        {
-            return Err(FitFailure {
-                reason: format!(
-                    "an estimated {} tokens is over the budget of {} for {}",
-                    measured.estimated_tokens, measured.budget_tokens, request.model
-                ),
-                measurement: Some(measured),
-            });
-        }
-        self.inner.check_fit(path, request, capabilities)
-    }
-}
-
 /// Why an invocation could not be prepared. Nothing was sent.
 #[derive(Debug, thiserror::Error)]
 pub enum PrepareError {
@@ -1124,9 +1285,9 @@ pub enum PrepareError {
     #[error("the path is in epoch {path}, not {epoch}")]
     ForeignPath {
         /// The path's epoch.
-        path: verona_model::id::EpochId,
+        path: EpochId,
         /// The epoch being prepared for.
-        epoch: verona_model::id::EpochId,
+        epoch: EpochId,
     },
     /// The preamble is not the one the epoch recorded.
     #[error("the preamble is {actual}, but the epoch recorded {expected}")]
@@ -1136,6 +1297,12 @@ pub enum PrepareError {
         /// The given preamble's reference.
         actual: ObjectRef,
     },
+    /// A native mode is unbound or two callables share one provider name.
+    #[error("native mode bindings are incomplete or ambiguous")]
+    ModeBinding,
+    /// Projecting this load would replace a different recorded definition.
+    #[error("the native tool load does not match the epoch")]
+    NativeLoad,
     /// The path's attempt stack cannot be derived.
     #[error("the path's attempt stack is invalid")]
     Stack(#[from] StackError),
@@ -1251,13 +1418,25 @@ impl RequestView<'_> {
             report_notices(request, &mut conversions);
         }
         hooks.place_cache_breakpoints(request, &built.resume_points, &capabilities);
-        hooks.check_fit(self.path, request, &capabilities)?;
-
         let mut lowered = adapter.lower(request)?;
         lowered.source_map.record_tool_loads(request);
         lowered.transformations.splice(..0, conversions);
+        hooks.check_fit(self.path, request, &lowered, &capabilities)?;
         Ok(lowered)
     }
+}
+
+/// The blocks that `adapter` leaves out of `request`, for an estimate that is
+/// made before the request is prepared. It first converts the tool media in
+/// `request` as preparation does, because the adapter can refuse them as they
+/// are.
+pub(crate) fn omitted_blocks(
+    request: &mut CanonicalRequest,
+    adapter: &dyn ProviderAdapter,
+) -> Result<OmittedBlocks, LowerError> {
+    let capabilities = adapter.capabilities(&request.model);
+    pdf::fit_tool_media(request, &capabilities, adapter.uses_inline_media_types());
+    Ok(adapter.lower(request)?.omitted_blocks())
 }
 
 /// A built request and what preparing it needs to know about the path.
@@ -1273,6 +1452,11 @@ pub struct BuiltRequest {
     /// The entries that produced items, in order, one per item.
     pub item_entries: Vec<EntryId>,
     /// The sources of the included content, in order, without repeats.
+    ///
+    /// A request of the session's own conversation starts with a context
+    /// entry. A request that the harness makes for itself starts with what it
+    /// is for, such as its instruction. [`RequestKind::of`] tells them apart by
+    /// this.
     pub included_source_refs: Vec<SourceRef>,
     /// Item indices at the resume points of the open attempts.
     pub resume_points: Vec<usize>,
@@ -1311,6 +1495,9 @@ pub(crate) fn select_with_positions(
             epoch: epoch_id,
         });
     }
+    if !input.preamble.unbound_modes.is_empty() || !input.preamble.distinct_modes() {
+        return Err(PrepareError::ModeBinding);
+    }
     let stack = input.path.stack()?;
 
     let mut request = CanonicalRequest::new(input.config.model.clone());
@@ -1318,6 +1505,9 @@ pub(crate) fn select_with_positions(
     let (preamble, mut tool_variants) = input.preamble.for_model(&input.config.model, edit_style);
     request.preamble = preamble;
     input.config.apply_to(&mut request);
+    if let ToolChoice::Tool { name } = &mut request.tool_choice {
+        input.preamble.project_name(name);
+    }
 
     let mut item_entries = Vec::new();
     let mut included = Included::default();
@@ -1329,20 +1519,43 @@ pub(crate) fn select_with_positions(
         .map_err(|(entry, error)| PrepareError::Materialize { entry, error })?;
     for (entry, items) in entries.into_iter().zip(items) {
         for mut item in items {
-            if let Some(load) = &mut item.request.tool_load
-                && let Some(tool) = input.preamble.deferred_tools.get(&load.name)
-                && !tool.variants.is_empty()
-            {
-                let selected = ToolVariant::select(&tool.variants, input.config.model.as_str());
-                if let Some((_, variant)) = selected {
-                    load.description.clone_from(&variant.description);
-                    load.input_schema.clone_from(&variant.input_schema);
-                    item.request.item = load.manual();
+            if let Some(load) = &mut item.request.tool_load {
+                let [SourceRef::Object { object }] = item.sources.as_slice() else {
+                    return Err(PrepareError::NativeLoad);
+                };
+                // A rebuild can carry an old load into another inventory.
+                // Keep it in history, but omit its definition until a search
+                // loads the binding for this epoch, even for a bare name.
+                if !input
+                    .preamble
+                    .bound_load(load, *object)
+                    .map_err(PrepareError::Encode)?
+                {
+                    continue;
                 }
-                tool_variants.insert(
-                    load.name.clone(),
-                    selected.map(|(family, _)| family.clone()),
-                );
+                if let Some(projected) = input.preamble.native_projection(&load.name) {
+                    if !input.preamble.matches_load(load) {
+                        return Err(PrepareError::NativeLoad);
+                    }
+                    // A tool-use block and its fallback manual must present
+                    // the same projected input and the same spelling.
+                    load.input_schema.clone_from(&projected.schema);
+                    input.preamble.project_name(&mut load.name);
+                    item.request.item = load.manual();
+                } else if let Some(tool) = input.preamble.deferred_tools.get(&load.name)
+                    && !tool.variants.is_empty()
+                {
+                    let selected = ToolVariant::select(&tool.variants, input.config.model.as_str());
+                    if let Some((_, variant)) = selected {
+                        load.description.clone_from(&variant.description);
+                        load.input_schema.clone_from(&variant.input_schema);
+                        item.request.item = load.manual();
+                    }
+                    tool_variants.insert(
+                        load.name.clone(),
+                        selected.map(|(family, _)| family.clone()),
+                    );
+                }
             }
             included.push(SourceRef::Entry {
                 entry: EntryRef {
@@ -1382,6 +1595,65 @@ pub(crate) fn select_with_positions(
         resume_points,
     };
     Ok((built, items_through))
+}
+
+/// The input of the last request of the session's own conversation that a model
+/// received in `epoch`.
+///
+/// The harness also makes requests for itself: the summary of a fetched page
+/// and the handoff of a compaction. They are recorded in the same epoch, but
+/// they can run on another model and hold only a part of the context. They do
+/// not count here (#1395).
+#[must_use]
+pub fn last_conversation_input(state: &SessionState, epoch: EpochId) -> Option<&InvocationInput> {
+    let received = state.invocations.records().filter(|r| r.model_received());
+    received
+        .map(|record| &record.input)
+        .filter(|input| {
+            input.epoch_id == epoch && RequestKind::of(input) == RequestKind::Conversation
+        })
+        .max_by_key(|input| input.observed_through_seq)
+}
+
+/// What a recorded request was made for.
+///
+/// The harness makes some requests for itself. They do not continue the
+/// conversation, even when they run on the same model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RequestKind {
+    /// The session's own conversation.
+    Conversation,
+    /// The summary of a fetched page.
+    PageSummary,
+    /// The handoff of a compaction.
+    Handoff,
+    /// Something else, recorded by another version.
+    Other,
+}
+
+impl RequestKind {
+    /// The kind of the request that `input` records, by its first source. Its
+    /// role does not tell, because a user can select any role for the
+    /// conversation.
+    #[must_use]
+    pub fn of(input: &InvocationInput) -> Self {
+        match input.included_source_refs.first() {
+            // An input without sources names no other purpose.
+            None | Some(SourceRef::Entry { .. }) => Self::Conversation,
+            // The fetch that asked for the summary.
+            Some(SourceRef::Operation { .. }) => Self::PageSummary,
+            // The instruction to write the handoff.
+            Some(SourceRef::Object { .. }) => Self::Handoff,
+            Some(
+                SourceRef::Event { .. }
+                | SourceRef::Message { .. }
+                | SourceRef::Invocation { .. }
+                | SourceRef::Session { .. }
+                | SourceRef::External { .. }
+                | SourceRef::Unknown(_),
+            ) => Self::Other,
+        }
+    }
 }
 
 /// Source references in first-seen order, without repeats.
@@ -1466,8 +1738,10 @@ pub(crate) fn selected_observations(
             } if inspect => {
                 use crate::capabilities::Document;
                 match crate::controls::read_object::<Document>(session, *capability_ref) {
-                    Ok(Document::Tool(tool)) => tool.name.starts_with("mcp__"),
-                    Ok(Document::Manual(_)) => false,
+                    Ok(Document::Tool(tool)) => ToolName::split_mcp(tool.name.as_str()).is_some(),
+                    Ok(Document::Manual(_) | Document::Consultation(_)) => false,
+                    // absent-ok: a tool that cannot be read counts as one that
+                    // observes, which is the cautious answer.
                     Err(_) => true,
                 }
             }
@@ -1515,7 +1789,7 @@ impl PreparedInvocation {
                     .iter()
                     .filter_map(|item| Some(item.tool_load.as_ref()?.name.as_str())),
             )
-            .any(|name| name.starts_with("mcp__"))
+            .any(|name| ToolName::split_mcp(name).is_some())
         {
             return Observations::Present;
         }
@@ -1695,17 +1969,20 @@ fn put_json(store: &dyn ObjectStore, value: &impl Serialize) -> Result<ObjectRef
 #[cfg(test)]
 mod tests {
     mod catalog;
+    mod native;
+    mod omitted;
     mod variants;
 
     use std::collections::HashMap;
 
     use serde_json::json;
     use tokio_util::sync::CancellationToken;
+    use verona_catalog::model::Catalog;
     use verona_content::block::{ReasoningBlock, ToolCallBlock};
     use verona_content::item::Role;
     use verona_model::entry::{EntryBase, EntryBody, Retention};
     use verona_model::epoch::EpochReason;
-    use verona_model::id::{EpochId, EventId, IdGen, SequentialIdGen};
+    use verona_model::id::{EventId, IdGen, SequentialIdGen};
     use verona_model::invocation::{DispatchStatus, InvocationRecord};
     use verona_model::tree::EntryTree;
     use verona_provider::adapter::Credentials;
@@ -1713,7 +1990,8 @@ mod tests {
     use verona_store::objects::MemoryObjectStore;
     use verona_testkit::scripted::{Script, ScriptedProvider, Turn, collect};
     use verona_tokens::testing::PerChar;
-    use verona_types::BilledTokens;
+    use verona_types::error::ErrorChain;
+    use verona_types::{BilledTokens, ProviderId};
 
     use super::*;
 
@@ -1747,7 +2025,7 @@ mod tests {
             self.results
                 .get(&result.represented_attempt_id)
                 .cloned()
-                .ok_or_else(|| MaterializeError("no projection".into()))
+                .ok_or_else(|| MaterializeError::Host("no projection".into()))
         }
     }
 
@@ -2007,6 +2285,44 @@ mod tests {
             extended["messages"][3]["content"][0]["signature"],
             "fixture-signature"
         );
+    }
+
+    #[test]
+    fn a_placed_source_reads_back_as_its_base_and_occurrence() {
+        let entry: EntryId = SequentialIdGen::new().next_id();
+        let base = entry.to_string();
+        for (occurrence, text) in [
+            (0, base.clone()),
+            (1, format!("{base}#1")),
+            (2, format!("{base}#2")),
+        ] {
+            let source = placed_source(&base, occurrence);
+            assert_eq!(source.as_str(), text);
+            assert_eq!(split_occurrence(&source), (base.as_str(), occurrence));
+            assert_eq!(entry_of(&source), Some(entry));
+        }
+        assert_eq!(entry_source(entry).as_str(), base);
+    }
+
+    #[test]
+    fn a_source_that_no_placement_wrote_is_a_base_of_its_own() {
+        for preamble in [
+            PreambleSource::System(1),
+            PreambleSource::Block("optional-tools"),
+            PreambleSource::Tool("read"),
+            // A registered name has no `#`, but the text is not ours to split.
+            PreambleSource::Tool("read#1"),
+        ] {
+            let source = RequestSourceRef::preamble(preamble);
+            assert_eq!(split_occurrence(&source), (source.as_str(), 0));
+            assert_eq!(placed_source(source.as_str(), 0), source);
+            assert_eq!(entry_of(&source), None);
+        }
+        for text in [
+            "", "page", "page#", "page#0", "page#01", "page#+1", "page#x",
+        ] {
+            assert_eq!(split_occurrence(&text.into()), (text, 0));
+        }
     }
 
     #[test]
@@ -2743,6 +3059,7 @@ mod tests {
             &self,
             _path: &Path,
             request: &CanonicalRequest,
+            _lowered: &LoweredRequest,
             _capabilities: &Capabilities,
         ) -> Result<(), FitFailure> {
             if request.items.len() > self.max_items {
@@ -2820,10 +3137,12 @@ mod tests {
     #[test]
     fn a_request_that_does_not_fit_is_a_preparation_failure() {
         let (fixture, _, _) = open_scope();
+        let stored = fixture.store.len();
         let error = fixture
             .prepare_with(&Hooks { max_items: 2 }, &scripted())
             .expect_err("does not fit");
         assert!(matches!(error, PrepareError::Fit(_)));
+        assert_eq!(fixture.store.len(), stored, "nothing was stored");
     }
 
     #[test]
@@ -2889,10 +3208,6 @@ mod tests {
     /// "Looking."), each with its framing.
     const OPEN_SCOPE_TOKENS: u64 = FIXED_TOKENS + (M + 12) + (M + 5 + 17) + ACK + (M + 8);
 
-    fn thresholds(soft: u64, budget: u64) -> PressureThresholds {
-        PressureThresholds::new(soft, budget).expect("valid thresholds")
-    }
-
     fn catalog_model(context_window: u64, output_limit: u64) -> CatalogModel {
         CatalogModel {
             provider: ProviderId::new("scripted"),
@@ -2931,19 +3246,46 @@ mod tests {
             &fixture,
         )
         .expect("build");
-        let costs = RequestCosts::count(&built.request, &PerChar::default());
-        assert_eq!(costs.fixed_tokens(), FIXED_TOKENS);
+        let omitted = OmittedBlocks::default();
+        let costs = RequestCosts::count(&built.request, &omitted, &PerChar::default());
+        assert_eq!(costs.fixed().get(), FIXED_TOKENS);
         let per_entry: Vec<u64> = fixture
             .path
             .entries()
             .into_iter()
-            .map(|entry| costs.entry_tokens(entry))
+            .map(|entry| costs.entries.get(&entry.id()).map_or(0, |t| t.get()))
             .collect();
         // The scope marker shows nothing, so it costs nothing.
         assert_eq!(per_entry, [M + 12, M + 5 + 17, 0, ACK, M + 8]);
+        assert_eq!(costs.total_tokens().get(), OPEN_SCOPE_TOKENS);
+    }
+
+    #[test]
+    fn the_kept_part_is_the_preamble_and_the_entries_that_were_held() {
+        let ids = SequentialIdGen::new();
+        let [held, new]: [EntryId; 2] = [ids.next_id(), ids.next_id()];
+        let mut request = CanonicalRequest::new("scripted-model");
+        let system = SystemBlock::new("system", "Be brief.");
+        request.preamble.system.push(system);
+        // The first item belongs to no entry, like the web page of a summary.
+        // The note belongs to the entry before it.
+        let (held_source, note) = (entry_source(held), "note/1".into());
+        for source in ["page".into(), held_source, note, entry_source(new)] {
+            let item = Item::text(Role::User, "12345");
+            request.items.push(RequestItem::new(source, item));
+        }
+        let omitted = OmittedBlocks::default();
+        let costs = RequestCosts::count(&request, &omitted, &PerChar::default());
+        let preamble = BaselineTokens::new(REQUEST_OVERHEAD_TOKENS + 9);
+        assert_eq!(costs.kept_tokens(|_| false), preamble);
+        let item = BaselineTokens::new(M + 5);
         assert_eq!(
-            verona_model::pressure::estimate(&fixture.path, &costs),
-            OPEN_SCOPE_TOKENS
+            costs.kept_tokens(|entry| entry == held),
+            preamble.saturating_add([item; 2].into_iter().sum())
+        );
+        assert_eq!(
+            costs.total_tokens(),
+            preamble.saturating_add([item; 4].into_iter().sum())
         );
     }
 
@@ -2969,51 +3311,6 @@ mod tests {
     }
 
     #[test]
-    fn a_path_over_the_hard_threshold_fails_preparation() {
-        let (fixture, _, _) = open_scope();
-        let stored = fixture.store.len();
-        let estimator = PerChar::default();
-        let hooks = ContextFit::new(&estimator, thresholds(50, OPEN_SCOPE_TOKENS - 1));
-        let error = fixture
-            .prepare_with(&hooks, &scripted())
-            .expect_err("over budget");
-        let PrepareError::Fit(failure) = error else {
-            panic!("expected a fit failure, got {error:?}");
-        };
-        let measured = failure.measurement.expect("measured");
-        assert_eq!(measured.tier, PressureTier::Hard);
-        assert_eq!(measured.estimated_tokens, OPEN_SCOPE_TOKENS);
-        assert_eq!(measured.budget_tokens, OPEN_SCOPE_TOKENS - 1);
-        assert_eq!(hooks.measurement(), Some(measured));
-        assert_eq!(fixture.store.len(), stored, "nothing was stored");
-    }
-
-    #[test]
-    fn a_path_under_the_hard_threshold_prepares_as_before() {
-        let (fixture, _, _) = open_scope();
-        let estimator = PerChar::default();
-        let plain = fixture
-            .prepare_with(&NoHooks, &scripted())
-            .expect("prepare");
-        // Fits below the soft threshold; soft up to and at the budget.
-        for (soft, budget, tier) in [
-            (
-                OPEN_SCOPE_TOKENS + 1,
-                OPEN_SCOPE_TOKENS + 1,
-                PressureTier::Fits,
-            ),
-            (OPEN_SCOPE_TOKENS, OPEN_SCOPE_TOKENS, PressureTier::Soft),
-        ] {
-            let hooks = ContextFit::new(&estimator, thresholds(soft, budget));
-            let checked = fixture.prepare_with(&hooks, &scripted()).expect("fits");
-            assert_eq!(checked.request, plain.request);
-            assert_eq!(checked.lowered, plain.lowered);
-            assert_eq!(checked.input.request_ref, plain.input.request_ref);
-            assert_eq!(hooks.measurement().map(|m| m.tier), Some(tier));
-        }
-    }
-
-    #[test]
     fn catalog_thresholds_reserve_the_output_and_respect_an_input_limit() {
         let mut model = catalog_model(1_000, 200);
         let defaults = OutputLimits::default();
@@ -3030,89 +3327,6 @@ mod tests {
         model.input_limit = Some(BilledTokens::new(500));
         let fit = fit_thresholds(&model, &capped, 200).expect("thresholds");
         assert_eq!((fit.soft_tokens(), fit.budget_tokens()), (500, 500));
-    }
-
-    #[test]
-    fn the_catalog_decides_whether_the_request_fits() {
-        let (fixture, _, _) = open_scope();
-        let estimator = PerChar::default();
-        // The fixture sets no output limit, so the whole output limit is
-        // reserved.
-        let roomy =
-            Catalog::new(None, [catalog_model(OPEN_SCOPE_TOKENS + 100, 100)]).expect("catalog");
-        let hooks = ContextFit::from_catalog(&estimator, &roomy, "scripted");
-        fixture.prepare_with(&hooks, &scripted()).expect("fits");
-        assert_eq!(
-            hooks.measurement().map(|m| m.budget_tokens),
-            Some(OPEN_SCOPE_TOKENS)
-        );
-
-        let tight =
-            Catalog::new(None, [catalog_model(OPEN_SCOPE_TOKENS + 99, 100)]).expect("catalog");
-        let hooks = ContextFit::from_catalog(&estimator, &tight, "scripted");
-        let error = fixture
-            .prepare_with(&hooks, &scripted())
-            .expect_err("over budget");
-        assert!(matches!(error, PrepareError::Fit(_)));
-
-        let elsewhere = ContextFit::from_catalog(&estimator, &tight, "another-provider");
-        fixture
-            .prepare_with(&elsewhere, &scripted())
-            .expect("an unknown model is not checked");
-        assert_eq!(elsewhere.measurement(), None);
-    }
-
-    #[test]
-    fn one_hooks_value_places_cache_marks_and_checks_fit() {
-        let (fixture, call, _) = open_scope();
-        let provider = ScriptedProvider::new(
-            Script::new()
-                .capabilities(Capabilities {
-                    prompt_caching: true,
-                    max_cache_breakpoints: Some(4),
-                    ..Capabilities::default()
-                })
-                .turn(Turn::new().text("Done.")),
-        );
-        let estimator = PerChar::default();
-        let hooks = ContextFit::new(&estimator, thresholds(10_000, 20_000))
-            .with_placement(CachePlacement::new());
-        let prepared = fixture.prepare_with(&hooks, &provider).expect("prepare");
-        let marked: Vec<EntryId> = prepared
-            .input
-            .cache_marks
-            .expect("marks recorded")
-            .iter()
-            .map(|entry| entry.entry_id)
-            .collect();
-        assert!(marked.contains(&call), "the resume point is marked");
-        assert_eq!(
-            hooks.measurement().map(|m| m.tier),
-            Some(PressureTier::Fits)
-        );
-        assert!(
-            hooks.into_inner().into_plan().is_some(),
-            "a plan was placed"
-        );
-
-        let hooks =
-            ContextFit::new(&estimator, thresholds(1, 2)).with_placement(Hooks { max_items: 10 });
-        assert!(matches!(
-            fixture.prepare_with(&hooks, &provider),
-            Err(PrepareError::Fit(FitFailure {
-                measurement: Some(_),
-                ..
-            }))
-        ));
-        let hooks = ContextFit::new(&estimator, thresholds(10_000, 20_000))
-            .with_placement(Hooks { max_items: 2 });
-        assert!(matches!(
-            fixture.prepare_with(&hooks, &provider),
-            Err(PrepareError::Fit(FitFailure {
-                measurement: None,
-                ..
-            }))
-        ));
     }
 
     /// Lowers with the scripted provider, then reports the breakpoint on

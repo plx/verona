@@ -7,11 +7,12 @@ use std::time::Duration;
 use lsp_types::{Uri, WorkspaceFolder};
 use thiserror::Error;
 use tokio::time::timeout;
-use url::Url;
 use verona_exec::process::{self, CommandSpec, ProcessError};
+use verona_permissions::paths::{self, PathViolation};
 
 use crate::client::{Client, ClientError, ClientOptions};
 use crate::registry::{Definition, Registry, RegistryError, locate};
+use crate::uri;
 
 /// Registry, path or server failures during a managed operation.
 #[derive(Debug, Error)]
@@ -19,6 +20,13 @@ pub enum ManagerError {
     /// No server handles this file under the configured roots.
     #[error("no managed language server for {}", .0.display())]
     Unmanaged(PathBuf),
+    /// Where a file path leads could not be found out, so nor could whether a
+    /// server handles it (#791).
+    #[error(transparent)]
+    Path(#[from] PathViolation),
+    /// The path cannot be written as the URI that names a file to a server.
+    #[error("no URI can name {} to a language server", .0.display())]
+    Uri(PathBuf),
     /// Failed to resolve a host filesystem path or execute an installer.
     #[error(transparent)]
     Io(#[from] std::io::Error),
@@ -54,6 +62,7 @@ struct Document {
 #[derive(Debug, Default)]
 struct Instance {
     client: Option<Client>,
+    // Each URI comes from `file_uri`, so a file has only one here.
     documents: BTreeMap<Uri, Document>,
 }
 
@@ -116,9 +125,16 @@ impl Manager {
     }
 
     /// Whether a path belongs to a configured root and has a recognized language.
-    #[must_use]
-    pub fn handles(&self, path: &Path) -> bool {
-        self.route(path).is_ok()
+    ///
+    /// # Errors
+    /// Reports a path that cannot be resolved or named to a server. Whether a
+    /// server handles it is then unknown, so this is not a "no" (#1361).
+    pub fn handles(&self, path: &Path) -> Result<bool, ManagerError> {
+        match self.route(path) {
+            Ok(_) => Ok(true),
+            Err(ManagerError::Unmanaged(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     pub(crate) async fn synchronize(
@@ -158,7 +174,8 @@ impl Manager {
     /// Open a document with its current in-memory text.
     ///
     /// # Errors
-    /// Reports unmanaged paths, duplicate opens and server failures.
+    /// Reports unmanaged paths, paths that cannot be resolved or named to a
+    /// server, duplicate opens and server failures.
     pub async fn open(&mut self, path: &Path, text: String) -> Result<(), ManagerError> {
         let route = self.route(path)?;
         let instance = self.instance(route.key.clone()).await?;
@@ -166,7 +183,7 @@ impl Manager {
             .client
             .as_mut()
             .ok_or(ClientError::Closed(None))?
-            .open(route.uri.clone(), &route.language, text.clone())?;
+            .open(&route.uri, &route.language, text.clone())?;
         instance.documents.insert(
             route.uri.clone(),
             Document {
@@ -232,8 +249,7 @@ impl Manager {
         if !path.is_absolute() {
             return Err(ManagerError::Unmanaged(path.to_owned()));
         }
-        let (real, _) = verona_permissions::paths::resolve(path)
-            .map_err(|_| ManagerError::Unmanaged(path.to_owned()))?;
+        let (real, _) = paths::resolve(path)?;
         let root = self
             .roots
             .iter()
@@ -291,6 +307,10 @@ impl Manager {
                 },
             )
             .await?;
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "a timeout's error says only that it passed, which Timeout says with what it was for"
+            )]
             timeout(self.timeout, async {
                 for (uri, doc) in &instance.documents {
                     client.reopen(uri, &doc.language, &doc.text).await?;
@@ -322,10 +342,7 @@ impl Manager {
 }
 
 fn file_uri(path: &Path) -> Result<Uri, ManagerError> {
-    Url::from_file_path(path)
-        .ok()
-        .and_then(|url| url.as_str().parse().ok())
-        .ok_or_else(|| ManagerError::Unmanaged(path.to_owned()))
+    uri::from_path(path).ok_or_else(|| ManagerError::Uri(path.to_owned()))
 }
 
 async fn executable(
@@ -353,7 +370,7 @@ async fn executable(
             .cwd(outside)
             .timeout(limit);
         for name in secret_env.names() {
-            spec = spec.env_remove(name);
+            spec = spec.env_remove(name.as_str());
         }
         let output =
             process::run(&spec, std::future::pending())
@@ -369,4 +386,15 @@ async fn executable(
         }
     }
     locate(&def.command, search).ok_or_else(|| RegistryError::Missing(def.command.clone()).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_that_no_uri_can_name_is_a_failure() {
+        let path = Path::new("relative.txt");
+        assert!(matches!(file_uri(path), Err(ManagerError::Uri(named)) if named == path));
+    }
 }

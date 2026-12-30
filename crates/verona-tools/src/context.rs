@@ -18,7 +18,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use verona_model::id::{IdGen, OperationId, SequentialIdGen};
+use verona_model::id::OperationId;
+#[cfg(any(test, feature = "test-support"))]
+use verona_model::id::{IdGen, SequentialIdGen};
 
 use crate::result::ToolError;
 
@@ -156,10 +158,11 @@ impl fmt::Debug for EnvironmentHandle {
 ///
 /// ```
 /// use tokio_util::sync::CancellationToken;
-/// use verona_tools::context::{ToolContext, test_operation_id};
+/// use verona_model::id::{IdGen, OperationId, SystemIdGen};
+/// use verona_tools::context::ToolContext;
 ///
 /// let token = CancellationToken::new();
-/// let operation = test_operation_id(1);
+/// let operation: OperationId = SystemIdGen.next_id();
 /// let ctx = ToolContext::new(operation).with_cancellation(token.clone());
 /// assert_eq!(ctx.operation_id(), operation);
 /// assert!(ctx.check_cancelled().is_ok());
@@ -315,18 +318,13 @@ impl fmt::Debug for ToolContext {
     }
 }
 
-/// A fixed [`OperationId`] for tests and examples, which build a
-/// [`ToolContext`] without an engine to assign the id.
+/// A fixed [`OperationId`] for tests, which build a [`ToolContext`] without an
+/// engine to assign the id. Other crates' tests get it through the
+/// `test-support` feature.
 ///
 /// The same `n` always gives the same id, and different values of `n` give
 /// different ids, so a test can tell several operations apart.
-///
-/// ```
-/// use verona_tools::context::test_operation_id;
-///
-/// assert_eq!(test_operation_id(7), test_operation_id(7));
-/// assert_ne!(test_operation_id(7), test_operation_id(8));
-/// ```
+#[cfg(any(test, feature = "test-support"))]
 #[must_use]
 pub fn test_operation_id(n: u64) -> OperationId {
     SequentialIdGen::starting_at(n).next_id()
@@ -375,6 +373,10 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test joins the thread that cancels"
+    )]
     fn cancelled_future_wakes_when_another_thread_cancels() {
         let token = CancellationToken::new();
         let remote = token.clone();
@@ -429,9 +431,16 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_test_operation_id_depends_only_on_its_number() {
+        assert_eq!(test_operation_id(7), test_operation_id(7));
+        assert_ne!(test_operation_id(7), test_operation_id(8));
+    }
+
+    #[test]
     fn progress_reaches_the_sink() {
         let recorder = Arc::new(Recorder::default());
-        let ctx = ToolContext::new(test_operation_id(1)).with_progress(recorder.clone());
+        let ctx =
+            ToolContext::new(test_operation_id(1)).with_progress(Arc::<Recorder>::clone(&recorder));
         ctx.report_progress(Progress::new(1.0).with_total(4.0).with_message("one"));
         let seen = recorder.0.lock().unwrap_or_else(PoisonError::into_inner);
         assert_eq!(

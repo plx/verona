@@ -16,8 +16,10 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   so the model's text is normalized first.
 - **Root and boundary**: a `Root` (`crates/verona-skills/src/discover.rs`)
   is a directory whose children may be skills, plus the boundary that every
-  resolved file must stay inside. The first valid manifest for each name
-  wins in the [root order](README.md#discovery-order) the CLI supplies.
+  resolved file must stay inside, a
+  [path boundary](../verona-config/GLOSSARY.md#terms). The first valid
+  manifest for each name wins in the
+  [root order](README.md#discovery-order) the CLI supplies.
 - **Package root**: the physical directory of one skill. `load_skill`
   returns it for running bundled scripts, and `skill://NAME/path` names a
   bundled file (`resource_uri`, `parse_resource_uri` and `resolve_resource`,
@@ -30,7 +32,14 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   catalog.
 - **Manual**: `Manual` (`crates/verona-model/src/capability.rs`), a skill's
   name, description and exact source, stored as an object.
-- **Activation**: `load_skill` (`LoadSkill`) returns an `Activation`
+- **Static manual**: `StaticManual` in
+  `crates/verona-skills/src/snapshot/manual.rs` holds a native label,
+  package revision and ordered `ManualFragment` values. The root has no
+  section key. Each fragment supplies one literal `Manual`.
+- **Manual references**: `ManualReferences` in
+  `crates/verona-skills/src/scope.rs` maps section keys to immutable
+  objects. Aliases share one set of references.
+- **Activation**: A skill request to `load_skill` (`LoadSkill`) returns an `Activation`
   receipt, and the engine adds the skill's manual to context with region
   retention. `ScopedSkill` (`crates/verona-skills/src/scope.rs`) activates
   one through the enter tool's `skill` argument, so the manual leaves
