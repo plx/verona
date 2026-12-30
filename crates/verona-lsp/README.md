@@ -10,10 +10,10 @@ A message that is JSON but does not decode costs only that message, and the conn
 
 `wait_for_idle` waits for reported work tokens to finish and for a quiet interval. `wait_for_diagnostics` also waits for a diagnostic publication for the document, including an empty result after a successful repair. Both have a deadline. Servers determine when they announce indexing and publish diagnostics.
 
-The independent stdio fixture runs with the normal test suite. With `clangd` on PATH, run the real-server check locally using the same command as CI.
+The independent stdio fixture and the real-server check run with the normal test suite. The real-server check uses a pinned `clangd`. To run it alone:
 
 ```sh
-cargo test -p verona-lsp --locked --test client -- --ignored
+bazel test //crates/verona-lsp:clangd_test
 ```
 
 ## Registry and lifecycle

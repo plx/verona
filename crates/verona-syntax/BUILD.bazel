@@ -1,0 +1,42 @@
+load("@crates//verona-syntax:data.bzl", "crate_data")
+load("//bazel/rust:defs.bzl", "variant", "verona_crate")
+
+_BASH = ["tree-sitter-bash"]
+
+_PYTHON = ["tree-sitter-python"]
+
+_RUST = ["tree-sitter-rust"]
+
+_STRUCTURAL = ["ast-grep-core"]
+
+verona_crate(
+    name = "verona-syntax",
+    cargo = crate_data(),
+    # A crate can take one grammar alone, which no workspace member does (#965).
+    variants = {
+        "no_features": variant(
+            features = [],
+            without = _BASH + _STRUCTURAL + _PYTHON + _RUST,
+        ),
+        "bash": variant(
+            features = ["bash"],
+            without = _STRUCTURAL + _PYTHON + _RUST,
+        ),
+        "python": variant(
+            features = ["python"],
+            without = _BASH + _STRUCTURAL + _RUST,
+        ),
+        "rust": variant(
+            features = ["rust"],
+            without = _BASH + _STRUCTURAL + _PYTHON,
+        ),
+        "structural": variant(
+            features = [
+                "python",
+                "rust",
+                "structural",
+            ],
+            without = _BASH,
+        ),
+    },
+)

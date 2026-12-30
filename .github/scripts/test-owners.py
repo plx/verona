@@ -16,7 +16,7 @@ def check():
     assert "pub struct ModelId(" in model
     assert "crates/verona-types/AGENTS.md" in model
     assert "crates/verona-types/REVIEW.md" in model
-    assert "cargo test --locked -p verona-types" in model
+    assert "bazel test //crates/verona-types/..." in model
     assert "GLOSSARY.md:" in model
     assert len(model.splitlines()) < 60
     assert len(search("ModelId", "all").splitlines()) > len(model.splitlines())

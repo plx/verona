@@ -210,9 +210,9 @@ dependencies = [
 
 [[package]]
 name = "ast-grep-core"
-version = "0.51.3"
+version = "0.51.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "344ae2c96e608eda1364851b4d2b94325f58fc8a68bf374ca119d6e2fcd9cfa0"
+checksum = "fc0c04a0b47872023991d924f250c8d8dd9b16494ea29e8b074e71344419263c"
 dependencies = [
  "bit-set 0.11.1",
  "regex",
@@ -315,9 +315,9 @@ dependencies = [
 
 [[package]]
 name = "aws-credential-types"
-version = "1.3.2"
+version = "1.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d13ca97060325a6f08feaad87d4a65c850192fd7b10372cd1f79d1f7d5a569e5"
+checksum = "60b269bb580b71471e58925320df40a5d1ab49d2f07ba4dd48ba003c0843de1e"
 dependencies = [
  "aws-smithy-async",
  "aws-smithy-runtime-api",
@@ -350,9 +350,9 @@ dependencies = [
 
 [[package]]
 name = "aws-runtime"
-version = "1.11.0"
+version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e19a9e6a500fd13da1d4393b018b22d499c49fa5cff09bd03499f603840d442"
+checksum = "730a879a9973a41ab3800ac7a163740dd8be0d67b4406e063b33b166a3a2d203"
 dependencies = [
  "aws-credential-types",
  "aws-sigv4",
@@ -370,15 +370,16 @@ dependencies = [
  "http-body",
  "percent-encoding",
  "pin-project-lite",
+ "tokio",
  "tracing",
  "uuid",
 ]
 
 [[package]]
 name = "aws-sdk-bedrockruntime"
-version = "1.160.0"
+version = "1.161.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9218778d695478df714b04721a3fed4833b2af543b79da240e4419237aae32a6"
+checksum = "7941fb3b4f52eed62e65a0b10ac269b5ab703c1cba36c4a5b937452e79c3293f"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -476,9 +477,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sigv4"
-version = "1.7.0"
+version = "1.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "662b23f91d63437d26325d075a7415106cc5d92f5ae9a0352bbf76bf72dfd73c"
+checksum = "cc0965153de30a2a1e07b331cc1b2007cb420dafbdf94ce92dd2faf9d18e8e5b"
 dependencies = [
  "aws-credential-types",
  "aws-smithy-eventstream",
@@ -773,6 +774,12 @@ dependencies = [
  "gloo-timers",
  "tokio",
 ]
+
+[[package]]
+name = "base16ct"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd307490d624467aa6f74b0eabb77633d1f758a7b25f12bceb0b22e08d9726f6"
 
 [[package]]
 name = "base64"
@@ -2589,7 +2596,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23347fa4a29a440eebf045d0bc21da465c0dc70434c2a4bcdfcc658f16c9e27e"
 dependencies = [
  "bstr",
- "hashbrown 0.17.2",
+ "hashbrown 0.16.1",
 ]
 
 [[package]]
@@ -3104,18 +3111,18 @@ dependencies = [
 
 [[package]]
 name = "google-cloud-auth"
-version = "1.19.0"
+version = "1.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "76c32ec5fc751fadaad12f9d135ac1e2672d28fa84190319d654c99075699b22"
+checksum = "1ef43ddb4282a429a9fc5b7da70f24448325577cc3e4c69a1e629c656178d9ea"
 dependencies = [
  "async-trait",
+ "base16ct",
  "base64 0.23.1",
  "bytes",
  "google-cloud-gax",
- "hex",
  "hmac",
  "http",
- "jiff 0.2.46",
+ "jiff 1.1.1",
  "reqwest",
  "rustc_version",
  "rustls",
@@ -3131,9 +3138,9 @@ dependencies = [
 
 [[package]]
 name = "google-cloud-gax"
-version = "1.15.0"
+version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc64ee071c0d22cb68662b454f1bea5424506cafeaddc51260fbc585bac1d29d"
+checksum = "d302c5034590de1a471bc2b62983e58086321805eec9a11298206d73c66cecc2"
 dependencies = [
  "bytes",
  "futures",
@@ -3164,9 +3171,9 @@ dependencies = [
 
 [[package]]
 name = "google-cloud-wkt"
-version = "1.11.0"
+version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75d00ec306dbc2cf7adf222409ec22515c39308124e3d357ecb163ffa61172ba"
+checksum = "c37348f4c007108d36b3829e46d0fe167285bb92f59bb124fb66b22b8586f3bb"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -5232,7 +5239,7 @@ version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e67ba7e9b2b56446f1d419b1d807906278ffa1a658a8a5d8a39dcb1f5a78614f"
 dependencies = [
- "toml_edit 0.25.21+spec-1.1.0",
+ "toml_edit 0.25.22+spec-1.1.0",
 ]
 
 [[package]]
@@ -5833,9 +5840,9 @@ dependencies = [
 
 [[package]]
 name = "rmcp"
-version = "3.13.0"
+version = "3.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3649431065fbd379791432dfdf5568c27223f07b1ee12f3f911242c8766f2fe7"
+checksum = "e0bd0df65c02a8f9ea22a93879a9dffb1636f1ec5fb248b932067c1f2d7e7e50"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -5852,7 +5859,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "sha2 0.11.3",
+ "serde_path_to_error",
  "sse-stream",
  "thiserror 2.0.21",
  "tokio",
@@ -6156,7 +6163,7 @@ dependencies = [
  "serde",
  "sha2 0.11.3",
  "zbus",
- "zruntime",
+ "zruntime 0.2.5",
 ]
 
 [[package]]
@@ -6993,9 +7000,9 @@ dependencies = [
 
 [[package]]
 name = "toml_edit"
-version = "0.25.21+spec-1.1.0"
+version = "0.25.22+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88497dab46de5bf343ec66b05c251e48c6213f3e9170c70a70a823f7abe886a4"
+checksum = "6b9e2f174230a9e221833335599d494f42b5888d57ba05bad4ea1eea52708a79"
 dependencies = [
  "indexmap 2.14.2",
  "serde_core",
@@ -7664,7 +7671,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "toml",
- "toml_edit 0.25.21+spec-1.1.0",
+ "toml_edit 0.25.22+spec-1.1.0",
  "unicode-normalization",
  "verona-testkit",
  "verona-types",
@@ -7992,7 +7999,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "toml_edit 0.25.21+spec-1.1.0",
+ "toml_edit 0.25.22+spec-1.1.0",
  "url",
  "verona-config",
  "verona-content",
@@ -9149,9 +9156,9 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "6.9.0"
+version = "6.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e4adc72f1c326825fe21d3f56b348c70f0c300910f33154204b9b661f0803142"
+checksum = "8be2b504253f0d71dd7b6ac3c8e192b8074715b8a1ab368be6701223a8f35788"
 dependencies = [
  "async-trait",
  "bitflags 2.13.2",
@@ -9170,7 +9177,7 @@ dependencies = [
  "zbus_utils",
  "zcheapstr",
  "zocket",
- "zruntime",
+ "zruntime 0.3.1",
 ]
 
 [[package]]
@@ -9186,9 +9193,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "6.9.0"
+version = "6.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "20a1d9475002d1c9c4384c132dc115c530a26780472885d271202e1c7366e375"
+checksum = "18e51f77d7cf7051b9b5857d3e9b96f441b6465aa7b32c50010ee87b67b9b404"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -9198,9 +9205,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_utils"
-version = "6.2.0"
+version = "6.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b180774785a9d3ae6695dbf0d0baac91eb4facef62f7be0007d3e3965d86fc6"
+checksum = "a7e8e49bed430910cae6500b5908ba2ed2cecdcf7a1a545a28cf0b7b31bc7434"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -9312,12 +9319,12 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zocket"
-version = "0.2.2"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "17f93525a9098423fbb5e6106aec63a65c00ef72ead7e25b8c494b68ba6ce66c"
+checksum = "be8eafa6d56f6eb4297814ce6df32f8a08a4f48a045e6afcc64704ef7c5cb291"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -9331,6 +9338,18 @@ dependencies = [
  "libc",
  "tracing",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "zruntime"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e2cd8a3fd6e3ebdf7f59450972a15f22d86fb97c6e6b07b574f9c7391ec20e4f"
+dependencies = [
+ "futures-core",
+ "futures-io",
+ "libc",
+ "windows-sys 0.101.0",
  "zocket",
 ]
 

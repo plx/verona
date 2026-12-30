@@ -24,9 +24,10 @@ to `verona-skills`.
   name. Lookups take `&SkillName`, and `skill://` paths are written and
   read only by `resource_uri` and `parse_resource_uri` (`src/load.rs`).
 - Parsing follows the Agent Skills specification revision pinned in
-  `README.md`. A parser change passes `just skill-conformance`, which needs
-  Python 3.11 and runs in CI's `skill-conformance` job, not in `just ci`. A
-  new revision updates the revision and the archive digest together.
+  `README.md`. A parser change passes
+  `//crates/verona-skills:reference_test`, which compares the corpus with the
+  upstream validator. A new revision updates the revision and the archive
+  digest in `MODULE.bazel` together.
 - The first valid skill of each name wins. Check precedence, disabled
   sources and relocated homes through the CLI's production discovery
   and snapshot tests in `crates/verona-cli/src/skills/tests.rs`.

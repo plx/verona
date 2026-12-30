@@ -1,0 +1,82 @@
+# Verona's Bazel settings. docs/build.md explains the choices.
+
+common --enable_platform_specific_config
+
+# Never read the caller's PATH or locale: they would split the cache between
+# a laptop, a git hook and CI.
+common --incompatible_strict_action_env
+
+# Build ---------------------------------------------------------------------
+build --nolegacy_important_outputs
+# Compile build scripts and procedural macros without optimizing, as Cargo
+# does. A build from nothing takes a quarter less time, and an edit no more.
+build --host_compilation_mode=fastbuild
+
+# Lints. An aspect adds a cached Clippy and rustfmt action to each target.
+# `bazel build` with one of these runs only the lints and what they need.
+# `bazel test` always builds the ordinary outputs too.
+build --@rules_rust//rust/settings:clippy.toml=//:clippy.toml
+build --@rules_rust//rust/settings:rustfmt.toml=//:rustfmt.toml
+build --@rules_rust//rust/settings:clippy_flag=-Dwarnings
+
+build:clippy --aspects=@rules_rust//rust:defs.bzl%rust_clippy_aspect
+build:clippy --output_groups=clippy_checks
+build:fmt --aspects=@rules_rust//rust:defs.bzl%rustfmt_aspect
+build:fmt --output_groups=rustfmt_checks
+
+# Both at once, in the same invocation as the tests.
+build:lint --config=clippy --config=fmt
+
+# What `cargo check` does, on the oldest supported compiler. Clippy's action
+# type-checks a target without generating code, and here reports no lints.
+common:msrv --extra_toolchains=@msrv_rust_toolchains//rustc:all
+build:msrv --aspects=@rules_rust//rust:defs.bzl%rust_clippy_aspect
+build:msrv --output_groups=clippy_checks
+build:msrv --@rules_rust//rust/settings:clippy_flag=--cap-lints=allow
+build:msrv --@rules_rust//rust/settings:pipelined_compilation
+
+# Only nightly rustdoc compares the error code that a compile_fail example names.
+build:nightly --@rules_rust//rust/toolchain/channel=nightly
+
+# Tests ---------------------------------------------------------------------
+test --test_output=errors
+# A Docker daemon and /dev/kvm are not everywhere. Ask for these tests by config.
+test --test_tag_filters=-requires-docker,-requires-kvm
+# CI leaves targets with the tag any-host to Linux, since their result does not
+# depend on the host, or hardly. The weekly run includes them on macOS too.
+test:ci-macos --test_tag_filters=-any-host,-requires-docker,-requires-kvm
+build:ci-macos --build_tag_filters=-any-host
+test:docker --test_tag_filters=requires-docker
+test:kvm --test_tag_filters=requires-kvm
+test --test_verbose_timeout_warnings
+
+# Small disks ---------------------------------------------------------------
+# bazel/limits.sh turns this on where it is needed, through limits.bazelrc.
+# Symbols are over 40% of a test program, and those are most of the outputs. A
+# panic still names its file and line.
+build:small-disk --@rules_rust//rust/settings:extra_rustc_flag=-Cstrip=symbols
+# Only for someone who sets --disk_cache, which has no limit of its own. Bazel
+# trims it when idle, by default after five minutes.
+common:small-disk --experimental_disk_cache_gc_max_size=8G
+common:small-disk --experimental_disk_cache_gc_idle_delay=15s
+
+# CI ------------------------------------------------------------------------
+# MODULE.bazel.lock pins every module and crate. Bazel updates it on a laptop,
+# where the change is committed, and fails here if it was not.
+common:ci --lockfile_mode=error
+common:ci --color=yes
+common:ci --curses=no
+common:ci --show_timestamps
+common:ci --announce_rc
+# A list of targets can name one that the other CI host builds.
+common:ci --skip_incompatible_explicit_targets
+build:ci --keep_going
+# A hosted runner has little disk too, and the caches live in GitHub's quota.
+# The save-bazel action trims the disk cache itself.
+build:ci --@rules_rust//rust/settings:extra_rustc_flag=-Cstrip=symbols
+# Leave cached results in the cache: a rerun of nothing copies nothing.
+common:ci --remote_download_outputs=minimal
+test:ci --keep_going
+
+try-import %workspace%/limits.bazelrc
+try-import %workspace%/user.bazelrc

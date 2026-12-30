@@ -18,10 +18,7 @@ async fn symbol_tools_obey_host_enablement_and_file_read_rules() {
         let f = Fixture::new();
         let config = f.root.join("home/config");
         fs::create_dir_all(&config).unwrap();
-        let script = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../verona-lsp/tests/symbols.py"
-        );
+        let script = verona_testkit::package_path!("../verona-lsp/tests/symbols.py");
         fs::write(config.join("config.toml"),format!(
             "[lsp]\ntools={enabled}\n[lsp.servers.fixture]\ncommand='python3'\nargs=['{script}','--record']\nlanguages={{fixture=['sym']}}\n[[permissions.rules]]\neffect='deny'\ntool={{name='read'}}\nargs=[{{path={{anchor='workspace',glob='{denied}'}}}}]\n"
         )).unwrap();

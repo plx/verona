@@ -1,11 +1,21 @@
 //! Check changes to conventions debt without building the workspace (#1033).
 
 #![forbid(unsafe_code)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "a repository tool links no Verona crate. It runs Git and reads the checkout that Bazel names"
+)]
 
 #[path = "../../crates/verona-core/tests/conventions/debt.rs"]
+#[expect(
+    dead_code,
+    reason = "the comparison reads the rules of the checkout, not the ones compiled in"
+)]
 mod debt;
 
 use debt::{Counts, Key};
+
+const RULES: &str = "crates/verona-core/tests/conventions/conventions.rules";
 use std::collections::BTreeSet;
 use std::process::{Command, ExitCode};
 
@@ -17,6 +27,7 @@ fn explained(
     before: &Counts,
     after: &Counts,
     base_rules: Result<String, String>,
+    head_rules: &str,
 ) -> Result<BTreeSet<Key>, String> {
     let existing: BTreeSet<_> = base.lines().collect();
     let mut approved = BTreeSet::new();
@@ -57,7 +68,7 @@ fn explained(
             }
             ("# introduce", []) => {
                 let previous = base_rules.as_ref().map_err(Clone::clone)?;
-                if !debt::RULES.lines().any(|code| code == *rule)
+                if !head_rules.lines().any(|code| code == *rule)
                     || previous.lines().any(|code| code == *rule)
                     || before.keys().any(|k| k.0 == *rule)
                 {
@@ -73,14 +84,19 @@ fn explained(
     Ok(approved)
 }
 
-fn compare(base: &str, head: &str, base_rules: Result<String, String>) -> Result<(), String> {
+fn compare(
+    base: &str,
+    head: &str,
+    base_rules: Result<String, String>,
+    head_rules: &str,
+) -> Result<(), String> {
     let read = |name: &str, text: &str| {
         debt::parse(text, debt::FAMILIES).map_err(|errors| format!("{name}: {}", errors.join("\n")))
     };
     let before = read("base", base)?;
     let after = read("working tree", head)?;
     if let Ok(previous) = &base_rules {
-        let registered: BTreeSet<_> = debt::RULES.lines().collect();
+        let registered: BTreeSet<_> = head_rules.lines().collect();
         for rule in previous.lines() {
             if !registered.contains(rule) {
                 return Err(format!(
@@ -89,7 +105,7 @@ fn compare(base: &str, head: &str, base_rules: Result<String, String>) -> Result
             }
         }
     }
-    let explained = explained(base, head, &before, &after, base_rules)?;
+    let explained = explained(base, head, &before, &after, base_rules, head_rules)?;
     let mut failed = false;
     let keys: BTreeSet<_> = before.keys().chain(after.keys()).collect();
     for key @ (rule, subject, item) in keys {
@@ -121,6 +137,22 @@ fn compare(base: &str, head: &str, base_rules: Result<String, String>) -> Result
     Ok(())
 }
 
+/// Pins the base, so that a moving branch cannot mix two revisions.
+fn resolve(base: &str) -> Result<String, String> {
+    let output = Command::new("git")
+        .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
+        .arg(format!("{base}^{{commit}}"))
+        .output()
+        .map_err(|e| format!("Cannot run git rev-parse: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "Cannot resolve base '{base}'. Fetch its history first (git fetch origin main for origin/main)."
+        ));
+    }
+    let commit = String::from_utf8(output.stdout).map_err(|e| format!("Invalid commit: {e}"))?;
+    Ok(commit.trim().to_owned())
+}
+
 fn snapshot(commit: &str, path: &str) -> Result<String, String> {
     let output = Command::new("git")
         .args(["show", &format!("{commit}:{path}")])
@@ -136,17 +168,24 @@ fn snapshot(commit: &str, path: &str) -> Result<String, String> {
 }
 
 fn run() -> Result<(), String> {
-    let commit = std::env::args().nth(1).ok_or("missing base commit")?;
+    // `bazel run` starts in its own directory and names the checkout here.
+    if let Some(checkout) = std::env::var_os("BUILD_WORKSPACE_DIRECTORY") {
+        std::env::set_current_dir(&checkout)
+            .map_err(|e| format!("Cannot enter {checkout:?}: {e}"))?;
+    }
+    let base = std::env::args()
+        .nth(1)
+        .ok_or("usage: conventions-diff <base>")?;
+    let commit = resolve(&base)?;
     let path = format!("crates/verona-core/{}", debt::FILE);
     let base = snapshot(&commit, &path)?;
     let head = std::fs::read_to_string(&path).map_err(|e| format!("Cannot read {path}: {e}"))?;
     // Older revisions have no registry. They can still be compared, but
     // cannot establish that a rule about to take on debt is new.
-    let rules = snapshot(
-        &commit,
-        "crates/verona-core/tests/conventions/conventions.rules",
-    );
-    compare(&base, &head, rules)
+    let rules = snapshot(&commit, RULES);
+    let head_rules =
+        std::fs::read_to_string(RULES).map_err(|e| format!("Cannot read {RULES}: {e}"))?;
+    compare(&base, &head, rules, &head_rules)
 }
 
 fn main() -> ExitCode {

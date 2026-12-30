@@ -52,9 +52,9 @@ unused_qualifications = "warn"
 
 # Lint ratchet. Lints are only ever switched on, a batch at a time, and each
 # batch is one pull request under #715. Every level in these tables is "warn"
-# (except unsafe_code, which is "forbid" so nothing can lift it); CI,
-# `just clippy` and the hk clippy step pass `-D warnings`, which makes every
-# warning fatal.
+# (except unsafe_code, which is "forbid" so nothing can lift it); .bazelrc
+# passes `-Dwarnings` to Clippy for CI, `just lint` and the hk clippy step,
+# which makes every warning fatal.
 # There is no non-fatal tier, so a lint lands either with zero hits or with
 # an #[expect(lint, reason = "...")] on the smallest item around each
 # existing hit. Never #[allow]: an expect whose lint stops firing fails the
@@ -262,9 +262,10 @@ let_underscore_must_use = "warn"
 #
 # `unused_dependencies` reports a `[dependencies]` or `[build-dependencies]`
 # entry that the targets being built do not use. Cargo never checks
-# `[dev-dependencies]`. It is `deny` because the `-D warnings` that `just
-# clippy`, CI and the hk hooks pass after `--` reaches only rustc and clippy
-# lints. At `warn`, a new unused dependency would print and still pass. Cargo
+# `[dev-dependencies]`. Only `just cargo-checks`, which CI runs too, reports
+# it. It is `deny` because the `-D warnings` that the recipe passes after `--`
+# reaches only rustc and clippy lints. At `warn`, a new unused dependency would
+# print and still pass. Cargo
 # 1.98, the MSRV, does not read `[lints.cargo]`, so the MSRV job ignores it.
 #
 # The lint does not report every unused dependency. In a trial on 1.100.1 it
@@ -295,7 +296,7 @@ azure_identity = { version = "=1.1.0-beta.2", default-features = false, features
 
 # Optional Bedrock transport and matching SDK event stream codec (#222).
 aws-config = "=1.14.0"
-aws-sdk-bedrockruntime = "=1.160.0"
+aws-sdk-bedrockruntime = "=1.161.0"
 aws-smithy-eventstream = "=0.61.6"
 aws-smithy-types = "=1.10.0"
 
@@ -303,11 +304,11 @@ aws-smithy-types = "=1.10.0"
 monty-pool = "=1.7.0"
 monty-proto = "=1.7.0"
 monty-types = "=1.7.0"
-rmcp = { version = "=3.13.0", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
+rmcp = { version = "=3.16.0", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 # Application Default Credentials for Vertex AI (#223).
-google-cloud-auth = { version = "=1.19.0", default-features = false, features = ["default-rustls-provider"] }
+google-cloud-auth = { version = "=1.20.0", default-features = false, features = ["default-rustls-provider"] }
 # Parsing and grammar bindings.
-ast-grep-core = "=0.51.3"
+ast-grep-core = "=0.51.4"
 tree-sitter = "0.27.2"
 tree-sitter-bash = "0.25.1"
 tree-sitter-python = "0.25.0"
@@ -430,7 +431,7 @@ zbus-secret-service-keyring-store = { version = "2.0.0", features = ["crypto-rus
 # Linux downcasts the store's errors to distinguish a missing Secret
 # Service from a failed one (#791). Keep both versions aligned with it.
 secret-service = { version = "6.0.0", default-features = false }
-zbus = { version = "6.9.0", default-features = false }
+zbus = { version = "6.10.0", default-features = false }
 rpassword = "7.5.5"
 rustix = { version = "1.1.6", features = ["fs", "process"] }
 

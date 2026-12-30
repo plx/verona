@@ -38,8 +38,8 @@ doc-valid-idents = ["OpenAI", "OpenRouter", ".."]
 #
 # If a path stops resolving, Clippy prints "does not refer to a reachable
 # function" or "does not refer to a reachable macro" even under `-D warnings`.
-# `just clippy`, the CI Clippy job and the hk clippy step fail on that message
-# because Clippy alone still succeeds. Set
+# Only `just cargo-checks`, which CI runs too, fails on that message, because
+# Clippy itself still succeeds. Set
 # `allow-invalid = true` only on an entry for a workspace item that exists
 # under cfg(test) alone, which the other builds cannot resolve.
 disallowed-methods = [

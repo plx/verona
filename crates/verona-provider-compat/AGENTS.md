@@ -46,11 +46,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Tests
 
-- `cargo test -p verona-provider-compat`
-- `cargo clippy -p verona-provider-compat --all-targets -- -D warnings`
+- `bazel test //crates/verona-provider-compat/...`
+- `bazel build --config=lint //crates/verona-provider-compat/...`
 - After an Open Responses change, run the ignored `official_` tests
   ([how](../../docs/testing/open-responses.md#reproduce-the-acceptance-run)).
-- `cargo test -p verona-provider-cloud --all-features` for Vertex Gemini,
-  which `just ci` skips.
+- `bazel test //crates/verona-provider-cloud/...` for Vertex Gemini.
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

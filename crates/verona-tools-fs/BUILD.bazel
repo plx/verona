@@ -1,0 +1,70 @@
+load("@crates//verona-tools-fs:data.bzl", "crate_data")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/rust:defs.bzl", "verona_crate")
+
+verona_crate(
+    name = "verona-tools-fs",
+    cargo = crate_data(),
+)
+
+exports_files(["tests/fixtures/three-pages.pdf"])
+
+filegroup(
+    name = "resources",
+    srcs = glob(["resources/**"]),
+    visibility = ["//crates:__subpackages__"],
+)
+
+# The file and shell tools in real guests (#189). Bazel's sandbox gives a test
+# its own /tmp, which the Docker daemon cannot mount, so both run outside it.
+# They stay cacheable: the key covers the tools, the tests and the image, but
+# not the version of the daemon or the kernel.
+sh_test(
+    name = "docker_test",
+    size = "medium",
+    srcs = ["tests/mounted.sh"],
+    args = [
+        "docker",
+        "$(rootpath :mounted_test)",
+        "$(rootpath //containers:mounted_guest_tar)",
+    ],
+    data = [
+        ":mounted_test",
+        "//containers:mounted_guest_tar",
+    ],
+    env_inherit = [
+        "VERONA_TEST_DOCKER",
+        "VERONA_TEST_DOCKER_SOCKET",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-docker",
+    ],
+)
+
+sh_test(
+    name = "microsandbox_test",
+    size = "medium",
+    srcs = ["tests/mounted.sh"],
+    args = [
+        "microsandbox",
+        "$(rootpath :mounted_test)",
+        "$(rootpath //containers:mounted_guest_tar)",
+        "$(rootpath @microsandbox_linux_x86_64//:msb)",
+        "$(rootpath @microsandbox_linux_x86_64//:libkrunfw)",
+    ],
+    data = [
+        ":mounted_test",
+        "//containers:mounted_guest_tar",
+        "@microsandbox_linux_x86_64//:libkrunfw",
+        "@microsandbox_linux_x86_64//:msb",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-kvm",
+    ],
+    target_compatible_with = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:linux",
+    ],
+)

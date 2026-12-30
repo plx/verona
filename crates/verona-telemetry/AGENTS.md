@@ -58,7 +58,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `crates/verona-telemetry/tests/global_init.rs`. Otherwise use
   `LogConfig::build_with_writer`.
 - Take temporary directories from `tempfile`.
-- `cargo test -p verona-telemetry`
-- `cargo clippy -p verona-telemetry --all-targets -- -D warnings`
+- `bazel test //crates/verona-telemetry/...`
+- `bazel build --config=lint //crates/verona-telemetry/...`
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

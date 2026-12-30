@@ -49,9 +49,9 @@ async fn every_call_and_listing_goes_by_the_filter_that_the_settings_name() {
         "home/config/config.toml",
         &format!(
             "permissions.default_mode='bypass'\n[lsp]\ntools=true\n[lsp.servers.fixture]\n\
-             command='python3'\nargs=['{}/../verona-lsp/tests/symbols.py','--record']\n\
+             command='python3'\nargs=['{}','--record']\n\
              languages={{fixture=['sym']}}\n",
-            env!("CARGO_MANIFEST_DIR")
+            verona_testkit::package_path!("../verona-lsp/tests/symbols.py")
         ),
     );
     write(

@@ -25,81 +25,92 @@ Before adding shared behavior, follow the
 crate notes and tests. Append `all` for the full list. This uses Git
 and Python 3 locally.
 
-Rust comes from rustup. `rust-toolchain.toml` pins the exact compiler version,
-with `rustfmt` and `clippy`, so local builds, the git hooks and CI all agree.
-Dependabot opens PRs to bump it.
+[Bazel](docs/build.md) builds, tests and lints the repository. It pins the
+exact Rust compiler, with rustfmt and Clippy, so local builds, the git hooks
+and CI all agree. `rust-toolchain.toml` names the same version for
+rust-analyzer and Cargo. Dependabot opens PRs to bump it. Change the version
+in `MODULE.bazel` in the same PR.
 
-The git hooks need [hk](https://hk.jdx.dev) plus the linters it runs. CI uses
-hk 2.16.0; install the same version locally:
+Install [Rust](https://rustup.rs) and [just](https://just.systems), then the
+other tools and the git hooks:
 
 ```sh
-cargo install hk --version 2.16.0 --locked   # or: brew install hk
-cargo install just typos-cli --locked
-go install github.com/rhysd/actionlint/cmd/actionlint@latest   # or: brew install actionlint
-cargo fetch --locked  # cache dependencies for the offline checks
-just hooks     # install the hk pre-commit and pre-push hooks
+cargo install just --locked   # or: brew install just
+just bootstrap                # tools, then the pre-commit and pre-push hooks
 ```
+
+`just bootstrap` installs Bazelisk, [hk](https://hk.jdx.dev), typos,
+cargo-deny and actionlint unless they are already there. CI uses hk 2.16.0.
+Bazel downloads compilers, Python and test fixtures itself on the first build.
 
 Common commands (run `just` for the full list):
 
 | Command             | What it does                                           |
 | ------------------- | ------------------------------------------------------ |
-| `just build`        | Build every crate                                      |
-| `just test`         | Run the test suite                                     |
-| `just clippy`       | Lint default, full and partial builds, and the binary without test features, and test the resolved logging bans |
+| `just build`        | Build every target                                     |
+| `just test`         | Test every target, without repeating unchanged tests   |
+| `just test-one verona-core:unit_tests children::` | Run the tests of one target whose path contains the text |
+| `just lint`         | Check formatting and Clippy on every target            |
 | `just fmt`          | Format all Rust code                                   |
-| `just ci`           | Check formatting, Clippy, workspace tests, both logging checks and docs |
-| `just logging-tests` | Test the facade, telemetry and CLI as isolated consumers |
-| `just logging-profiles` | Check resolved Cargo settings and the CLI warning in dev, release and dist |
-| `just ready`        | Format, apply workspace and cloud clippy fixes, then run `just ci` |
+| `just clippy-fix`   | Apply Clippy's automatic fixes with Cargo              |
+| `just ci`           | Build, test, lint and document every target, then run every hk check |
+| `just run doctor`   | Run Verona from the checkout                           |
+| `just doc verona-core` | Build one crate's documentation and print where it is |
+| `just deps`         | Record a dependency change in Bazel's lockfile         |
 | `just audit`        | Check dependency licenses, RustSec advisories and bans |
-| `just coherence`    | Enforce conventions and workspace layout offline       |
+| `just cargo-checks` | Check what only Cargo can show, such as unused dependencies |
+| `just msrv`         | Type-check on the oldest supported Rust                |
+| `just compile-fail` | Check the error codes of `compile_fail` examples on nightly |
+| `just test-docker`, `just test-kvm` | Test the file and shell tools in a Docker guest or a micro-VM |
+| `just coherence`    | Check conventions, workspace layout and duplicate-code suppressions |
 | `just coherence-base origin/main` | Compare baseline keys and cross-crate clones with a fetched commit |
 | `just conventions-report` | Print every finding, including advisory rules, without enforcing the checks |
-| `just lint`         | Run every hk check against all files                   |
-| `just dupes-markers` | Check duplicate-code suppressions offline |
+| `just hooks`        | Run every hk check against all files, or every fixer with `just hooks fix` |
 | `just dupes`        | Check suppressions and new cross-crate copies against the fetched base |
 | `just dupes-report` | Review copies by file pair, including local code and integration tests |
 
-Run `cargo fetch --locked` once to populate Cargo's cache on a fresh
-checkout. The logging checks then run offline. They use Python 3.8 or newer, a
-Unix pseudo-terminal, a temporary project and a loopback provider with
-synthetic data. The first run builds each profile twice, with and without
-`dev-disclosure`, and leaves the ordinary binary in place. To repeat
-one profile, run `python3 -B .github/scripts/test-logging-profiles.py dist`
-or substitute `dev` or `release`. The script checks the Cargo artifacts
-and reads the JSON warning separately from the answer. It sets
-`VERONA_LOG_PRIVATE=1` when running each binary and repeats the development
-feature run with the variable unset. Only the development binary with
-both the feature and the opt-in may show the synthetic path in that terminal.
+`just ci` includes the tests that need another program: the pinned ACP client,
+the Agent Skills validator, the Monty and sandbox workers and clangd. Bazel
+downloads or builds each one. The Docker and micro-VM guests, the other Rust
+versions, the audit, the Cargo checks and the two comparisons with a base
+have their own commands above.
+
+`//bazel/tests:logging_profiles_test` checks what the CLI's log discloses. It
+uses a Unix pseudo-terminal, a temporary project and a loopback provider with
+synthetic data. It runs three builds: with debug assertions and the
+`dev-disclosure` feature, and without each of them. It reads the JSON warning
+separately from the answer. It sets `VERONA_LOG_PRIVATE=1` when running each
+binary and repeats the first run with the variable unset. Only the binary with
+both, and the opt-in, may show the synthetic path in that terminal. Tag builds
+check the optimized binaries of Cargo's own profiles before packaging. To run one, use `cargo fetch --locked` once, then
+`python3 -B .github/scripts/test-logging-profiles.py dist` or substitute
+`dev` or `release`. It leaves the ordinary binary in place.
 
 The engine interleaving tests run offline with a virtual clock. They exercise a user message racing an interrupt while a tool completes cleanup. The following command replays a failing seed and checks every journal prefix.
 
 ```sh
-VERONA_SIM_SEED=17 cargo test -p verona-core --test e2e interleavings::replay_engine_seed
+bazel test //crates/verona-core:e2e_test --test_env=VERONA_SIM_SEED=17 \
+  --test_arg=interleavings::replay_engine_seed
 ```
 
 ### Check a change to an owner or convention
 
 After `just owners`, run `just coherence` for a quick check of the Rust
-sources, manifests, glossary, crate indexes and conventions baseline. It
-uses the locked dependencies already in Cargo's cache. On a fresh checkout,
-run `cargo fetch --locked` once while online. The check needs no remote
-ref or Node.js and leaves the baseline alone. Use `just conventions-report`
-to inspect individual findings, including the ones outside the hard checks.
+sources, manifests, glossary, crate indexes, conventions baseline and
+duplicate-code suppressions. The check needs no remote ref and leaves the
+baseline alone. Use `just conventions-report` to inspect individual
+findings, including the ones outside the hard checks.
 
 Before pushing, fetch the comparison history with `git fetch origin main`
 and run `just coherence-base origin/main`. It checks each baseline key and
-then runs `just dupes` against the same commit. The latter needs Node.js,
-npm and network access on first use. Also run `just ci`. Its workspace test
-suite includes both integration tests from `just coherence`.
+then runs `just dupes` against the same commit. Also run `just ci`, which
+includes the tests from `just coherence`.
 
 ### Duplicate code
 
 Run `git fetch origin main` and `just dupes origin/main`. The check uses
-Git, Python 3.8 or later, Node.js 18 or later and npm with `npm exec`.
-The first scan needs network access to fetch the pinned
-[jscpd package](.github/scripts/dupes.py). CI uses the exact base commit
+Git and Bazel. The first scan needs network access to fetch the
+[jscpd binary](MODULE.bazel) that Bazel pins. CI uses the exact base commit
 from the pull request or merge group. To repeat that comparison locally,
 pass its SHA to `just dupes`. If a new base removed a copy still present
 in your older checkout, the check can flag it as new. Rebase onto the
@@ -116,9 +127,9 @@ a copy needs to stay, explain why on the opening line and cite its issue.
 // jscpd:ignore-end
 ```
 
-`just dupes-markers` needs only Git and Python. It checks comments in
-Rust files under `crates/*/src` and `crates/*/tests`, including untracked
-files that Git does not ignore. Ranges must close in the same file and
+`//bazel/tests:dupes_markers_test` checks the comments in Rust files under
+`crates/*/src` and `crates/*/tests`. `just coherence`, `just ci` and
+`just dupes` include this check. Ranges must close in the same file and
 cannot nest. Marker text inside a Rust string is ignored.
 
 `just dupes-report` needs the same tools as `just dupes` and no base.
@@ -138,29 +149,24 @@ Hooks are managed by [hk](https://hk.jdx.dev) and configured in `hk.pkl`.
   trailing whitespace, final newlines, line endings) and fails on anything it
   cannot fix: remaining clippy warnings, typos, merge-conflict markers, large
   files, and `actionlint` errors in workflows.
-- **check** adds the targeted coherence tests for Rust, manifests, crate
-  notes, the glossary and the check configuration. It also runs the
-  logging checks described below. These steps stay out of pre-commit
-  and fix.
-- **pre-push** runs the relevant formatting and Clippy checks. It runs the
-  full workspace tests once when hk selects a Rust input. Other pushes
-  run the two coherence tests, including deletions that hk can omit from
-  the file list. Rust inputs and logging fixtures select the isolated
-  tests. Changes to manifests, the toolchain, logging and CLI sources
-  or the profile checks select the binary tests.
+- **check** runs the same checks on every file with `just hooks`, and fixes
+  nothing.
+- **pre-push** runs `bazel test --config=lint //...`: the tests, Clippy,
+  rustfmt and the documentation. Bazel skips what has not changed.
 
-CI runs coherence in the Linux and macOS workspace tests and gives
-each logging check its own job. The hk job skips those duplicates.
-Tag builds repeat the profile checks before packaging. Separate jobs cover formatting, Clippy,
-the micro-VM, docs, MSRV, dependencies and `compile_fail` error codes.
-The test jobs also run the ACP and Monty fixtures, OS sandbox and clangd.
-Linux adds Docker and the optional cloud transports. The `compile_fail` job runs the doctests on a
-pinned nightly, because only nightly rustdoc checks the error code that a
-`compile_fail` example names. On pull requests and merge-queue groups, a
-duplicate-code job fails when the change adds a copy of code that another crate
-already has; `just dupes` runs the same check locally. CI and parser fuzzing
-also run on the `merge_group` event, so a merge queue on `main` can test each
-pull request on top of the ones queued ahead of it. See the [dependency audit](docs/dependency-audit.md) for tool setup, policy and license review notes.
+CI runs that command on Linux and macOS. On a pull request it takes only the
+targets that the change can affect. Merge-queue groups and `main` take all of
+them. The macOS job leaves targets tagged `any-host`, such as the
+documentation, to Linux, except in a weekly run. The Linux job also tests the file and shell tools in Docker and in a
+micro-VM. Separate jobs cover the oldest supported Rust, `compile_fail` error
+codes, what only Cargo can show, the hk checks and the dependency audit. The
+`compile_fail` check runs the doctests on a pinned nightly, because only
+nightly rustdoc checks the error code that a `compile_fail` example names. On
+pull requests and merge-queue groups, CI also compares the conventions baseline with the base
+and fails when the change adds a copy of code that another crate already has;
+`just coherence-base` runs both checks locally. CI and parser fuzzing also run
+on the `merge_group` event, so a merge queue on `main` can test each pull
+request on top of the ones queued ahead of it. See the [dependency audit](docs/dependency-audit.md) for tool setup, policy and license review notes.
 
 ## License
 

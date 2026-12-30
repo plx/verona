@@ -51,7 +51,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Unit tests sit in `crates/verona-tools-web/src/fetch/tests.rs` and
   `crates/verona-tools-web/src/search/tests.rs`, against `wiremock`.
-- `cargo test -p verona-tools-web`
-- `cargo clippy -p verona-tools-web --all-targets -- -D warnings`
+- `bazel test //crates/verona-tools-web/...`
+- `bazel build --config=lint //crates/verona-tools-web/...`
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

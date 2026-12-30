@@ -10,7 +10,7 @@ use std::process::{Command, Output};
 
 fn invoke(args: &[&str], code: i32) -> Output {
     let home = tempfile::tempdir().expect("isolated CLI home");
-    let output = Command::new(env!("CARGO_BIN_EXE_verona"))
+    let output = Command::new(verona_testkit::binary_path!("verona"))
         .env_clear()
         .env("VERONA_HOME", home.path())
         .current_dir(home.path())
@@ -104,7 +104,7 @@ fn a_failed_command_prints_each_cause_once() {
     let cause = std::fs::read_to_string(&config)
         .expect_err("a directory does not read as text")
         .to_string();
-    let output = Command::new(env!("CARGO_BIN_EXE_verona"))
+    let output = Command::new(verona_testkit::binary_path!("verona"))
         .env_clear()
         .env("HOME", root.path())
         .env("VERONA_HOME", root.path().join("home"))
@@ -189,7 +189,7 @@ mod closed {
         }
 
         fn command(&self, project: &str, args: &[&str]) -> Command {
-            let mut command = Command::new(env!("CARGO_BIN_EXE_verona"));
+            let mut command = Command::new(verona_testkit::binary_path!("verona"));
             command
                 .env_clear()
                 .env("HOME", self.root.join("user"))
@@ -400,10 +400,8 @@ mod closed {
     #[test]
     fn an_evaluation_says_whether_it_logged_results_that_it_cannot_show() {
         let fixture = Fixture::new();
-        let evaluation = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../verona-testkit/tests/decision-evaluation"
-        );
+        let evaluation =
+            verona_testkit::package_path!("../verona-testkit/tests/decision-evaluation");
         let [corpus, plan] =
             ["seed-v1.json", "smoke-plan.json"].map(|file| format!("{evaluation}/{file}"));
         let run = |mode: &str| {

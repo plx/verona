@@ -71,7 +71,7 @@ struct Parsed {
 
 /// The workspace root.
 pub(crate) fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    Path::new(&verona_testkit::package_path!("."))
         .ancestors()
         .nth(2)
         .expect("workspace root")

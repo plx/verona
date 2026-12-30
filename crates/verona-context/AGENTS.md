@@ -48,7 +48,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 ## Tests
 
 - Unit tests sit in `src/`; there is no `tests/` directory.
-- `cargo test -p verona-context`
-- `cargo clippy -p verona-context --all-targets -- -D warnings`
+- `bazel test //crates/verona-context/...`
+- `bazel build --config=lint //crates/verona-context/...`
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

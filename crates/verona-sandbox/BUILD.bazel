@@ -1,0 +1,30 @@
+load("@crates//verona-sandbox:data.bzl", "crate_data")
+load("//bazel/rust:configured.bzl", "rerun_test")
+load("//bazel/rust:defs.bzl", "verona_crate")
+
+verona_crate(
+    name = "verona-sandbox",
+    cargo = crate_data(),
+    test_compile_data = ["//crates/verona-exec:tests/fixtures/packaged.sh"],
+)
+
+exports_files(["tests/comparison/src/main.rs"])
+
+# The `#[ignore]` tests that need the isolated worker (#215).
+[
+    rerun_test(
+        name = module + "_with_worker_test",
+        size = "medium",
+        args = [
+            module + "::",
+            "--include-ignored",
+        ],
+        paths = {"//crates/verona-sandbox/nono:verona-nono": "VERONA_TEST_NONO"},
+        tags = ["no-sandbox"],
+        test = ":unit_tests",
+    )
+    for module in [
+        "package",
+        "proxy",
+    ]
+]

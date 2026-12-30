@@ -82,7 +82,7 @@ async fn extended_breakpoints_and_zero_hits_reach_the_offline_inspector() {
             body["system"]
         );
     }
-    let inspected = Command::new(env!("CARGO_BIN_EXE_verona"))
+    let inspected = Command::new(verona_testkit::binary_path!("verona"))
         .current_dir(&fixture.root)
         .env("VERONA_HOME", fixture.root.join("home"))
         .env_remove("ANTHROPIC_API_KEY")

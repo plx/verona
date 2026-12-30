@@ -1,0 +1,89 @@
+name: Set up Bazel
+description: >-
+  Restore Bazel's cache and point it at it. Only a push to main saves, with
+  the save-bazel action, so that no pull request can write what another reads.
+
+inputs:
+  family:
+    description: Jobs that build the same things share a family.
+    required: true
+
+outputs:
+  disk-key:
+    description: The key to save this run's disk cache under.
+    value: ${{ steps.keys.outputs.disk }}
+
+runs:
+  using: composite
+  steps:
+    # Ubuntu's AppArmor rule keeps Bazel's sandbox from making a namespace.
+    # Without one, Bazel silently falls back to a weaker sandbox.
+    - name: Allow user namespaces
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        fi
+    # /usr/bin/python3 and git are launchers for Xcode's. The first launch on a
+    # machine takes seconds, and over ten on a busy one, which is longer than
+    # some tests wait for the program that they start.
+    - name: Wake Xcode's launchers
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        env -i PATH=/usr/bin:/bin python3 -c pass
+        env -i PATH=/usr/bin:/bin git --version
+    - name: Name the caches
+      id: keys
+      shell: bash
+      env:
+        PINS: ${{ hashFiles('.bazelversion', 'MODULE.bazel.lock') }}
+        FAMILY: ${{ inputs.family }}
+      run: |
+        {
+          echo "prefix=bazel-disk-v1-$RUNNER_OS-$RUNNER_ARCH-$FAMILY-"
+          echo "disk=bazel-disk-v1-$RUNNER_OS-$RUNNER_ARCH-$FAMILY-$PINS-$GITHUB_SHA"
+          echo "pins=bazel-disk-v1-$RUNNER_OS-$RUNNER_ARCH-$FAMILY-$PINS-"
+        } >> "$GITHUB_OUTPUT"
+        {
+          echo "common --config=ci"
+          # Downloads are not kept. GitHub drops the entry that went unread the
+          # longest once a repository has 10 GB. Two sets of these caches fit in
+          # that, but not with 2.7 GB of downloads: it then drops one in use.
+          echo "common --disk_cache=$HOME/.cache/bazel-disk"
+          if [[ $GITHUB_EVENT_NAME == schedule ]]; then
+            echo "test --nocache_test_results"
+            # rust_doc_test runs its examples in a build action.
+            echo "build --modify_execution_info=RustdocTest=+no-cache"
+          elif [[ $RUNNER_OS == macOS ]]; then
+            # Under `test`, so that it follows .bazelrc's own test filter.
+            echo "test --config=ci-macos"
+          fi
+        } > user.bazelrc
+    - name: Restore the action cache
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.cache/bazel-disk
+        key: ${{ steps.keys.outputs.disk }}
+        restore-keys: |
+          ${{ steps.keys.outputs.pins }}
+          ${{ steps.keys.outputs.prefix }}
+    # The hashes of the commit that a pull request merges into.
+    - name: Find the base commit
+      id: base
+      shell: bash
+      run: echo "sha=$(git rev-parse --verify --quiet HEAD^1 || true)" >> "$GITHUB_OUTPUT"
+    - name: Restore the target hashes of the base
+      if: github.event_name != 'push' && inputs.family == 'main' && steps.base.outputs.sha != ''
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.cache/bazel-diff
+        key: bazel-diff-v1-${{ runner.os }}-${{ steps.base.outputs.sha }}
+    # A cache hit renews an entry's time, so older ones went unused.
+    - name: Mark the start
+      shell: bash
+      run: |
+        mkdir -p ~/.cache/bazel-disk/ac
+        find ~/.cache/bazel-disk/ac -type f | sort > "$RUNNER_TEMP/bazel-restored"
+        touch "$RUNNER_TEMP/bazel-started"

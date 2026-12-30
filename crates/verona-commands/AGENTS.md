@@ -47,8 +47,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - `crates/verona-commands/tests/` (agents, Claude import, commands,
   registry); unit tests sit in `src/`.
-- `cargo test -p verona-commands`
-- `cargo clippy -p verona-commands --all-targets -- -D warnings`
+- `bazel test //crates/verona-commands/...`
+- `bazel build --config=lint //crates/verona-commands/...`
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md),
 [README.md](README.md).

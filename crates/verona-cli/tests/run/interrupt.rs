@@ -190,8 +190,9 @@ async fn a_second_ctrl_c_ends_a_credential_step_that_does_not_finish() {
 #[tokio::test]
 async fn ctrl_c_during_startup_kills_the_mcp_servers_already_started() {
     let fixture = Fixture::new();
-    let server =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verona-mcp/tests/fixtures/server.py");
+    let server = PathBuf::from(verona_testkit::package_path!(
+        "../verona-mcp/tests/fixtures/server.py"
+    ));
     let (ready, silent) = (fixture.root.join("ready"), fixture.root.join("silent"));
     // Neither shell exits when its input closes. The servers start in the
     // order of their names, each after the one before it has answered.
@@ -359,7 +360,13 @@ os.execv(sys.argv[1], sys.argv[1:])
     let fixture = Fixture::new();
     let mut child = fixture
         .process(NOWHERE, std::ffi::OsStr::new("python3"))
-        .args(["-c", FOREGROUND, env!("CARGO_BIN_EXE_verona"), "run", "-"])
+        .args([
+            "-c",
+            FOREGROUND,
+            &verona_testkit::binary_path!("verona"),
+            "run",
+            "-",
+        ])
         .spawn()
         .expect("start verona");
     let input = child.stdin.take();
@@ -404,7 +411,7 @@ sys.exit(os.WTERMSIG(status) if os.WIFSIGNALED(status) else 100)
         .args([
             "-c",
             TERMINAL,
-            env!("CARGO_BIN_EXE_verona"),
+            &verona_testkit::binary_path!("verona"),
             "run",
             "Hello.",
         ])

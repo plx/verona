@@ -1,0 +1,8 @@
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["msb"])
+
+filegroup(
+    name = "libkrunfw",
+    srcs = glob(["libkrunfw.so.*.*.*"]),
+)

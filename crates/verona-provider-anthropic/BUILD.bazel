@@ -1,0 +1,9 @@
+load("@crates//verona-provider-anthropic:data.bzl", "crate_data")
+load("//bazel/rust:defs.bzl", "verona_crate")
+
+verona_crate(
+    name = "verona-provider-anthropic",
+    cargo = crate_data(),
+)
+
+exports_files(["tests/fixtures/stream/web_search.sse"])

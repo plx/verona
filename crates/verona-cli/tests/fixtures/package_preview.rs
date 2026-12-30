@@ -81,7 +81,7 @@ resources:
     }
 
     pub(super) fn run(&self, placement: &str, params: &str, flags: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_verona"))
+        Command::new(verona_testkit::binary_path!("verona"))
             .env_clear()
             .current_dir(&self.repo)
             .env("VERONA_HOME", self.temp.path().join("verona"))

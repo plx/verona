@@ -1,0 +1,12 @@
+load("@crates//verona-process:data.bzl", "crate_data")
+load("//bazel/rust:defs.bzl", "verona_crate")
+
+verona_crate(
+    name = "verona-process",
+    cargo = crate_data(),
+    tests = {
+        # Bazel's sandbox on Linux has its own process ids and starts no session
+        # in them, so a test cannot name the session that it runs in.
+        "run": {"tags": ["no-sandbox"]},
+    },
+)

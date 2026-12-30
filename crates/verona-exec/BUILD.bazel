@@ -1,0 +1,11 @@
+load("@crates//verona-exec:data.bzl", "crate_data")
+load("//bazel/rust:defs.bzl", "verona_crate")
+
+verona_crate(
+    name = "verona-exec",
+    cargo = crate_data(),
+    # A test compares session ids. See the same tag in verona-process.
+    unit_test = {"tags": ["no-sandbox"]},
+)
+
+exports_files(["tests/fixtures/packaged.sh"])

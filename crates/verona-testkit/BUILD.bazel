@@ -1,0 +1,56 @@
+load("@crates//verona-testkit:data.bzl", "crate_data")
+load("//bazel/rust:defs.bzl", "verona_crate")
+
+verona_crate(
+    name = "verona-testkit",
+    cargo = crate_data(),
+    test_data = glob(["tests/parser_fuzz_*.rs"]),
+)
+
+# Suites that the engine and the CLI compile, so that a leaf crate never
+# depends on the engine.
+exports_files([
+    "decision-import/cli.rs",
+    "tests/e2e/scenarios.rs",
+    "tests/fuzz-parsers.sh",
+    "tests/scoped-resources/source.txt",
+])
+
+[
+    filegroup(
+        name = name,
+        srcs = glob(
+            [pattern],
+            exclude = exclude,
+        ),
+        visibility = ["//crates:__subpackages__"],
+    )
+    for name, pattern, exclude in [
+        (
+            "decision_evaluation_data",
+            "tests/decision-evaluation/**",
+            ["**/*.rs"],
+        ),
+        ("decision_evaluation_srcs", "tests/decision-evaluation/**/*.rs", []),
+        ("decision_import_data", "decision-import/fixtures/**", []),
+        (
+            "decision_import_srcs",
+            "decision-import/*.rs",
+            ["decision-import/cli.rs"],
+        ),
+        ("e2e_snapshots", "tests/e2e/**/*.snap", []),
+        (
+            "e2e_srcs",
+            "tests/e2e/**/*.rs",
+            ["tests/e2e/scenarios.rs"],
+        ),
+        ("layered_config", "tests/layered-config/**/*.rs", []),
+        (
+            "prompt_regressions_data",
+            "tests/prompt-regressions/**",
+            ["**/*.rs"],
+        ),
+        ("prompt_regressions_srcs", "tests/prompt-regressions/**/*.rs", []),
+        ("scoped_resources", "tests/scoped-resources/**", []),
+    ]
+]

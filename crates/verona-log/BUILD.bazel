@@ -1,0 +1,37 @@
+load("@crates//verona-log:data.bzl", "crate_data")
+load("//bazel/rust:defs.bzl", "variant", "verona_crate")
+
+verona_crate(
+    name = "verona-log",
+    benches = {
+        "allocations": "benches/logging/allocations.rs",
+        "timing": "benches/logging/timing.rs",
+    },
+    cargo = crate_data(),
+    compile_data = ["README.md"],
+    disclosure = True,
+    tests = {
+        "message": {"srcs": [
+            "tests/ui/extension.rs",
+            # Only so that rustfmt checks it.
+            "tests/ui.rs",
+        ]},
+        # It compiles consumers with Cargo, so `just cargo-checks` runs it.
+        "ui": None,
+    },
+    # The facade with every integration and the disclosure gates (#1075).
+    variants = {
+        "all_features": variant(
+            doctest = True,
+            features = [
+                "dev-disclosure",
+                "http",
+                "model-ids",
+                "test-support",
+                "uuid",
+            ],
+            replace = {"//crates/verona-log-macros": "//crates/verona-log-macros:verona-log-macros_test_support"},
+            deps = ["@crates//uuid"],
+        ),
+    },
+)

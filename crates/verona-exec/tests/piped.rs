@@ -11,8 +11,6 @@ use tokio_util::sync::CancellationToken;
 use verona_exec::process::{PipeError, PipeLimits, PipeOutput, run_piped};
 use verona_types::ByteSize;
 
-const HELPER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/packaged.sh");
-
 fn limits() -> PipeLimits {
     PipeLimits {
         stdout: ByteSize::from_mib(1),
@@ -30,7 +28,7 @@ async fn run(
     cancel: &CancellationToken,
 ) -> Result<PipeOutput, PipeError> {
     let args = [
-        OsString::from(HELPER),
+        OsString::from(verona_testkit::package_path!("tests/fixtures/packaged.sh")),
         OsString::from(action),
         OsString::from(fixed),
     ];

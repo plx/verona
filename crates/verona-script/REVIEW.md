@@ -40,7 +40,8 @@ to `verona-script`.
   `--version` probe runs through `verona_process::run` and is killed, with its
   process group, after `VERSION_PROBE_TIMEOUT`.
 - A change to `src/monty/` or to the engine's script path passes
-  `python3 crates/verona-script/tests/worker/check.py`. It installs the pinned
-  worker from `tests/worker/requirements.txt` and runs the ignored tests here
-  and `scheduler::tests::scripts` in `verona-core`. CI's test job runs it;
-  `just ci` does not.
+  `//crates/verona-script:monty_with_worker_test`,
+  `//crates/verona-script:stubs_with_worker_test` and
+  `//crates/verona-core:scripts_with_worker_test`. They run the ignored tests
+  here and `scheduler::tests::scripts` in `verona-core` with the worker that
+  `MODULE.bazel` pins.

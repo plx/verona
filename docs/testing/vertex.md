@@ -64,7 +64,7 @@ handle it before any retry.
 ## Reproduce the offline checks
 
 ```sh
-cargo test --locked -p verona-provider-cloud --features vertex
+bazel test //crates/verona-provider-cloud/...
 ```
 
 The [synthetic event fixtures](../../crates/verona-provider-cloud/src/vertex/fixtures)

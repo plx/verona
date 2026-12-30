@@ -5,9 +5,9 @@ Apply the [root checklist](../../REVIEW.md) and the
 cover the Bedrock, Vertex and Azure transports.
 
 - Every module sits behind a feature (`bedrock`, `vertex`, `azure`) that no
-  workspace crate enables. `just ci` runs clippy and rustdoc on them with
-  every feature but not their tests, which CI runs on Linux. The PR runs
-  `cargo test -p verona-provider-cloud --all-features`.
+  workspace crate enables. Bazel builds, lints and tests this crate with the
+  features that `MODULE.bazel` lists for it, so a PR that adds a feature adds
+  it there.
 - SDK and gateway error text never reaches `ErrorDetail` or a log: AWS
   diagnostics can hold request headers, inputs and credentials, Azure
   token errors can hold process output, and a gateway body can quote the

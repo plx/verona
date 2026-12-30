@@ -35,7 +35,7 @@ impl Workspace {
 
 fn definition() -> Definition {
     serde_json::from_value(json!({
-        "command":"python3", "args":[concat!(env!("CARGO_MANIFEST_DIR"),"/tests/server.py")],
+        "command":"python3", "args":[verona_testkit::package_path!("tests/server.py")],
         "languages":{"plaintext":["txt"],"other":["alt"]}
     }))
     .expect("decode fixture server definition")
@@ -297,7 +297,7 @@ async fn dropping_the_manager_kills_the_servers_process_tree() {
         "args": [
             "-c",
             r#"(sleep 2; touch survived) </dev/null >/dev/null 2>&1 & echo $! > grandchild; exec python3 "$0""#,
-            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/server.py"),
+            verona_testkit::package_path!("tests/server.py"),
         ],
         "languages": {"plaintext": ["txt"]}
     }))
@@ -553,7 +553,7 @@ async fn only_a_trusted_checkout_can_start_its_language_server() {
     let space = Workspace::new();
     let project = space.root.join(".verona");
     fs::create_dir(&project).unwrap();
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/server.py");
+    let script = PathBuf::from(verona_testkit::package_path!("tests/server.py"));
     fs::write(project.join("config.toml"), format!(
         "[lsp]\ntools=true\n[lsp.servers.peer]\ncommand='python3'\nargs=['{}']\nlanguages={{plaintext=['fixture']}}\n",
         script.display(),

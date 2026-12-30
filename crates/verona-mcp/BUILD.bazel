@@ -1,0 +1,15 @@
+load("@crates//verona-mcp:data.bzl", "crate_data")
+load("//bazel/rust:defs.bzl", "verona_crate")
+
+verona_crate(
+    name = "verona-mcp",
+    cargo = crate_data(),
+)
+
+exports_files(["tests/fixtures/http.rs"])
+
+filegroup(
+    name = "python_fixtures",
+    srcs = glob(["tests/fixtures/*.py"]),
+    visibility = ["//crates:__subpackages__"],
+)

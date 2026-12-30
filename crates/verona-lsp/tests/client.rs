@@ -36,7 +36,7 @@ async fn launch(args: &[&str]) -> Result<Client, ClientError> {
         "python3",
         |command| {
             command
-                .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/server.py"))
+                .arg(verona_testkit::package_path!("tests/server.py"))
                 .args(args);
         },
         &SecretEnvironment::default(),

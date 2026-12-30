@@ -236,7 +236,7 @@ const CASES: [Case; 8] = [
             let ask = rule("ask", "workspace", "asked/**");
             let allow = rule("allow", "workspace", "**");
             c.write("project/.verona/config.toml", &(ask + &allow));
-            let mut trust = std::process::Command::new(env!("CARGO_BIN_EXE_verona"));
+            let mut trust = std::process::Command::new(verona_testkit::binary_path!("verona"));
             trust
                 .args(["trust", "--yes"])
                 .current_dir(&c.fixture.root)

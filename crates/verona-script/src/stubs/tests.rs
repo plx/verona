@@ -461,7 +461,7 @@ mod worker {
         reason = "VERONA_TEST_MONTY names the pinned worker for these opt-in tests"
     )]
     fn runtime() -> MontyRuntime {
-        let path = env::var_os("VERONA_TEST_MONTY").expect("run tests/worker/check.py");
+        let path = env::var_os("VERONA_TEST_MONTY").expect("run :stubs_with_worker_test");
         MontyRuntime::new(path, SnapshotKey::new(Box::new([12; 32]))).unwrap()
     }
 

@@ -56,10 +56,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 
 - `crates/verona-tools/tests/sources.rs` covers tool sources through the
   public registry; unit tests sit in `src/`.
-- `cargo test -p verona-tools`
-- `cargo clippy -p verona-tools --all-targets -- -D warnings`
-- A change to a stored or hashed type also runs `cargo test -p verona-core`
-  and `cargo test -p verona-script`.
+- `bazel test //crates/verona-tools/...`
+- `bazel build --config=lint //crates/verona-tools/...`
+- A change to a stored or hashed type also runs
+  `bazel test //crates/verona-core/... //crates/verona-script/...`.
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md),
 [README.md](README.md).

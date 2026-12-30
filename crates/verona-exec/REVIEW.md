@@ -47,11 +47,9 @@ to `verona-exec`.
 - The mounted backend takes its runtime executable, image and state from host
   configuration, never from a tool argument or the repository. Guests start
   without network (`--network=none` or `--net none`) and, on Docker, with
-  `--cap-drop=ALL` and `no-new-privileges`. A change here passes the Docker
-  test that only CI's Linux job runs:
-  `cargo test -p verona-tools-fs --test mounted -- --ignored --exact docker`.
-  CI's `Micro-VM file and shell tools` job runs the `microsandbox` test in
-  the same file.
+  `--cap-drop=ALL` and `no-new-privileges`. A change here passes
+  `just test-docker` and, for microsandbox, `just test-kvm`. `just ci` leaves
+  both out, and CI runs them on Linux.
 - `LoginSnapshot` is journaled and holds only variable names, a
   `LoginCaptureDigest` and the cause of a failure. The owner-only store in
   `src/login/private.rs` verifies the digest over the version prefix, session

@@ -1,0 +1,9 @@
+load("@crates//verona-log-macros:data.bzl", "crate_data")
+load("//bazel/rust:defs.bzl", "variant", "verona_crate")
+
+verona_crate(
+    name = "verona-log-macros",
+    cargo = crate_data(),
+    proc_macro = True,
+    variants = {"test_support": variant(features = ["test-support"])},
+)

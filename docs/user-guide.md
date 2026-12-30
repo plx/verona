@@ -843,9 +843,14 @@ In particular, the Linux network filter leaves Unix sockets available.
 Use an isolated environment if the workspace or machine exposes local
 services that can act on the command's behalf.
 
-Run `bash crates/verona-sandbox/tests/check.sh` to exercise the installed
-OS policy with a temporary test workspace, system curl, a local model and a
-loopback origin fixture.
+Run the following from the checkout to exercise the OS policy with a
+temporary test workspace, system curl, a local model and a loopback origin
+fixture. [Bazel](build.md) builds its own copy of the worker.
+
+```sh
+bazel test //crates/verona-sandbox/... //crates/verona-cli:sandbox_with_worker_test
+```
+
 The [comparison](../crates/verona-sandbox/tests/comparison/README.md)
 records the platform tests and the rationale for building nono separately.
 
@@ -907,7 +912,7 @@ let context = ToolContext::new(operation)
     .with_environment(EnvironmentHandle::new(env));
 ```
 
-For a micro-VM, select `Runtime::Microsandbox { executable, home }` with the absolute `msb` path and an existing private `MSB_HOME` containing the image. Verona runs `msb` without your registry credentials, so that home must hold an image that was pulled without credentials or imported with `msb load`, for example from `docker save`. [Test the container and micro-VM backends](#test-the-container-and-micro-vm-backends) shows how Linux CI prepares its image. On macOS, use a short home path to leave room for Unix socket names. For Docker, use the local daemon socket path without a URL prefix. Keep executables, sockets and runtime state outside the workspace. When the host configures custom provider credential aliases, pass the resulting `SecretEnvironment` to `with_secret_environment`.
+For a micro-VM, select `Runtime::Microsandbox { executable, home }` with the absolute `msb` path and an existing private `MSB_HOME` containing the image. Verona runs `msb` without your registry credentials, so that home must hold an image that was pulled without credentials or imported with `msb load`, for example from `docker save`. [Test the container and micro-VM backends](#test-the-container-and-micro-vm-backends) shows how the tests prepare theirs. On macOS, use a short home path to leave room for Unix socket names. For Docker, use the local daemon socket path without a URL prefix. Keep executables, sockets and runtime state outside the workspace. When the host configures custom provider credential aliases, pass the resulting `SecretEnvironment` to `with_secret_environment`.
 
 Each command gets a fresh guest with external networking and image pulls disabled. Verona mounts the entire workspace **read-write** at its canonical path. A guest can change any mounted file, including hidden files. Use a dedicated project directory with no sensitive files or host sockets. The root must be a UTF-8 directory other than `/` and cannot contain commas, colons, double quotes or line breaks. Host file tools and guests see the same writes immediately. Only mounted files persist between commands. Concurrent commands share these files, so use separate worktrees for independent edits.
 
@@ -917,7 +922,11 @@ Startup counts toward the command timeout. Verona finishes any pending guest cre
 
 ### Test the container and micro-VM backends
 
-The [end-to-end tests](../crates/verona-tools-fs/tests/mounted.rs) use Docker CLI 29.8.2 or [microsandbox 0.9.0-rc.2](https://github.com/superradcompany/microsandbox/releases/tag/v0.9.0-rc.2) and a local `alpine:3.20` image in each runtime. Linux CI runs both tests, the microsandbox one on a runner with KVM enabled. GitHub's Apple Silicon runners cannot run nested virtual machines, so neither test runs in macOS CI. For Docker, set `VERONA_TEST_DOCKER` and `VERONA_TEST_DOCKER_SOCKET`. To use a preloaded Alpine digest like the one in Linux CI, also set `VERONA_TEST_DOCKER_IMAGE` to the image reference. Linux CI pulls its pinned digest through Google's Docker Hub mirror, `mirror.gcr.io`, so Docker Hub's limits on anonymous pulls cannot fail the job. For microsandbox, set `VERONA_TEST_MSB` and `VERONA_TEST_MSB_HOME`. Verona runs `msb` with a fresh home directory and no registry credentials, so `msb` only serves it an image that was pulled without credentials or imported with `msb load`. Linux CI imports the Docker step's pinned digest with `docker save` and `msb load --tag alpine:3.20`. Run both with `cargo test --locked -p verona-tools-fs --test mounted -- --ignored --test-threads=1`. Append the test name `docker` or `microsandbox` to exercise one runtime.
+The [end-to-end tests](../crates/verona-tools-fs/tests/mounted.rs) use Docker CLI 29.8.2 or [microsandbox 0.9.0-rc.2](https://github.com/superradcompany/microsandbox/releases/tag/v0.9.0-rc.2) and the same Alpine 3.20 image in each runtime. Linux CI runs both tests, the microsandbox one on a runner with KVM enabled. GitHub's Apple Silicon runners cannot run nested virtual machines, so neither test runs in macOS CI.
+
+Run `just test-docker` for Docker, as a user other than root. Set `VERONA_TEST_DOCKER` to the client's path if it is not on `PATH`, and `VERONA_TEST_DOCKER_SOCKET` if the daemon's socket is not `/var/run/docker.sock`. Run `just test-kvm` for microsandbox, on x86-64 Linux with read and write access to `/dev/kvm`. [Bazel](build.md) downloads the pinned microsandbox release.
+
+Bazel pulls the pinned Alpine digest through Google's Docker Hub mirror, `mirror.gcr.io`, so Docker Hub's limits on anonymous pulls cannot fail the job. Each test loads that image into its runtime. Verona runs `msb` with a fresh home directory and no registry credentials, so `msb` only serves it an image that was pulled without credentials or imported with `msb load`. The microsandbox test imports the image with `msb load --tag alpine:3.20`.
 
 ## Where the file tools may go
 

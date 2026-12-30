@@ -1,0 +1,158 @@
+"""Checks that hold between files that Bazel reads and files that Cargo reads."""
+
+load("@crates//:packages.bzl", "PACKAGES")
+load("@rules_python//python:py_test.bzl", "py_test")
+load("//bazel/rust:configured.bzl", "variant_binary", "variant_clippy")
+load("//bazel/rust:feature_audit.bzl", "feature_audit_test")
+
+_SOURCES = ["//{}:sources".format(package) for package in PACKAGES]
+
+py_test(
+    name = "manifest_test",
+    size = "small",
+    srcs = ["manifest_test.py"],
+    data = [
+        "//:Cargo.toml",
+        "//:MODULE.bazel",
+        "//.github/workflows:parser-fuzz.yml",
+        "//:rust-toolchain.toml",
+        "//bazel/rust:defs.bzl",
+        "//crates/verona-testkit:tests/fuzz-parsers.sh",
+    ],
+    tags = ["any-host"],
+)
+
+# Each compile_fail example names the error that it expects (AGENTS.md).
+py_test(
+    name = "compile_fail_codes_test",
+    size = "small",
+    srcs = ["compile_fail_codes_test.py"],
+    data = _SOURCES,
+    tags = ["any-host"],
+)
+
+py_test(
+    name = "dupes_markers_test",
+    size = "small",
+    srcs = [
+        "dupes_markers_test.py",
+        "//.github/scripts:dupes.py",
+    ],
+    data = _SOURCES,
+    imports = ["../../.github/scripts"],
+    tags = ["any-host"],
+)
+
+# What the shipped binary may contain and disclose (#1075) --------------------
+
+_FORBIDDEN = {
+    "*": [
+        "dev-disclosure",
+        "replay",
+        "test-support",
+    ],
+    "verona-script": ["monty"],
+    # A build dependency asks for it (bazel/patches). In Verona's own code it
+    # would change the bytes of protocol messages and provider requests.
+    "serde_json": ["preserve_order"],
+    "tracing": [
+        "log",
+        "log-always",
+    ],
+}
+
+_REQUIRED = [
+    "verona-log",
+    "verona-log-macros",
+    "verona-telemetry",
+]
+
+feature_audit_test(
+    name = "shipped_features_test",
+    size = "small",
+    binary = "//containers:verona_binary",
+    forbidden = _FORBIDDEN,
+    required = _REQUIRED,
+    tags = ["any-host"],
+)
+
+# The audit finds the features that a development build has.
+feature_audit_test(
+    name = "development_features_control_test",
+    size = "small",
+    binary = "//crates/verona-cli:verona",
+    forbidden = _FORBIDDEN,
+    is_control = True,
+    required = _REQUIRED,
+    tags = ["any-host"],
+)
+
+# Disclosure needs both debug assertions and the feature. These two binaries and
+# the ordinary one take each away in turn. The shipped binary has neither.
+# Third-party code has no part in that, so none of them is optimized.
+variant_binary(
+    name = "verona_with_both",
+    testonly = True,
+    binary = "//crates/verona-cli:verona",
+    dev_disclosure = True,
+    tags = ["any-host"],
+)
+
+variant_binary(
+    name = "verona_with_feature",
+    testonly = True,
+    binary = "//crates/verona-cli:verona",
+    debug_assertions = False,
+    dev_disclosure = True,
+    dev_features = False,
+    tags = ["any-host"],
+)
+
+py_test(
+    name = "logging_profiles_test",
+    size = "medium",
+    srcs = ["logging_profiles_test.py"],
+    args = [
+        "$(rootpath :verona_with_both)=discloses",
+        "$(rootpath :verona_with_feature)=private",
+        "$(rootpath //crates/verona-cli:verona)=private",
+    ],
+    data = [
+        ":verona_with_both",
+        ":verona_with_feature",
+        "//crates/verona-cli:verona",
+    ],
+    tags = ["any-host"],
+)
+
+# Code that only a test helper uses is dead without the development features,
+# which every other target has (#1437). The other flags are those of
+# :verona_with_feature, so that both share one build of the crates.
+variant_clippy(
+    name = "shipped_clippy",
+    debug_assertions = False,
+    dev_disclosure = True,
+    dev_features = False,
+    tags = ["any-host"],
+    deps = ["//crates/verona-cli:verona"] + [
+        "//" + package
+        for package in PACKAGES
+        # The binary does not contain these.
+        if package not in [
+            "crates/verona-cli",
+            "crates/verona-provider-cloud",
+            "crates/verona-testkit",
+        ]
+    ],
+)
+
+# The code that only :verona_with_both compiles. verona-log has a variant.
+variant_clippy(
+    name = "disclosure_clippy",
+    dev_disclosure = True,
+    tags = ["any-host"],
+    deps = [
+        "//crates/verona-cli:verona",
+        "//crates/verona-telemetry",
+    ],
+)

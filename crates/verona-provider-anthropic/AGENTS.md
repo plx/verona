@@ -44,11 +44,11 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Tests
 
-- `cargo test -p verona-provider-anthropic`; stream goldens in
+- `bazel test //crates/verona-provider-anthropic/...`; stream goldens in
   `crates/verona-provider-anthropic/tests/fixtures/stream/` change only
-  with `VERONA_UPDATE_STREAM_GOLDENS=1`.
-- `cargo clippy -p verona-provider-anthropic --all-targets -- -D warnings`
-- `cargo test -p verona-provider-cloud --all-features` for Bedrock and
-  Vertex, which `just ci` skips.
+  through
+  `VERONA_UPDATE_STREAM_GOLDENS=1 cargo test -p verona-provider-anthropic`.
+- `bazel build --config=lint //crates/verona-provider-anthropic/...`
+- `bazel test //crates/verona-provider-cloud/...` for Bedrock and Vertex.
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

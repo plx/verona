@@ -53,10 +53,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Unit tests sit in `src/`. `crates/verona-tools-fs/tests/mounted.rs`
   runs the tools in Docker and microsandbox guests and is ignored.
-- `cargo test -p verona-tools-fs`
-- `cargo clippy -p verona-tools-fs --all-targets -- -D warnings`
-- After an I/O change, with `VERONA_TEST_DOCKER`, `VERONA_TEST_DOCKER_SOCKET`
-  and `VERONA_TEST_DOCKER_IMAGE` set, as only CI's Linux job does:
-  `cargo test -p verona-tools-fs --test mounted -- --ignored --exact docker`
+- `bazel test //crates/verona-tools-fs/...`
+- `bazel build --config=lint //crates/verona-tools-fs/...`
+- After an I/O change, run `just test-docker` as a user other than root and,
+  on x86-64 Linux with `/dev/kvm`, `just test-kvm`. `just ci` leaves both
+  out. CI runs them on Linux.
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

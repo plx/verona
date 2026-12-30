@@ -19,7 +19,7 @@ fn a_cutoff_outside_zero_to_one_is_a_usage_error() {
         let mut args = vec!["--min-probability", "0.9", "--min-confidence", "0.8"];
         let index = args.iter().position(|arg| *arg == flag).unwrap();
         args[index + 1] = value;
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
+        let output = std::process::Command::new(verona_testkit::binary_path!("verona"))
             .args([
                 "decision-eval",
                 "replay",

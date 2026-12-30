@@ -80,7 +80,7 @@ to the entered region in the same transition as the opening acknowledgment.
 Closing replaces the region with the result for the original call.
 The proposal still needs normal lifecycle and tool permission checks.
 
-Run `cargo test -p verona-core --test engine_api scoped_skill_body_leaves_context -- --nocapture`
+Run `bazel test //crates/verona-core:engine_api_test --test_arg=scoped_skill_body_leaves_context --test_arg=--nocapture --test_output=all`
 to compare compact JSON bytes of the final request's conversation items.
 The fixture repeats a 30-byte instruction 256 times. On macOS, a plain
 load grew from 777 to 8,457 bytes. After a scoped finish, both requests
@@ -99,6 +99,6 @@ each grant. Default policy grants nothing.
 
 ## Validator conformance
 
-Run `just skill-conformance` with Python 3.11 or newer to compare Verona and the upstream `skills-ref validate` CLI on each fixture. The job installs the pinned validator in a temporary virtual environment and removes it after testing. A validator execution error also fails the check. `just ci` checks the same corpus against the expected results offline.
+Run `bazel test //crates/verona-skills:reference_test` to compare Verona and the upstream `skills-ref validate` CLI on each fixture. Bazel supplies Python and the pinned validator. A validator execution error also fails the check. `//crates/verona-skills:conformance_test` checks the same corpus against the expected results without the validator. `just ci` runs both.
 
-The tested Agent Skills specification and validator share revision `83021e2be457a9b6679148719c1f6074f0ad975e` (November 4, 2026). The reference requirements pin the source archive digest and dependency versions. Update the revision and digest together and rerun the differential corpus when adopting a new specification. [Tested specification and reference code](https://github.com/agentskills/agentskills/tree/83021e2be457a9b6679148719c1f6074f0ad975e)
+The tested Agent Skills specification and validator share revision `83021e2be457a9b6679148719c1f6074f0ad975e` (November 4, 2026). [`MODULE.bazel`](../../MODULE.bazel) pins the source archive digest, and the [reference requirements](tests/reference/requirements.txt) pin the dependency versions. Update the revision and digest together and rerun the differential corpus when adopting a new specification. [Tested specification and reference code](https://github.com/agentskills/agentskills/tree/83021e2be457a9b6679148719c1f6074f0ad975e)

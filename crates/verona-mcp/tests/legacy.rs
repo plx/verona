@@ -33,7 +33,7 @@ use verona_tools::{
 const LIMIT: Duration = Duration::from_secs(10);
 
 fn endpoint(dir: &Path) -> Endpoint {
-    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/legacy.py");
+    let script = PathBuf::from(verona_testkit::package_path!("tests/fixtures/legacy.py"));
     Endpoint::Stdio {
         program: "python3".into(),
         args: vec![script.into()],

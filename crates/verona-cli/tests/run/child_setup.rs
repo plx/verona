@@ -12,7 +12,7 @@ use crate::chat::frame;
 use crate::web_search::{completed, configure, search_tools};
 use crate::{response_with, responses_reply, thinking_first};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, path::PathBuf};
 use tokio::process::Command;
 use verona_core::api::Engine;
 
@@ -456,7 +456,9 @@ fn add_mcp_server(project: &Project) {
 
 /// Adds the MCP server `script`, one of the fixtures of `verona-mcp`, in `mode`.
 fn add_mcp_fixture(project: &Project, script: &str, mode: &str) {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../verona-mcp/tests/fixtures");
+    let fixtures = PathBuf::from(verona_testkit::package_path!(
+        "../verona-mcp/tests/fixtures"
+    ));
     let server = json!({"command":"python3","args":[fixtures.join(script),mode]});
     project.write(
         ".mcp.json",

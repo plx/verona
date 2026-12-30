@@ -484,18 +484,24 @@ mod tests {
             loads: tokio::sync::Mutex::new(()),
             sessions: Mutex::default(),
         });
+        // Cargo starts a test in its package, Bazel above every package.
+        let dir = if workspace.join("src").is_dir() {
+            "src"
+        } else {
+            "crates"
+        };
         let refused = "session cwd must match the configured Verona workspace";
         // The host answers a request that passes the check with this error.
         let passed = "sessions are attached";
         let (peer, _lines) = Peer::connect(1);
         for (cwd, message) in [
             (workspace.clone(), passed),
-            (workspace.join("src/.."), passed),
+            (workspace.join(dir).join(".."), passed),
             // This leads to the workspace too, but only from the directory
             // that this process runs in.
             (PathBuf::from("."), refused),
             (PathBuf::new(), refused),
-            (workspace.join("src"), refused),
+            (workspace.join(dir), refused),
             (workspace.join("missing"), refused),
         ] {
             let request = serde_json::from_value(json!({"cwd": cwd, "mcpServers": []})).unwrap();

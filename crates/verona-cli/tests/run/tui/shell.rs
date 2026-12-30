@@ -42,7 +42,7 @@ fn terminal(project: &Path, home: &Path, plan: &Value) -> Command {
             "-c",
             include_str!("pty.py"),
             &plan.to_string(),
-            env!("CARGO_BIN_EXE_verona"),
+            &verona_testkit::binary_path!("verona"),
             "tui",
         ]);
     command

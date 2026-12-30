@@ -121,7 +121,7 @@ async fn run_one(task: &Task, provider: &Provider) -> Result<Value> {
     let temp = tempdir()?;
     let root = temp.path().join("project");
     workspace(&root)?;
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_verona"));
+    let mut cmd = Command::new(verona_testkit::binary_path!("verona"));
     cmd.current_dir(&root)
         .env_clear()
         .env("VERONA_HOME", temp.path().join("verona"))

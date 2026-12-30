@@ -16,9 +16,8 @@ to `verona-tools-fs`.
 - File access goes through the call's `Environment` (`resolve`, `metadata`,
   `read`, `write_atomic`), never `std::fs` on a path the model gave. Only glob,
   list and grep walk host files, after `Environment::has_host_files` and after
-  resolving their start inside the roots. A change to this I/O passes the
-  Docker test that only CI's Linux job runs:
-  `cargo test -p verona-tools-fs --test mounted -- --ignored --exact docker`.
+  resolving their start inside the roots. A change to this I/O passes
+  `just test-docker`. `just ci` leaves it out, and CI runs it on Linux.
 - Every tool that takes a path refuses one the model may not see with
   `PathVisibility::refuse` (`src/visibility.rs`), which checks each name the path
   has on the way. A tool that walks a tree makes that check for the start with

@@ -1,0 +1,14 @@
+load("@crates//verona-prompt:data.bzl", "crate_data")
+load("//bazel/rust:defs.bzl", "verona_crate")
+
+verona_crate(
+    name = "verona-prompt",
+    cargo = crate_data(),
+    compile_data = glob(["templates/**"]),
+)
+
+filegroup(
+    name = "render_fixtures",
+    srcs = glob(["tests/fixtures/render/**"]),
+    visibility = ["//crates:__subpackages__"],
+)

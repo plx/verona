@@ -20,9 +20,8 @@ to `verona-syntax`.
   cannot exhaust the Rust stack.
 - A change to `src/shell.rs` passes the parser fuzz job. `fuzz_shell`
   (`crates/verona-testkit/tests/parser_fuzz_shell.rs`) is a bolero test, so
-  `cargo test --workspace`, and with it `just ci`, runs it over a small set
-  of generated inputs. The coverage-guided run, on a pinned nightly, happens
-  only in CI's "Parser fuzzing" workflow
+  `just ci` runs it over a small set of generated inputs. The coverage-guided
+  run, on a pinned nightly, happens only in CI's "Parser fuzzing" workflow
   (`.github/workflows/parser-fuzz.yml`), so a passing `just ci` does not show
   that the fuzz job passes.
 - Shell source reaches tree-sitter-bash only through `parse_tree`
@@ -34,6 +33,6 @@ to `verona-syntax`.
   ranges are ordered, non-overlapping byte ranges of the original input.
 - Each grammar feature builds alone. `verona-permissions` and
   `verona-testkit` enable only `bash`, `verona-tools-fs` enables
-  `structural`, and the README offers `python` alone. CI builds only the
-  workspace, where features unify, so the PR says it ran
-  `cargo check -p verona-syntax --no-default-features` with each feature.
+  `structural`, and the README offers `python` alone. `just ci` lints and
+  tests each feature set in `variants` (`BUILD.bazel`), so a PR that adds a
+  feature adds it there.

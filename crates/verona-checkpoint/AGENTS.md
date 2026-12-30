@@ -53,8 +53,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - `crates/verona-checkpoint/tests/` needs `git` on `PATH`. The launcher
   test in `crates/verona-checkpoint/src/git.rs` runs only on macOS.
-- `cargo test -p verona-checkpoint`
-- `cargo clippy -p verona-checkpoint --all-targets -- -D warnings`
+- `bazel test //crates/verona-checkpoint/...`
+- `bazel build --config=lint //crates/verona-checkpoint/...`
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md),
 [README.md](README.md).
