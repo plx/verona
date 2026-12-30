@@ -1,4 +1,4 @@
-# TEMPORARY: where the CLI's own tests spend their time on macOS. Removed once answered.
+# TEMPORARY: do the tests wait for the disk? Removed once answered.
 name: Probe
 on:
   push:
@@ -8,7 +8,13 @@ permissions:
   contents: read
 jobs:
   probe:
-    runs-on: macos-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    env:
+      TESTS: //crates/verona-cli:run_test //crates/verona-core:unit_tests //crates/verona-core:engine_api_test //crates/verona-cli:config_test //crates/verona-store:unit_tests
     steps:
       - uses: actions/checkout@v7
         with:
@@ -16,45 +22,34 @@ jobs:
       - uses: ./.github/actions/bazel
         with:
           family: main
-      - name: Build
+      - name: Build the tests
         run: |
-          bazel build --host_compilation_mode=opt --remote_download_outputs=toplevel //crates/verona-cli:verona //crates/verona-cli:run_test
-          bazel run --host_compilation_mode=opt --remote_download_outputs=toplevel --script_path="$RUNNER_TEMP/run.sh" //crates/verona-cli:run_test
-      - name: One command and one turn
+          # shellcheck disable=SC2086
+          bazel build --host_compilation_mode=opt $TESTS
+      - name: On disk
         run: |
-          cat > "$RUNNER_TEMP/turn.py" <<'P'
-          import http.server, os, resource, subprocess, sys, tempfile, threading, time
-          sys.path.insert(0, "bazel/tests")
-          import logging_profiles_test as L
-          binary = os.path.abspath("bazel-bin/crates/verona-cli/verona")
-          def timed(name, *command, **options):
-              before, started = resource.getrusage(resource.RUSAGE_CHILDREN), time.time()
-              done = subprocess.run(command, capture_output=True, **options)
-              after = resource.getrusage(resource.RUSAGE_CHILDREN)
-              print(f"{name:8} rc {done.returncode} wall {time.time() - started:.2f} user {after.ru_utime - before.ru_utime:.2f} sys {after.ru_stime - before.ru_stime:.2f}", flush=True)
-          for _ in range(4):
-              timed("version", binary, "--version")
-          with tempfile.TemporaryDirectory() as tmp, http.server.ThreadingHTTPServer(("127.0.0.1", 0), L.Provider) as server:
-              server.requests = []
-              threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
-              env = dict(PATH="/opt/homebrew/bin:/bin:/usr/bin", HOME=tmp + "/user", VERONA_HOME=tmp + "/home", OPENAI_API_KEY=L.KEY,
-                         OPENAI_BASE_URL=f"http://127.0.0.1:{server.server_port}/v1", NO_PROXY="127.0.0.1")
-              os.makedirs(tmp + "/p")
-              turn = [binary, "run", "--model", L.MODEL, L.QUESTION]
-              for _ in range(5):
-                  timed("turn", *turn, env=env, cwd=tmp + "/p", stdin=subprocess.DEVNULL)
-              for number in range(3):
-                  child = subprocess.Popen(turn, env=env, cwd=tmp + "/p", stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                  subprocess.run(["/usr/bin/sample", str(child.pid), "3", "1", "-mayDie", "-file", f"{tmp}/sample{number}"], capture_output=True)
-                  child.wait()
-              print(open(f"{tmp}/sample2").read()[:14000])
-              server.shutdown()
-          P
-          python3 -B "$RUNNER_TEMP/turn.py"
-      - name: All of them, with more threads
+          # shellcheck disable=SC2086
+          bazel test --host_compilation_mode=opt --nocache_test_results --local_test_jobs=1 -k $TESTS || true
+      - name: In memory
         run: |
-          for threads in 3 6 10; do
-            echo "threads $threads"
-            RUST_TEST_THREADS=$threads PATH=/opt/homebrew/bin:/usr/local/bin:/bin:/usr/bin /usr/bin/time -l "$RUNNER_TEMP/run.sh" > out.txt 2> err.txt || true
-            grep -aE 'test result|FAILED' out.txt err.txt; grep -aE ' real | user | sys ' err.txt
-          done
+          if [[ $RUNNER_OS == macOS ]]; then
+            disk=$(hdiutil attach -nomount ram://6291456 | tr -d '[:space:]')
+            diskutil apfs create "$disk" verona-tests
+            export TMPDIR=/Volumes/verona-tests
+            flags=(--sandbox_writable_path=/Volumes/verona-tests)
+          else
+            flags=(--sandbox_tmpfs_path=/tmp)
+          fi
+          # shellcheck disable=SC2086
+          bazel test --host_compilation_mode=opt --nocache_test_results --local_test_jobs=1 -k "${flags[@]}" $TESTS || true
+          df -h /Volumes/verona-tests || true
+      - name: In memory, together
+        run: |
+          if [[ $RUNNER_OS == macOS ]]; then
+            export TMPDIR=/Volumes/verona-tests
+            flags=(--sandbox_writable_path=/Volumes/verona-tests)
+          else
+            flags=(--sandbox_tmpfs_path=/tmp)
+          fi
+          # shellcheck disable=SC2086
+          bazel test --host_compilation_mode=opt --nocache_test_results -k "${flags[@]}" $TESTS
