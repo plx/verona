@@ -1,6 +1,10 @@
 //! Check changes to conventions debt without building the workspace (#1033).
 
 #![forbid(unsafe_code)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "a repository tool links no Verona crate. It runs Git and reads the checkout that Bazel names"
+)]
 
 #[path = "../../crates/verona-core/tests/conventions/debt.rs"]
 #[expect(

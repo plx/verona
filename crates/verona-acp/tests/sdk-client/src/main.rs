@@ -1,4 +1,8 @@
 //! A pinned official ACP v1 editor client for the binary conformance test (#287).
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the client starts verona as an editor does and links no Verona crate"
+)]
 use agent_client_protocol::{
     Agent, ByteStreams, Client, RequestCancellation,
     schema::ProtocolVersion,
