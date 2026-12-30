@@ -2,10 +2,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use google_cloud_auth::{
-    credentials::{CredentialsProvider, EntityTag},
-    errors::CredentialsError,
-};
+use google_cloud_auth::credentials::{CredentialsProvider, EntityTag};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use tokio::process::Command;
@@ -61,8 +58,10 @@ impl CredentialsProvider for Rotating {
         }))
     }
 
-    fn universe_domain(&self) -> impl Future<Output = Option<String>> + Send {
-        std::future::ready(Some("googleapis.com".into()))
+    fn try_universe_domain(
+        &self,
+    ) -> impl Future<Output = Result<Option<String>, CredentialsError>> + Send {
+        std::future::ready(Ok(Some("googleapis.com".into())))
     }
 }
 
@@ -704,6 +703,64 @@ async fn only_a_frozen_vertex_request_with_google_authorization_can_send() {
     );
 }
 
+/// Has a token, but answers `universe` when asked which Google Cloud it is for.
+#[derive(Debug)]
+struct Universe {
+    token: Rotating,
+    universe: Result<&'static str, bool>,
+}
+
+impl CredentialsProvider for Universe {
+    async fn headers(
+        &self,
+        extensions: Extensions,
+    ) -> Result<CacheableResource<HeaderMap>, CredentialsError> {
+        self.token.headers(extensions).await
+    }
+
+    fn try_universe_domain(
+        &self,
+    ) -> impl Future<Output = Result<Option<String>, CredentialsError>> + Send {
+        std::future::ready(match self.universe {
+            Ok(domain) => Ok(Some(domain.into())),
+            Err(transient) => Err(CredentialsError::from_msg(transient, "private lookup")),
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_token_for_another_or_an_unknown_google_cloud_is_never_requested_or_sent() {
+    let server = MockServer::start().await;
+    let unavailable = ProviderError::Network {
+        detail: ErrorDetail::new("Vertex credential service unavailable"),
+        should_retry: None,
+    };
+    for (universe, expected) in [
+        (Ok("example.test"), auth()),
+        (Err(false), auth()),
+        (Err(true), unavailable),
+    ] {
+        let token = Rotating::default();
+        let client = local(
+            &server,
+            Universe {
+                token: token.clone(),
+                universe,
+            },
+        );
+        let (prepared, _) = prepare(&client, &question(CLAUDE));
+        assert_eq!(send(&client, prepared).await.unwrap_err(), expected);
+        assert_eq!(token.0.load(Ordering::SeqCst), 0);
+    }
+    assert!(
+        server
+            .received_requests()
+            .await
+            .expect("traffic")
+            .is_empty()
+    );
+}
+
 #[tokio::test]
 async fn vertex_context_limits_are_distinct_from_other_bad_requests_and_never_echo_input() {
     let server = MockServer::start().await;
@@ -893,8 +950,10 @@ impl CredentialsProvider for Pending {
         self.0.notify_one();
         std::future::pending().await
     }
-    fn universe_domain(&self) -> impl Future<Output = Option<String>> + Send {
-        std::future::ready(None)
+    fn try_universe_domain(
+        &self,
+    ) -> impl Future<Output = Result<Option<String>, CredentialsError>> + Send {
+        std::future::ready(Ok(None))
     }
 }
 

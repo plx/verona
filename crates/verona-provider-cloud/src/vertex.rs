@@ -54,6 +54,7 @@ use futures::{StreamExt, TryStreamExt, stream};
 use google_cloud_auth::credentials::{
     Builder, CacheableResource, Credentials as GoogleCredentials,
 };
+use google_cloud_auth::errors::CredentialsError;
 use http::{Extensions, HeaderMap, header::AUTHORIZATION};
 use tokio_util::sync::CancellationToken;
 use url::Url;
@@ -111,6 +112,19 @@ impl fmt::Debug for Vertex {
 
 fn auth() -> ProviderError {
     ProviderError::Auth(ErrorDetail::new("Vertex requires Google Cloud credentials"))
+}
+
+/// Keeps only whether a retry can help, since the SDK's error can quote the
+/// credentials.
+fn credentials_failed(error: &CredentialsError) -> ProviderError {
+    if error.is_transient() {
+        ProviderError::Network {
+            detail: ErrorDetail::new("Vertex credential service unavailable"),
+            should_retry: None,
+        }
+    } else {
+        auth()
+    }
 }
 
 impl Vertex {
@@ -218,8 +232,9 @@ impl Vertex {
     async fn authorize(&self) -> Result<HeaderMap, ProviderError> {
         if self
             .credentials
-            .universe_domain()
+            .try_universe_domain()
             .await
+            .map_err(|e| credentials_failed(&e))?
             .is_some_and(|domain| domain != "googleapis.com")
         {
             return Err(auth());
@@ -228,16 +243,7 @@ impl Vertex {
             .credentials
             .headers(Extensions::new())
             .await
-            .map_err(|e| {
-                if e.is_transient() {
-                    ProviderError::Network {
-                        detail: ErrorDetail::new("Vertex credential service unavailable"),
-                        should_retry: None,
-                    }
-                } else {
-                    auth()
-                }
-            })?
+            .map_err(|e| credentials_failed(&e))?
         else {
             // We supplied no cache tag and have no previous header to reuse.
             return Err(auth());
