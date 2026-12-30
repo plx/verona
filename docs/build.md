@@ -103,9 +103,9 @@ look for flakiness.
 One checkout needs about 16 GB: the build's outputs, mostly test programs, and
 the toolchains and crates that Bazel downloads. `just bootstrap` notices a
 Claude Code cloud container or a disk under 64 GB and writes `limits.bazelrc`,
-which turns on the `small-disk` configuration in `.bazelrc`. Run
-`bash bazel/limits.sh` to do only that. The file is not checked in, and no other
-machine has it.
+which turns on the `small-disk` configuration in `.bazelrc`. It cuts the outputs
+from about 10 GB to 8. Run `bash bazel/limits.sh` to do only that. The file is
+not checked in, and no other machine has it.
 
 A second checkout has its own outputs. A disk cache has no size limit unless
 you set one, as `small-disk` does. `bazel clean` frees a checkout's outputs.
