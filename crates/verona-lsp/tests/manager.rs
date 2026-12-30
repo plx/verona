@@ -274,8 +274,8 @@ async fn wait_for_pid(path: &Path) {
         .expect("the background job should start");
 }
 
-/// Check that a background job that would create `marker` two seconds after
-/// it started did not survive.
+/// Check that a background job that would create `marker` within two seconds
+/// did not survive.
 #[cfg(unix)]
 async fn assert_no_survivor(marker: &Path) {
     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -291,12 +291,13 @@ async fn assert_no_survivor(marker: &Path) {
 async fn dropping_the_manager_kills_the_servers_process_tree() {
     let space = Workspace::new();
     // `exec` replaces the shell, so the background job becomes a child of the
-    // server. It runs in the root, the server's working directory.
+    // server. It runs in the root, the server's working directory, and waits
+    // for `stopped`, however long the server takes to start.
     let def: Definition = serde_json::from_value(json!({
         "command": "/bin/sh",
         "args": [
             "-c",
-            r#"(sleep 2; touch survived) </dev/null >/dev/null 2>&1 & echo $! > grandchild; exec python3 "$0""#,
+            r#"(for _ in $(seq 600); do [ -e stopped ] && touch survived && break; sleep 0.05; done) </dev/null >/dev/null 2>&1 & echo $! > grandchild; exec python3 "$0""#,
             verona_testkit::package_path!("tests/server.py"),
         ],
         "languages": {"plaintext": ["txt"]}
@@ -311,6 +312,7 @@ async fn dropping_the_manager_kills_the_servers_process_tree() {
         .unwrap();
     wait_for_pid(&space.root.join("grandchild")).await;
     drop(manager);
+    fs::write(space.root.join("stopped"), "").unwrap();
     assert_no_survivor(&space.root.join("survived")).await;
 }
 
