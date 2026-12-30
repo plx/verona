@@ -12,6 +12,10 @@ build --nolegacy_important_outputs
 # does. A build from nothing takes a quarter less time, and an edit no more.
 build --host_compilation_mode=fastbuild
 
+# Start Python programs with a shell script that runs the pinned interpreter. By
+# default rules_python starts them with whatever python3 is on the machine.
+build --@rules_python//python/config_settings:bootstrap_impl=script
+
 # Lints. An aspect adds a cached Clippy and rustfmt action to each target.
 # `bazel build` with one of these runs only the lints and what they need.
 # `bazel test` always builds the ordinary outputs too.
