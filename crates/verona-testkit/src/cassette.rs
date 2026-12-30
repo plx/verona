@@ -693,19 +693,29 @@ impl LocalServer {
             .await
             .map_err(CassetteError::Server)?;
         let address = listener.local_addr().map_err(CassetteError::Server)?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "LocalServer holds the handle and aborts the task on drop"
+        )]
         let accept = tokio::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
                     continue;
                 };
                 let handler = Arc::clone(&handler);
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "a connection ends with its client, which sees a failure itself"
+                )]
                 tokio::spawn(async move {
                     let service = service_fn(move |request| {
                         let handler = Arc::clone(&handler);
                         async move { Ok::<_, Infallible>(handler.handle(request).await) }
                     });
-                    // A connection that fails only affects its own client,
-                    // which sees the error itself.
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "a connection that fails only affects its own client, which sees the error itself"
+                    )]
                     let _ = http1::Builder::new()
                         .serve_connection(TokioIo::new(stream), service)
                         .await;
@@ -1974,6 +1984,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test awaits the slow request"
+    )]
     async fn recording_keeps_request_arrival_order() {
         let upstream = MockServer::start().await;
         Mock::given(path("/slow"))

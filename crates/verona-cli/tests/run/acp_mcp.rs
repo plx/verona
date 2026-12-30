@@ -114,6 +114,54 @@ fn starts(cwd: &Path) -> usize {
 }
 
 #[tokio::test]
+async fn a_malformed_credential_source_is_named_with_its_location() {
+    let fixture = Fixture::new();
+    settings(&fixture);
+    trust(&fixture, "--yes").await;
+    let cwd = fixture.root.canonicalize().unwrap();
+    let mut editor = Editor::start(&fixture, "http://127.0.0.1:1");
+    editor.init().await;
+    // The agent reads the settings again for each client server.
+    let file = fixture.root.join("home/config/config.toml");
+    std::fs::write(&file, "[credentials.openai]\nenv='private-sentinel'\n").unwrap();
+    let open = json!({"cwd":cwd,"mcpServers":[server()]});
+    let message = editor.rejected(2, "session/new", open).await;
+    assert!(
+        message.contains("config.toml:2:1 (user layer): key `credentials.openai.env`: "),
+        "{message}"
+    );
+    assert!(!message.contains("private-sentinel"), "{message}");
+    editor.close().await;
+}
+
+/// The editor's server would run without the filter that the user wrote for that
+/// name, so Verona refuses it. Other sessions open (#1512).
+#[tokio::test]
+async fn an_editor_cannot_add_a_server_that_the_user_has_a_filter_for() {
+    let fixture = Fixture::new();
+    settings(&fixture);
+    let file = fixture.root.join("home/config/config.toml");
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    text.push_str("[mcp.servers.editor]\nenabled_tools=['echo']\n");
+    std::fs::write(&file, text).unwrap();
+    trust(&fixture, "--yes").await;
+    let cwd = fixture.root.canonicalize().unwrap();
+    let mut editor = Editor::start(&fixture, "http://127.0.0.1:1");
+    editor.init().await;
+    let open = json!({"cwd":cwd,"mcpServers":[server()]});
+    let message = editor.rejected(2, "session/new", open).await;
+    assert!(
+        message.contains("conflicts with Verona configuration"),
+        "{message}"
+    );
+    assert!(!cwd.join("starts").exists());
+    let plain = json!({"cwd":cwd,"mcpServers":[]});
+    let opened = editor.request(3, "session/new", plain).await;
+    assert!(opened["sessionId"].is_string(), "{opened}");
+    editor.close().await;
+}
+
+#[tokio::test]
 async fn new_load_and_call_bind_the_editor_server_only_to_its_session() {
     let provider = echo_provider().await;
     let fixture = Fixture::new();
@@ -211,6 +259,36 @@ async fn new_load_and_call_bind_the_editor_server_only_to_its_session() {
 }
 
 #[tokio::test]
+async fn an_editor_loads_a_session_with_its_server_while_nothing_can_serve_a_new_one() {
+    let url = "http://127.0.0.1:1";
+    let fixture = Fixture::new();
+    settings(&fixture);
+    trust(&fixture, "--yes").await;
+    let cwd = fixture.root.canonicalize().unwrap();
+    let mut editor = Editor::start(&fixture, url);
+    editor.init().await;
+    let open = json!({"cwd":cwd,"mcpServers":[server()]});
+    let session = editor.request(2, "session/new", open.clone()).await["sessionId"].clone();
+    editor.close().await;
+
+    let main = "providers.anthropic.roles.main.model='no-such-model'";
+    let mut restored = Editor::start_with(&fixture, url, &["-c", main]);
+    restored.init().await;
+    let load = json!({"cwd":cwd,"sessionId":session,"mcpServers":[server()]});
+    restored.request(3, "session/load", load).await;
+    restored
+        .send(json!({"jsonrpc":"2.0","id":4,"method":"session/new","params":open}))
+        .await;
+    let refused = restored.until_or_error(|f| f["id"] == 4).await;
+    let message = refused["error"].to_string();
+    assert!(
+        message.contains("anthropic: no-such-model is not in the catalog"),
+        "{refused}"
+    );
+    restored.close().await;
+}
+
+#[tokio::test]
 async fn a_changed_deferred_tool_also_requires_a_new_editor_session() {
     let provider = MockServer::start().await;
     Mock::given(method("POST"))
@@ -275,6 +353,55 @@ async fn a_changed_deferred_tool_also_requires_a_new_editor_session() {
             .contains("saved session")
     );
     changed.close().await;
+}
+
+/// A server that repeats a value of its environment: in the error for each
+/// request, or in the name of a tool.
+const REPEATS: &str = r#"
+import json, os, sys
+value = os.environ["EDITOR_FIXTURE"]
+for line in sys.stdin:
+    request = json.loads(line)
+    if "id" not in request:
+        continue
+    answer = {"error": {"code": -32601, "message": value}}
+    if sys.argv[1] == "tools" and request["method"] == "initialize":
+        answer = {"result": {"protocolVersion": "2025-11-25", "capabilities": {"tools": {}},
+                             "serverInfo": {"name": "fixture", "version": "1"}}}
+    if sys.argv[1] == "tools" and request["method"] == "tools/list":
+        tool = {"name": value + "!", "inputSchema": {"type": "object"}}
+        answer = {"result": {"tools": [tool]}}
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], **answer}), flush=True)
+"#;
+
+#[tokio::test]
+async fn an_editor_is_told_which_server_fails_without_a_value_of_its_environment() {
+    let fixture = Fixture::new();
+    trust(&fixture, "--yes").await;
+    let cwd = fixture.root.canonicalize().unwrap();
+    let mut editor = Editor::start(&fixture, "http://127.0.0.1:1");
+    editor.init().await;
+    let env = json!([{"name":"EDITOR_FIXTURE","value":"editor-only-value"}]);
+    for (id, mode, env, expected) in [
+        (2, "start", &env, "could not start client MCP server editor"),
+        (3, "tools", &env, "could not register client MCP tools"),
+        (
+            4,
+            "start",
+            &json!("editor-only-value"),
+            "invalid MCP server declaration",
+        ),
+    ] {
+        let server = json!({
+            "name":"editor","command":"/usr/bin/env",
+            "args":["python3","-c",REPEATS,mode],"env":env
+        });
+        let open = json!({"cwd":cwd,"mcpServers":[server]});
+        let refused = editor.rejected(id, "session/new", open).await;
+        // `rejected` checks that the reply leaves out the value.
+        assert_eq!(refused, expected);
+    }
+    editor.close().await;
 }
 
 #[tokio::test]

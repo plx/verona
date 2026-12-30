@@ -9,6 +9,13 @@
 //! with the error flag set: the model sees every failure as a tool result,
 //! never as a broken protocol.
 
+mod native;
+
+pub use native::{
+    CheckedEvidence, EffectCertainty, ExecutionObservation, ExecutionStatus, NativeResult,
+    SourceCompleteness, SuccessContract,
+};
+
 use std::error::Error;
 use std::ops::Deref;
 use std::sync::Arc;
@@ -158,6 +165,12 @@ pub struct ToolResult {
     /// Whether the call failed.
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_error: bool,
+    /// Host-owned evidence and execution facts for a settled native mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<Box<NativeResult>>,
+    /// Transient facts from a trusted host callback, never deserialized.
+    #[serde(skip)]
+    pub observation: Option<Box<ExecutionObservation>>,
 }
 
 #[expect(
@@ -178,6 +191,8 @@ impl ToolResult {
             structured: None,
             rendering: None,
             is_error: false,
+            native: None,
+            observation: None,
         }
     }
 
@@ -463,6 +478,23 @@ mod tests {
         );
         let back: ToolResult = serde_json::from_value(json).expect("deserializes");
         assert_eq!(back, full);
+    }
+
+    #[test]
+    fn recorded_unstructured_and_mcp_results_keep_their_exact_bytes() {
+        for fixture in [
+            r#"{"content":[{"type":"text","text":"ok"}]}"#,
+            r#"{"content":[{"type":"text","text":"example"}],"mcp_tool":"notes","structured":{"native":{"evidence":{"retention":"object"}}}}"#,
+        ] {
+            let original: ToolResult = serde_json::from_str(fixture).unwrap();
+            assert!(original.native.is_none());
+            assert_eq!(serde_json::to_string(&original).unwrap(), fixture);
+            let reported = original
+                .clone()
+                .with_execution(ExecutionStatus::Success, EffectCertainty::Known);
+            assert_eq!(serde_json::to_string(&reported).unwrap(), fixture);
+            assert_eq!(reported.after_call(None), original);
+        }
     }
 
     #[test]

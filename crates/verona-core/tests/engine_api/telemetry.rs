@@ -270,11 +270,14 @@ async fn resuming_an_unobserved_session_traces_only_new_work_and_propagates_its_
     let (send, received) = std::sync::mpsc::channel();
     let mut tools = ToolRegistry::new();
     let name = tools
-        .register(ToolOrigin::mcp("configured"), Arc::new(Probe(send)))
+        .register(
+            ToolOrigin::mcp("configured".parse().unwrap()),
+            Arc::new(Probe(send)),
+        )
         .unwrap();
     let builder = |call: &str| {
         let script = Script::new()
-            .turn(Turn::new().tool_call(call, &name, json!({"text":"private-argument"})))
+            .turn(Turn::new().tool_call(call, name.as_str(), json!({"text":"private-argument"})))
             .turn(Turn::new().text("private-reply"));
         f.builder_with_tools(
             ScriptedProvider::new(script),
@@ -339,8 +342,8 @@ async fn resuming_an_unobserved_session_traces_only_new_work_and_propagates_its_
     }
     // Registration preserves the kind. Neither sink names the configured server.
     assert_eq!(local[1]["span"]["operation_name"], "unknown");
-    assert!(!format!("{local:?}").contains(&name));
-    assert!(!format!("{spans:?}").contains(&name));
+    assert!(!format!("{local:?}").contains(name.as_str()));
+    assert!(!format!("{spans:?}").contains(name.as_str()));
     let tool = one(&spans, "execute_tool unknown");
     assert_eq!(attr(tool, "gen_ai.tool.name").as_deref(), Some("unknown"));
     assert_eq!(attr(tool, "gen_ai.conversation.id"), Some(id.to_string()));
@@ -359,6 +362,31 @@ async fn resuming_an_unobserved_session_traces_only_new_work_and_propagates_its_
         parent.unwrap(),
         format!("00-{trace}-{}-01", tool.span_context.span_id())
     );
+}
+
+#[tokio::test]
+async fn an_engine_that_replaces_another_exports_through_its_exporter() {
+    let fixture = Fixture::new();
+    let answers = || Script::new().turn(Turn::new().text("private-reply"));
+    // Each collector forgets its spans when its last exporter is dropped.
+    let (exporter, memory) = collector();
+    let first = fixture
+        .builder(answers())
+        .telemetry(Some(exporter.clone()))
+        .build();
+    let (unused, other) = collector();
+    let second = fixture
+        .builder(answers())
+        .telemetry(Some(unused.clone()))
+        .build_replacing(&first);
+    drop(first);
+
+    let handle = second.open(start()).await.unwrap();
+    handle.submit(message(&handle)).await.unwrap();
+    handle.wait_idle().await.unwrap();
+    drop((handle, second));
+    one(&memory.get_finished_spans().unwrap(), "invoke_agent verona");
+    assert_eq!(other.get_finished_spans().unwrap(), Vec::<SpanData>::new());
 }
 
 fn scoped_script() -> Script {

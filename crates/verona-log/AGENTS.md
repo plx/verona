@@ -11,7 +11,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Convert fields in `emit.rs`. Call tracing once. Bridge only log to tracing.
 - Bind `Late` to its original span, key, type and policy in `span.rs`.
   Restore the dispatcher for creation, work, updates and drop. Keep
-  native spans and guards private.
+  native spans and guards private. Discard events in `span/silent.rs`.
 - Parse bindings in `verona-log-macros`. Check numeric types in
   `crates/verona-log/src/number.rs` against the same visible scalar
   used by plain slots.

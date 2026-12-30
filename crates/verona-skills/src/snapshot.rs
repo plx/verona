@@ -1,5 +1,8 @@
 //! Freeze the available skills and select a bounded metadata listing for one epoch (#207).
 
+mod manual;
+pub use manual::{ManualError, ManualFragment, StaticManual};
+
 use crate::{discover::Discovery, skill::SkillName};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, path::PathBuf};

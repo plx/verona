@@ -19,7 +19,10 @@ Enable the `vertex` feature on `verona-provider-cloud`. The
    and custom HTTP settings use `Vertex::with_credentials`. Only the public
    Google Cloud service is supported. A regional location stays regional.
    Choose `global` explicitly for the global service. The `us` and `eu`
-   multi-regions select their respective Google endpoints.
+   multi-regions select their respective Google endpoints. Which Claude
+   models accept images and documents comes from the bundled model catalog.
+   Pass a host's own catalog, such as a refreshed one, to
+   `Vertex::with_catalog`. Gemini models do not use it.
 4. Prepare a canonical request with a bare publisher model ID. Store the
    lowered request together with the selected project, location and model
    configuration. At dispatch pass `Credentials::None`. The SDK supplies
@@ -35,9 +38,17 @@ On [Google-managed Claude](https://platform.claude.com/docs/en/build-with-claude
 send inline media. Preparation rejects remote image and document URLs and
 Files API references, including inside tool results. Loaded tools use the
 portable `call_tool` manual. Ordinary mid-conversation system messages
-remain available on supported models. Do not request the
+remain available on supported models. Preparation rejects the
 [`inline-tools` beta](https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages)
-on this route.
+in `betas`.
+
+Preparation also applies two limits of this platform to Claude requests. The
+encoded body can have at most 30,000,000 bytes, because the
+[documented limit](https://platform.claude.com/docs/en/api/overview#request-size-limits)
+is 30 MB. In a request with more than 20 image and document blocks together,
+no image side can exceed
+[3,000 pixels](https://platform.claude.com/docs/en/build-with-claude/vision#request-limits).
+On the Claude API, only the images count toward those 20.
 
 The adapter selects a protocol from the ID and reports it as its wire
 dialect for that model: Messages for Claude and Gemini for Gemini. The

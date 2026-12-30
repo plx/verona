@@ -40,6 +40,10 @@ fn error(err: PoolError) -> RuntimeError {
 
 // The Runtime trait is synchronous, including in callers already inside a
 // Tokio runtime. Keep all process I/O and teardown on a separate runtime.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the join error is the panic's payload, which the panic hook has reported"
+)]
 fn isolated<T: Send>(task: impl Future<Output = Result<T>> + Send) -> Result<T> {
     thread::scope(|scope| {
         thread::Builder::new()
@@ -227,8 +231,8 @@ async fn drive(
                 budget.charge(function_name.len().saturating_add(size_of::<Call>()))?;
                 let arguments = budget.arguments(&args)?;
                 let name = match &runtime.stubs {
-                    Some(stubs) => stubs.checked_name(&function_name, &arguments)?.to_owned(),
-                    None => function_name,
+                    Some(stubs) => stubs.checked_name(&function_name, &arguments)?.clone(),
+                    None => function_name.into(),
                 };
                 state.pending.push_back(Call {
                     id: call_id,

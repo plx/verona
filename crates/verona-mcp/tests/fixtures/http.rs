@@ -12,6 +12,10 @@ use tokio::{
 
 /// Answer one request on each connection with the bytes that `answer`
 /// returns, and close it. A request without a body, such as `GET`, is `null`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the server accepts connections until the test's runtime ends"
+)]
 pub(super) async fn serve(
     answer: impl Fn(&Value) -> Option<String> + Clone + Send + 'static,
 ) -> SocketAddr {

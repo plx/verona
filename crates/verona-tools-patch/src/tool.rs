@@ -8,13 +8,14 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+use verona_types::BuiltinTool;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use verona_exec::env::Environment;
 use verona_tools::{
     context::ToolContext,
-    meta::ToolMeta,
+    meta::{FileAccess, ToolMeta},
     result::{ToolError, ToolResult},
     tool::Tool,
 };
@@ -98,7 +99,7 @@ fn describe(visibility: &PathVisibility) -> String {
 #[async_trait]
 impl Tool for PatchTool {
     fn name(&self) -> &'static str {
-        "apply_patch"
+        BuiltinTool::ApplyPatch.name()
     }
     fn description(&self) -> &str {
         &self.description
@@ -107,7 +108,9 @@ impl Tool for PatchTool {
         json!({"type":"object","properties":{"patch":{"type":"string","description":"The complete Codex-format patch."}},"required":["patch"],"additionalProperties":false})
     }
     fn meta(&self) -> ToolMeta {
-        ToolMeta::conservative().with_open_world(false)
+        ToolMeta::conservative()
+            .with_files(FileAccess::Patch)
+            .with_open_world(false)
     }
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
         ctx.check_cancelled()?;

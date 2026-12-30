@@ -202,6 +202,7 @@ impl Loggable for SystemTime {
             Err(before) => (-1_i128, before.duration()),
         };
         // All standard durations fit. Refuse the value if that ever changes.
+        #[expect(clippy::map_err_ignore, reason = "fmt::Error cannot hold a cause")]
         let nanos = i128::try_from(duration.as_nanos()).map_err(|_| fmt::Error)?;
         (sign * nanos).write_visible(out)
     }

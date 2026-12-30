@@ -4,34 +4,52 @@
 //! exception yields diagnostics instead of an incomplete permission policy.
 
 use std::fmt;
+use verona_types::{
+    BuiltinTool, ToolName,
+    tool_name::{MCP_PREFIX, NAMESPACE_SEPARATOR},
+};
 
 use crate::rule::{ArgPattern, Effect, PathAnchor, PathPattern, Rule, ToolSelector};
 
 // These groups are the one place that spells out which Verona tools a Claude
-// tool or rule stands for. They name Verona's tool registrations as strings
-// because this crate cannot depend on the tool crates that define them.
+// tool or rule stands for.
 
 /// The Verona tools behind Claude Code's `Edit` tool. `Edit` in a subagent's
 /// `tools` or `disallowedTools` covers these. `apply_patch` makes the same
 /// edits through Verona's other editing interface, which Claude Code lacks,
 /// so disallowing `Edit` removes it too. `Write` remains a separate tool.
-pub const EDIT_TOOLS: &[&str] = &["edit", "multi_edit", "apply_patch"];
+pub const EDIT_TOOLS: &[BuiltinTool] = &[
+    BuiltinTool::Edit,
+    BuiltinTool::MultiEdit,
+    BuiltinTool::ApplyPatch,
+];
 
 /// The Verona tools that a Claude Code `Edit` permission rule covers, bare
 /// or with a path, in settings arrays and in a command's or skill's
 /// `allowed-tools`. Claude Code applies `Edit` rules to every built-in tool
 /// that edits files, so the group adds `write` to [`EDIT_TOOLS`].
-pub const EDIT_RULE_TOOLS: &[&str] = &["edit", "multi_edit", "write", "apply_patch"];
+pub const EDIT_RULE_TOOLS: &[BuiltinTool] = &[
+    BuiltinTool::Edit,
+    BuiltinTool::MultiEdit,
+    BuiltinTool::Write,
+    BuiltinTool::ApplyPatch,
+];
 
 /// The Verona tools behind Claude Code's `Read` tool, which also returns
 /// images. A bare `Read` rule, a `Read(path)` allow rule and `Read` in a
 /// subagent's `tools` or `disallowedTools` cover these.
-pub const READ_TOOLS: &[&str] = &["read", "view_image"];
+pub const READ_TOOLS: &[BuiltinTool] = &[BuiltinTool::Read, BuiltinTool::ViewImage];
 
 /// The Verona tools that a Claude Code `Read(path)` ask rule covers. Claude
 /// Code also asks before its search tools reach a matching path, so the
 /// group adds `grep`, `glob` and `list` to [`READ_TOOLS`].
-pub const READ_ASK_TOOLS: &[&str] = &["read", "view_image", "grep", "glob", "list"];
+pub const READ_ASK_TOOLS: &[BuiltinTool] = &[
+    BuiltinTool::Read,
+    BuiltinTool::ViewImage,
+    BuiltinTool::Grep,
+    BuiltinTool::Glob,
+    BuiltinTool::List,
+];
 
 /// Source of a Claude Code permissions array. It determines what a single
 /// leading slash in a path specifier means.
@@ -69,6 +87,10 @@ impl fmt::Display for ImportError {
             if n > 0 {
                 f.write_str("; ")?;
             }
+            #[expect(
+                clippy::use_debug,
+                reason = "the input is the text of a settings file, and `Debug` quotes and escapes it"
+            )]
             write!(
                 f,
                 "permissions.{}[{}] {:?}: {}",
@@ -108,7 +130,7 @@ fn import<'a>(
     let mut diagnostics = Vec::new();
     for (index, input) in inputs.into_iter().enumerate() {
         let translated = match native_name(input) {
-            Some(tool) if native => Ok(vec![Rule::new(effect, ToolSelector::name(tool))]),
+            Some(tool) if native => Ok(vec![Rule::new(effect, ToolSelector::name(tool.name()))]),
             _ => translate(effect, source, input),
         };
         match translated {
@@ -158,7 +180,7 @@ fn translate(
     {
         return Err("invalid tool name");
     }
-    if name.starts_with("mcp__") || name == "*" {
+    if ToolName::split_mcp(name).is_some() || name == "*" {
         if spec.is_some() {
             return Err("parameterized tool-name globs and MCP settings rules are unsupported");
         }
@@ -166,8 +188,8 @@ fn translate(
     }
     let tools = rule_tools(name)
         .ok_or("no corresponding Verona built-in or supported tool-name pattern")?;
-    let rule = |tool: &str, arg: Option<ArgPattern>| {
-        let rule = Rule::new(effect, ToolSelector::name(tool));
+    let rule = |tool: &BuiltinTool, arg: Option<ArgPattern>| {
+        let rule = Rule::new(effect, ToolSelector::name(tool.name()));
         match arg {
             Some(arg) => rule.with_arg(arg),
             None => rule,
@@ -211,19 +233,21 @@ fn translate(
         .collect())
 }
 
-/// Maps a Claude file or shell tool name to the Verona tools that provide
-/// it, for tool lists such as a subagent's `tools` and `disallowedTools`.
-/// A permission rule naming the tool can cover more; see [`rule_tools`].
+/// Maps the name of a Claude tool to the Verona tools that provide it, for
+/// tool lists such as a subagent's `tools` and `disallowedTools`. A permission
+/// rule can cover more, or have no translation; see [`rule_tools`].
 #[must_use]
-pub fn builtin_tools(name: &str) -> Option<&'static [&'static str]> {
+pub fn builtin_tools(name: &str) -> Option<&'static [BuiltinTool]> {
     Some(match name {
-        "Bash" => &["shell"],
+        "Bash" => &[BuiltinTool::Shell],
         "Read" => READ_TOOLS,
         "Edit" => EDIT_TOOLS,
-        "MultiEdit" => &["multi_edit"],
-        "Write" => &["write"],
-        "Glob" => &["glob"],
-        "Grep" => &["grep"],
+        "MultiEdit" => &[BuiltinTool::MultiEdit],
+        "Write" => &[BuiltinTool::Write],
+        "Glob" => &[BuiltinTool::Glob],
+        "Grep" => &[BuiltinTool::Grep],
+        "Skill" => &[BuiltinTool::LoadSkill],
+        "ToolSearch" => &[BuiltinTool::ToolSearch],
         _ => return None,
     })
 }
@@ -232,36 +256,52 @@ pub fn builtin_tools(name: &str) -> Option<&'static [&'static str]> {
 /// rule covers. Settings arrays and a command's or skill's `allowed-tools`
 /// hold such rules. An `Edit` rule covers [`EDIT_RULE_TOOLS`]; other names
 /// cover the tools that [`builtin_tools`] returns.
+///
+/// `Skill` and `ToolSearch` rules have no translation (#1383), so an import
+/// reports them. A [`Rule`] can name `load_skill` instead. A deny rule for
+/// `ToolSearch` makes Claude Code load every tool at the start. A Verona rule
+/// for `tool_search` only blocks the search, and the tools stay out of reach.
 #[must_use]
-pub fn rule_tools(name: &str) -> Option<&'static [&'static str]> {
+pub fn rule_tools(name: &str) -> Option<&'static [BuiltinTool]> {
     match name {
         "Edit" => Some(EDIT_RULE_TOOLS),
+        "Skill" | "ToolSearch" => None,
         _ => builtin_tools(name),
     }
 }
 
 /// A Verona tool name that an Agent Skills manifest may list in place of a
 /// Claude rule. It covers only the named tool.
-fn native_name(input: &str) -> Option<&str> {
-    matches!(
-        input,
-        "read" | "write" | "edit" | "multi_edit" | "grep" | "glob" | "shell"
-    )
-    .then_some(input)
+fn native_name(input: &str) -> Option<BuiltinTool> {
+    BuiltinTool::from_name(input).filter(|tool| {
+        matches!(
+            tool,
+            BuiltinTool::Read
+                | BuiltinTool::Write
+                | BuiltinTool::Edit
+                | BuiltinTool::MultiEdit
+                | BuiltinTool::Grep
+                | BuiltinTool::Glob
+                | BuiltinTool::Shell
+        )
+    })
 }
 
 fn mcp_selector(effect: Effect, name: &str) -> Result<ToolSelector, Unsupported> {
-    if matches!(name, "*" | "mcp__*") && effect != Effect::Allow {
+    if (name == "*" || name.strip_prefix(MCP_PREFIX) == Some("*")) && effect != Effect::Allow {
         return Ok(ToolSelector::glob(name));
     }
-    let qualified = name
-        .strip_prefix("mcp__")
-        .ok_or("an allow glob must name one MCP server")?;
-    let (server, tool) = qualified.split_once("__").unwrap_or((qualified, "*"));
-    if server.is_empty() || server.contains('*') || tool.is_empty() || tool.contains("__") {
+    let (server, tool) =
+        ToolName::split_mcp(name).ok_or("an allow glob must name one MCP server")?;
+    let tool = tool.unwrap_or("*");
+    if server.is_empty()
+        || server.contains('*')
+        || tool.is_empty()
+        || tool.contains(NAMESPACE_SEPARATOR)
+    {
         return Err("expected a literal MCP server and a tool name or wildcard");
     }
-    let full = format!("mcp__{server}__{tool}");
+    let full = format!("{MCP_PREFIX}{server}{NAMESPACE_SEPARATOR}{tool}");
     Ok(if tool.contains('*') {
         ToolSelector::glob(full)
     } else {

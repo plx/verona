@@ -1,15 +1,18 @@
-//! Parse, discover and render public command definitions (#180).
-use std::{error::Error, fs, path::Path};
+//! Parse, discover and render public command definitions (#180, #1276).
+
+use std::{error::Error, fs, io::ErrorKind, path::Path};
 
 use proptest::prelude::*;
 use serde_json::json;
 use tempfile::tempdir;
 use verona_commands::{
+    claude,
     command::{Command, CommandError},
-    discover::{Cause, Origin, discover},
+    discover::{Cause, Origin, Problem, discover},
 };
 use verona_config::paths::StorageLayout;
 use verona_prompt::template::TemplateDigest;
+use verona_testkit::checkout::config_root;
 use verona_types::error::ErrorChain;
 
 const SOURCE: &str = "---\ndescription: Review changes.\nargument_hint: BRANCH\ncapabilities: [repo-guide]\ntool_grants: [read, grep]\nrole: reviewer\nresult_contract: {type: object, required: [summary]}\n---\nReview {{ args[0] }} and report a summary.\n";
@@ -123,13 +126,17 @@ fn discovery_retains_both_origins_and_reports_individual_bad_files() {
     let p = project.join(".verona/commands");
     let u = layout.config_dir().join("commands");
     fs::create_dir_all(&p).unwrap();
-    assert!(discover(&layout, &project).commands.is_empty());
+    assert!(
+        discover(&layout, &config_root(&project), &|_, _| Ok(()))
+            .commands
+            .is_empty()
+    );
     fs::create_dir_all(&u).unwrap();
     fs::write(p.join("bad.md"), "broken").unwrap();
     fs::write(p.join("review.md"), SOURCE).unwrap();
     fs::write(p.join("unrelated.txt"), "ignore").unwrap();
     fs::write(u.join("review.md"), SOURCE).unwrap();
-    let found = discover(&layout, &project);
+    let found = discover(&layout, &config_root(&project), &|_, _| Ok(()));
     assert_eq!(
         found
             .commands
@@ -157,7 +164,7 @@ fn a_problem_names_its_file_and_returns_its_cause() {
         fs::write(file, "---\ndescription: [\n---\nbody").unwrap();
     }
 
-    let found = discover(&layout, &project);
+    let found = discover(&layout, &config_root(&project), &|_, _| Ok(()));
     let [problem] = &found.problems[..] else {
         panic!("{found:?}");
     };
@@ -167,7 +174,12 @@ fn a_problem_names_its_file_and_returns_its_cause() {
 
     // The registry's lines name the file and then every cause.
     let sources = claude::Sources::default();
-    let (_, issues) = discover_local(&layout, &project, Some((None, &sources)));
+    let (_, issues) = discover_local(
+        &layout,
+        &config_root(&project),
+        Some((None, &sources)),
+        &|_, _| Ok(()),
+    );
     let [first, second] = &issues[..] else {
         panic!("{issues:?}");
     };
@@ -182,6 +194,15 @@ fn a_problem_names_its_file_and_returns_its_cause() {
         compatible.display()
     );
     assert!(second.starts_with(&imported), "{second}");
+}
+
+#[test]
+fn a_problem_shows_its_path_on_one_line() {
+    let problem = Problem {
+        path: "a\nb\u{1b}.md".into(),
+        cause: Cause::NotFile,
+    };
+    assert_eq!(problem.to_string(), r"a\nb\u001B.md");
 }
 
 #[cfg(unix)]
@@ -199,7 +220,7 @@ fn discovery_keeps_both_directory_and_file_links_within_their_origin() {
     symlink(outside.join("external.md"), commands.join("file.md")).unwrap();
     fs::create_dir_all(layout.config_dir()).unwrap();
     symlink(&outside, layout.config_dir().join("commands")).unwrap();
-    let found = discover(&layout, &project);
+    let found = discover(&layout, &config_root(&project), &|_, _| Ok(()));
     assert!(found.commands.is_empty());
     assert_eq!(found.problems.len(), 2);
     assert!(
@@ -208,6 +229,109 @@ fn discovery_keeps_both_directory_and_file_links_within_their_origin() {
             .iter()
             .all(|p| matches!(p.cause, Cause::Outside))
     );
+}
+
+#[test]
+fn a_command_directory_that_does_not_exist_is_no_problem() {
+    let root = tempdir().unwrap();
+    let layout = StorageLayout::under_home(root.path().join("home"));
+    // A boundary that is missing too does not matter when nothing is in it.
+    let found = discover(
+        &layout,
+        &config_root(&root.path().join("project")),
+        &|_, _| Ok(()),
+    );
+    assert!(found.commands.is_empty());
+    assert!(found.problems.is_empty(), "{:?}", found.problems);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dangling_link_reads_as_no_directory_but_as_a_broken_file() {
+    use std::os::unix::fs::symlink;
+    let root = tempdir().unwrap();
+    let layout = StorageLayout::under_home(root.path().join("home"));
+    let project = root.path().join("project");
+    let commands = project.join(".verona/commands");
+    fs::create_dir_all(&commands).unwrap();
+    fs::create_dir_all(layout.config_dir()).unwrap();
+    symlink("nowhere", layout.config_dir().join("commands")).unwrap();
+    symlink("nowhere.md", commands.join("broken.md")).unwrap();
+    let found = discover(&layout, &config_root(&project), &|_, _| Ok(()));
+    let [problem] = found.problems.as_slice() else {
+        panic!("{:?}", found.problems)
+    };
+    assert_eq!(problem.path, commands.join("broken.md"));
+    assert!(matches!(&problem.cause, Cause::Io(err) if err.kind() == ErrorKind::NotFound));
+}
+
+#[test]
+fn the_reason_without_values_names_the_field_and_never_its_value() {
+    let native = |source| Cause::from(Command::parse(Path::new("a.md"), source).unwrap_err());
+    let claude = |source| {
+        let imported = claude::command(Path::new("a.md"), source, &claude::Sources::default());
+        Cause::from(imported.unwrap_err())
+    };
+    for (cause, reason) in [
+        (
+            native("private"),
+            "expected opening YAML frontmatter delimiter on its own line",
+        ),
+        (
+            native("---\ndescription: x\nrole: [private]\n---\nx"),
+            "invalid front matter at line 3",
+        ),
+        (
+            native("---\ndescription: x\nroles: private\n---\nx"),
+            "unrecognized field roles at line 3",
+        ),
+        (
+            native("---\ndescription: x\nresult_contract: {type: private}\n---\nx"),
+            "invalid field result_contract",
+        ),
+        (
+            native("---\ndescription: x\n---\n{{ private"),
+            "invalid template",
+        ),
+        (
+            claude("---\nhooks: private\npaths: private\n---\nx"),
+            "Verona does not support hooks, paths",
+        ),
+        (
+            claude("---\narguments: private-name\n---\nx"),
+            "missing or invalid field arguments",
+        ),
+        (
+            claude("Run !`private`"),
+            "Verona does not support dynamic shell injection",
+        ),
+    ] {
+        assert_eq!(cause.without_values(), reason);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_command_directory_outside_its_origin_is_refused_as_a_whole() {
+    let root = tempdir().unwrap();
+    let layout = StorageLayout::under_home(root.path().join("home"));
+    let commands = root.path().join("project/.verona/commands");
+    let outside = root.path().join("outside");
+    fs::create_dir_all(commands.parent().unwrap()).unwrap();
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("external.md"), SOURCE).unwrap();
+    std::os::unix::fs::symlink(&outside, &commands).unwrap();
+    let found = discover(
+        &layout,
+        &config_root(&root.path().join("project")),
+        &|_, _| Ok(()),
+    );
+    assert!(found.commands.is_empty());
+    let [problem] = found.problems.as_slice() else {
+        panic!("{:?}", found.problems)
+    };
+    assert_eq!(problem.path, commands);
+    assert!(matches!(problem.cause, Cause::Outside));
 }
 
 proptest! {

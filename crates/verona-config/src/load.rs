@@ -57,11 +57,11 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 use toml::de::ValueDeserializer;
 use toml::{Table, Value};
-use verona_types::escape::Escaped;
+use verona_types::{ConfigRoot, escape::Escaped};
 
 use crate::layer::{
-    ENV_PREFIX, KeyPath, Layer, LayerData, Origin, Override, Source, env_pair, key_at_offset,
-    key_starts_at,
+    ENV_PREFIX, KeyPath, Layer, LayerData, Location, Origin, Override, Source, env_pair,
+    key_at_offset, key_starts_at,
 };
 use crate::schema::{CREDENTIALS, FREE_FORM, Schema, Section, SectionSpec, TopLevel};
 
@@ -135,6 +135,8 @@ pub enum ConfigError {
     /// A file exists but could not be read.
     #[error("could not read {}", Escaped::line(path.display()))]
     Io {
+        /// The layer that the file holds.
+        layer: Layer,
         /// The file.
         path: PathBuf,
         /// The underlying error.
@@ -143,10 +145,12 @@ pub enum ConfigError {
     /// A file is not valid TOML.
     #[error("{}:{location}: {}", Escaped::line(path.display()), Escaped::block(message))]
     Parse {
+        /// The layer that the file holds.
+        layer: Layer,
         /// The file.
         path: PathBuf,
         /// Where the parser stopped.
-        location: crate::layer::Location,
+        location: Location,
         /// The parser's message.
         message: String,
     },
@@ -181,19 +185,79 @@ pub enum ConfigError {
         key: KeyPath,
         /// Where the value was set, when it is known.
         at: Option<Source>,
-        /// What is wrong with it.
-        message: String,
+        /// What is wrong with it. Boxed, so that the error does not grow past
+        /// the size that Clippy allows in a `Result`.
+        message: Box<str>,
+        /// Whether `message` can quote the value, as a deserializer's own
+        /// message does. [`ConfigError::without_paths`] then leaves the
+        /// value out.
+        quotes_value: bool,
     },
 }
 
 impl ConfigError {
+    /// The message for a reader outside of the host, such as a client of a
+    /// server. It says which kind of file is wrong, and where in it, without
+    /// the file's path. It names the key and has no value and no `-c` argument.
+    #[must_use]
+    pub fn without_paths(&self) -> String {
+        match self {
+            Self::Io { layer, .. } => format!("could not read {}", file_of(*layer, None)),
+            Self::Parse {
+                layer,
+                location,
+                message,
+                ..
+            } => format!(
+                "{}: {}",
+                file_of(*layer, Some(*location)),
+                Escaped::block(message)
+            ),
+            Self::InvalidOverride { .. } => "invalid command-line override".into(),
+            Self::InvalidKey { .. } => "invalid configuration key".into(),
+            Self::Invalid {
+                key,
+                at,
+                message,
+                quotes_value,
+            } => {
+                let at = at.as_ref().map(Source::without_path);
+                let message = if *quotes_value {
+                    without_value(message)
+                } else {
+                    message.to_string()
+                };
+                format!(
+                    "{}key `{key}`: {}",
+                    at.map_or_default(|at| format!("{at}: ")),
+                    Escaped::block(message)
+                )
+            }
+        }
+    }
+
+    /// For [`Self::Invalid`], say that the message can quote the value.
+    #[must_use]
+    pub fn quoting_value(mut self) -> Self {
+        if let Self::Invalid { quotes_value, .. } = &mut self {
+            *quotes_value = true;
+        }
+        self
+    }
+
     /// For [`Self::Invalid`], replace a diagnostic that may quote private
     /// input with a fixed explanation. Keep the key and source, omitting
     /// the original `-c` argument. Other variants pass through unchanged.
     #[must_use]
     pub fn redact_value(mut self, explanation: &'static str) -> Self {
-        if let Self::Invalid { message, .. } = &mut self {
-            explanation.clone_into(message);
+        if let Self::Invalid {
+            message,
+            quotes_value,
+            ..
+        } = &mut self
+        {
+            *message = explanation.into();
+            *quotes_value = false;
         }
         self.without_override_value()
     }
@@ -214,17 +278,30 @@ impl ConfigError {
     /// `-c` argument or a variable lacks a closing brace, that value is its
     /// whole text.
     fn without_rejected_value(mut self) -> Self {
-        if let Self::Invalid { message, .. } = &mut self
-            // These two messages name fields and quote no value.
-            && !message.starts_with("missing field `")
-            && !message.starts_with("unknown field `")
+        if let Self::Invalid {
+            message,
+            quotes_value,
+            ..
+        } = &mut self
         {
-            *message = match expected(message) {
-                Some(expected) => format!("invalid value, expected {expected}"),
-                None => "invalid value".into(),
-            };
+            *message = without_value(message).into();
+            *quotes_value = false;
         }
         self.without_override_value()
+    }
+}
+
+/// A deserializer's `message` without the value that it rejected: the name of
+/// a missing or unknown field, or else what was expected, if the message says.
+#[must_use]
+pub fn without_value(message: &str) -> String {
+    // These two messages name fields and quote no value.
+    if message.starts_with("missing field `") || message.starts_with("unknown field `") {
+        return message.to_owned();
+    }
+    match expected(message) {
+        Some(expected) => format!("invalid value, expected {expected}"),
+        None => "invalid value".into(),
     }
 }
 
@@ -314,6 +391,17 @@ impl fmt::Display for Warning {
     }
 }
 
+/// The configuration file of `layer`, and a place in it, without its path.
+pub(crate) fn file_of(layer: Layer, location: Option<Location>) -> String {
+    let kind = file_kind(layer);
+    match location {
+        Some(Location { line, column }) => {
+            format!("the {kind} configuration file, line {line}, column {column}")
+        }
+        None => format!("the {kind} configuration file"),
+    }
+}
+
 /// How the configuration reference names the file of `layer`.
 fn file_kind(layer: Layer) -> &'static str {
     match layer {
@@ -367,7 +455,7 @@ pub struct Loader {
     defaults: Table,
     profile: Option<String>,
     user_file: Option<PathBuf>,
-    project_root: Option<PathBuf>,
+    project_root: Option<ConfigRoot>,
     personal_file: Option<PathBuf>,
     env: Vec<(String, String)>,
     flags: Vec<Flag>,
@@ -458,8 +546,8 @@ impl Loader {
     /// Reads the project and local layers from `<root>/.verona/`, if the
     /// files exist.
     #[must_use]
-    pub fn project_root(mut self, root: impl Into<PathBuf>) -> Self {
-        self.project_root = Some(root.into());
+    pub fn project_root(mut self, root: &ConfigRoot) -> Self {
+        self.project_root = Some(root.clone());
         self
     }
 
@@ -564,12 +652,12 @@ impl Loader {
         [
             self.user_file.clone().map(|p| (Layer::User, p)),
             self.project_root
-                .as_deref()
-                .map(|root| (Layer::Project, project_file(root))),
+                .as_ref()
+                .map(|root| (Layer::Project, project_file(root.as_path()))),
             self.personal_file.clone().map(|p| (Layer::Personal, p)),
             self.project_root
-                .as_deref()
-                .map(|root| (Layer::Local, local_file(root))),
+                .as_ref()
+                .map(|root| (Layer::Local, local_file(root.as_path()))),
         ]
         .into_iter()
         .flatten()
@@ -590,15 +678,18 @@ impl Loader {
             }
         }
         let flag_profile = flags.take_profile_selector()?;
+        let source = |layer, origin| Some(Source { layer, origin });
         let selected = flag_profile
             .as_deref()
-            .or(self.profile.as_deref())
+            .map(|name| {
+                let text = String::new();
+                (name, source(Layer::Flags, Origin::Flag { text }))
+            })
+            .or_else(|| self.profile.as_deref().map(|name| (name, None)))
             .or_else(|| {
-                self.env
-                    .iter()
-                    .rev()
-                    .find(|(key, _)| key == PROFILE_ENV)
-                    .map(|(_, value)| value.as_str())
+                let (var, name) = self.env.iter().rev().find(|(key, _)| key == PROFILE_ENV)?;
+                let var = var.clone();
+                Some((name, source(Layer::Env, Origin::Env { var })))
             });
         // The environment can itself name a provider's key variable, so
         // read it once for the names and again without those variables.
@@ -654,8 +745,9 @@ impl Config {
     fn from_profile_layers(
         schema: Schema,
         raw: Vec<LayerData>,
-        selected: Option<&str>,
+        selected: Option<(&str, Option<Source>)>,
     ) -> Result<Self, ConfigError> {
+        let (selected, selected_at) = selected.unzip();
         let mut raw = raw;
         raw.sort_by_key(LayerData::layer);
         let mut found = false;
@@ -708,11 +800,7 @@ impl Config {
         if let Some(name) = selected
             && !found
         {
-            return Err(ConfigError::Invalid {
-                key: KeyPath::new(["profiles", name]),
-                at: None,
-                message: "unknown configuration profile".into(),
-            });
+            return Err(unknown_profile(name, selected_at.flatten()));
         }
         let config = Self {
             workspace_trusted: false,
@@ -844,19 +932,29 @@ impl Config {
             .map(|layer| layer.source_of(key))
     }
 
+    /// The error for a value at `key` that a reader cannot use. It says where
+    /// the value is set, as [`Self::locate`] does, without the text of a `-c`
+    /// argument. The caller keeps the value out of `message`, or adds
+    /// [`ConfigError::quoting_value`] if it need not be private from the person
+    /// who runs Verona.
+    #[must_use]
+    pub fn invalid(&self, key: KeyPath, message: impl Into<String>) -> ConfigError {
+        ConfigError::Invalid {
+            at: self.locate(&key).map(Source::without_override_value),
+            key,
+            message: message.into().into(),
+            quotes_value: false,
+        }
+    }
+
     fn section_table(&self, spec: &SectionSpec) -> Result<Option<&Table>, ConfigError> {
         match self.values.get(spec.name) {
             None => Ok(None),
             Some(Value::Table(table)) => Ok(Some(table)),
-            Some(other) => {
-                let key = spec.path();
-                Err(ConfigError::Invalid {
-                    at: self.locate(&key),
-                    message: format!("expected a table, found {}", other.type_str()),
-                    key,
-                }
-                .without_override_value())
-            }
+            Some(other) => Err(self.invalid(
+                spec.path(),
+                format!("expected a table, found {}", other.type_str()),
+            )),
         }
     }
 
@@ -962,7 +1060,36 @@ impl Config {
                 source.for_value_at(&key)
             }
         });
-        Err(ConfigError::Invalid { at, key, message })
+        Err(ConfigError::Invalid {
+            at,
+            key,
+            message: message.into(),
+            quotes_value: true,
+        })
+    }
+}
+
+/// The error for a selected profile that no layer defines. It quotes `name`
+/// only if it looks like one. Other text can be a table that lacks a brace,
+/// with a secret in it, so the error then says where it was set, `at`. A
+/// profile that is defined can have any name.
+fn unknown_profile(name: &str, at: Option<Source>) -> ConfigError {
+    let looks_like_a_name = name
+        .chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '));
+    let (key, at, message) = if looks_like_a_name {
+        let key = KeyPath::new(["profiles", name]);
+        (key, None, "unknown configuration profile")
+    } else {
+        let message = "unknown configuration profile. The value is left out, \
+                       because it can hold more than a name";
+        (KeyPath::new(["profile"]), at, message)
+    };
+    ConfigError::Invalid {
+        key,
+        at,
+        message: message.into(),
+        quotes_value: false,
     }
 }
 

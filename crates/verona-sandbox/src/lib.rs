@@ -1,11 +1,19 @@
 //! Host-selected OS confinement for local shell calls (#215).
 //!
 //! Never install a sandbox in the harness. The independently built nono
-//! worker applies an irreversible policy and replaces itself with /bin/sh.
+//! worker applies an irreversible policy and replaces itself with /bin/sh
+//! or a host-staged executable.
 //! Keeping that dependency in its own Cargo workspace also keeps its JSON
 //! ordering feature out of provider requests and the client protocol.
 
+#![warn(
+    clippy::map_err_ignore,
+    reason = "on in one crate after another until #791 turns it on for the workspace"
+)]
+
 pub mod escalation;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod package;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod proxy;
 
@@ -26,7 +34,7 @@ use verona_exec::{
 };
 use verona_model::id::OperationId;
 use verona_permissions::approval::ApprovalOutcome;
-use verona_types::PermissionMode;
+use verona_types::{ApprovalId, PermissionMode};
 
 /// A host rule for one exact domain on a single sandboxed command (#239).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
@@ -194,7 +202,7 @@ impl Sandbox {
     ///
     /// Returns an error if the worker cannot run or fails the policy probe.
     pub async fn probe(&self) -> io::Result<()> {
-        let probe = CommandSpec::program(&self.worker, ["--verona-nono-v2-probe"])
+        let probe = CommandSpec::program(&self.worker, ["--verona-nono-v3-probe"])
             .env_clear()
             .cwd("/")
             .limit(OutputLimit::new(512))
@@ -204,7 +212,7 @@ impl Sandbox {
             .map_err(io::Error::other)?;
         if result.success()
             && let CapturedStreams::Separate { stdout, .. } = result.output
-            && stdout.head() == b"verona-nono-v2\n"
+            && stdout.head() == b"verona-nono-v3\n"
         {
             return Ok(());
         }
@@ -308,9 +316,9 @@ impl Sandbox {
     #[must_use]
     pub fn bind(&self, environment: SharedEnvironment, mode: PermissionMode) -> ConfinedShell {
         let option = match mode {
-            PermissionMode::Plan => "--verona-nono-v2-read",
+            PermissionMode::Plan => "--verona-nono-v3-read",
             PermissionMode::Default | PermissionMode::AcceptEdits | PermissionMode::Bypass => {
-                "--verona-nono-v2-write"
+                "--verona-nono-v3-write"
             }
         };
         let args = [
@@ -328,11 +336,11 @@ impl Sandbox {
     }
 }
 
-/// Whether `answer` is the approval for `operation`. The engine asks with
-/// the operation's text as the approval id, so an answer to any other
-/// question, including one for another operation, grants nothing.
+/// Whether `answer` is the approval for `operation`. The engine makes the
+/// approval id from the operation, so an answer to any other question,
+/// including one for another operation, grants nothing.
 fn answers(answer: &ApprovalOutcome, operation: OperationId) -> bool {
-    answer.id.as_str() == operation.to_string()
+    answer.id == ApprovalId::from(operation)
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]

@@ -101,7 +101,7 @@ impl Sandbox {
             && original.root == self.root
             && original.egress.is_none()
             && original.shell.args.len() == 4
-            && original.shell == self.bind(original.environment.clone(), mode).shell
+            && original.shell == self.bind(Arc::clone(&original.environment), mode).shell
             && grant.current())
         .then_some(grant)
     }

@@ -1,7 +1,7 @@
 //! A refused call reads by its cause, and `call_tool`'s own arguments are
 //! repaired before dispatch (#912).
 
-use verona_hooks::{Handler, Outcome, Point, Registry, Request};
+use verona_hooks::{Handler, HandlerError, Outcome, Point, Registry, Request};
 
 use super::*;
 
@@ -34,7 +34,7 @@ fn reads(id: &str, text: &str) -> Turn {
 }
 
 /// Asserts that operation `id` was refused before it started: the model read
-/// `text`, and the authorization and the result record `reason` alone.
+/// `text`, and the authorization and the result record `reason`.
 pub(super) fn assert_refused(agent: &AgentLoop, id: OperationId, text: &str, reason: &str) {
     let result = recorded(agent, id);
     assert_eq!(result["is_error"], true, "{result}");
@@ -83,7 +83,7 @@ struct Veto;
 
 #[async_trait]
 impl Handler for Veto {
-    async fn run(&self, _: &Request) -> Result<Outcome, String> {
+    async fn run(&self, _: &Request) -> Result<Outcome, HandlerError> {
         Ok(Outcome::Block {
             reason: "Ask the reviewer before probing.".into(),
         })
@@ -132,6 +132,33 @@ async fn a_permission_rule_still_denies_permission() {
         id,
         &format!("Permission denied for change: {reason}"),
         &reason,
+    );
+    assert!(trace.seen.lock().unwrap().is_empty());
+}
+
+/// The CLI checks its configured rules before a session starts (#1353). The
+/// scheduler still compiles them for each turn's calls, along with rules that
+/// came later, such as a remembered approval.
+#[tokio::test]
+async fn a_rule_that_cannot_be_used_ends_the_run_before_any_call_starts() {
+    let trace = Arc::new(Timeline::default());
+    let script = Script::new().turn(Turn::new().tool_call("a", "probe", json!({})).tool_call(
+        "b",
+        "change",
+        json!({}),
+    ));
+    let mut agent = agent(script, probes(&trace), None);
+    agent
+        .scheduler
+        .rules
+        .push(Layer::User, Rule::deny(ToolSelector::glob("{a")));
+    let error = agent.run().await.unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            LoopError::Schedule(ScheduleError::Rules(MatcherError::InvalidGlob { .. }))
+        ),
+        "{error:?}"
     );
     assert!(trace.seen.lock().unwrap().is_empty());
 }
@@ -227,34 +254,41 @@ async fn a_link_out_of_every_root_is_denied_permission_before_the_tool_runs() {
     std::fs::write(outside.join("secret.txt"), "marker").unwrap();
     symlink(outside.join("secret.txt"), root.join("link.txt")).unwrap();
     symlink(&outside, root.join("linkdir")).unwrap();
-    // The policy names the canonical target, which on macOS is under
+    // The record names the canonical target, which on macOS is under
     // /private/var rather than the /var the temporary directory names.
     let outside = outside.canonicalize().unwrap();
     let calls = [
         (
             "read",
             json!({"path": "link.txt"}),
+            "link.txt",
             outside.join("secret.txt"),
         ),
         (
             "grep",
             json!({"pattern": "marker", "path": "linkdir"}),
+            "linkdir",
             outside.clone(),
         ),
         (
             "write",
             json!({"path": "linkdir/new.txt", "content": "leaked"}),
+            "linkdir/new.txt",
             outside.join("new.txt"),
         ),
         (
             "shell",
             json!({"command": "touch made", "cwd": "linkdir"}),
+            "linkdir",
             outside.clone(),
         ),
     ]
-    .map(|(tool, arguments, target)| {
+    .map(|(tool, arguments, shown, target)| {
         let reason = format!("{} is outside the workspace", target.display());
-        let text = format!("Permission denied for {tool}: {reason}");
+        let text = format!(
+            "Permission denied for {tool}: {shown} follows a symbolic link that leads outside \
+             the workspace"
+        );
         (tool, arguments, reason, text)
     });
     let mut first = Turn::new();
@@ -274,7 +308,7 @@ async fn a_link_out_of_every_root_is_denied_permission_before_the_tool_runs() {
     let mut agent = agent(
         Script::new().turn(first).turn(last.text("done")),
         vec![
-            Arc::new(ReadTool::new(files.clone())),
+            Arc::new(ReadTool::new(Arc::clone(&files))),
             Arc::new(GrepTool::new()),
             Arc::new(WriteTool::new(files)),
             Arc::new(ShellTool::new()),

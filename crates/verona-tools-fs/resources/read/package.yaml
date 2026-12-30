@@ -1,0 +1,16 @@
+version: 1
+assets: [read.json, matches.json, windows.md]
+resources:
+  tool:
+    kind: tool
+    source: tool.yaml
+    public: true
+    dependencies:
+      - {label: ":manual", kind: manual}
+      - {label: ":records", kind: schema}
+      - {label: ":plain", kind: view}
+      - {label: ":xml", kind: view}
+  manual: {kind: manual, public: true, source: MANUAL.md}
+  records: {kind: schema, source: windows.json}
+  plain: {kind: view, source: plain.j2}
+  xml: {kind: view, source: xml.j2}

@@ -11,10 +11,12 @@ use verona_commands::{
     command::Command,
     discover::{LocatedCommand, Origin},
     registry::{
-        Invocation, Registry, Source,
+        Invocation, Registry, RegistryError, Source,
         mcp::{self, Message, Prompt, PromptClient, Role},
     },
 };
+use verona_tools::result::ToolError;
+use verona_types::error::ErrorChain;
 
 fn local(name: &str, origin: Origin, body: &str) -> LocatedCommand {
     let path = Path::new("/test").join(format!("{name}.md"));
@@ -89,7 +91,7 @@ impl PromptClient for Server {
     fn get<'a>(&'a self, name: &'a str, arguments: BTreeMap<String, String>) -> mcp::Response<'a> {
         Box::pin(async move {
             if name == "error" {
-                return Err("server unavailable".into());
+                return Err(ToolError::failed("server unavailable"));
             }
             self.calls
                 .lock()
@@ -113,6 +115,46 @@ fn prompt(name: &str) -> Prompt {
     serde_json::from_value(serde_json::json!({"name":name, "description":"A server prompt.", "arguments":[{"name":"subject","required":true},{"name":"tone"}]})).expect("MCP prompt descriptor")
 }
 
+#[test]
+fn mcp_namespaces_use_tool_rules_while_prompts_keep_command_spelling() {
+    let mut registry = Registry::new();
+    let initial = registry.list().count();
+    for server in ["my.server", "équipe", "_leading", "trailing_", "a__b"] {
+        assert!(
+            registry
+                .register_mcp(
+                    server,
+                    vec![prompt("summarize")],
+                    Arc::new(Server::default()),
+                )
+                .is_err(),
+            "{server}"
+        );
+    }
+    assert_eq!(registry.list().count(), initial);
+    registry
+        .register_mcp(
+            "my-server_1",
+            vec![prompt("_résumé.v1_")],
+            Arc::new(Server::default()),
+        )
+        .unwrap();
+    assert!(
+        registry
+            .list()
+            .any(|entry| entry.name.as_str() == "mcp__my-server_1___résumé.v1_")
+    );
+    assert!(
+        registry
+            .register_mcp(
+                "my-server_1",
+                vec![prompt("bad__prompt")],
+                Arc::new(Server::default()),
+            )
+            .is_err()
+    );
+}
+
 #[tokio::test]
 async fn mcp_prompts_list_invoke_refresh_and_preserve_multimodal_order() {
     let server = Arc::new(Server::default());
@@ -121,7 +163,7 @@ async fn mcp_prompts_list_invoke_refresh_and_preserve_multimodal_order() {
         .register_mcp(
             "fixture",
             vec![prompt("summarize"), prompt("error")],
-            server.clone(),
+            Arc::<Server>::clone(&server),
         )
         .unwrap();
     let name = "mcp__fixture__summarize";
@@ -156,20 +198,25 @@ async fn mcp_prompts_list_invoke_refresh_and_preserve_multimodal_order() {
             .is_err()
     );
     assert_eq!(server.calls.lock().unwrap().len(), 1);
+    let error = registry
+        .invoke("mcp__fixture__error", &good, "an issue")
+        .await
+        .unwrap_err();
     assert!(
-        registry
-            .invoke("mcp__fixture__error", &good, "an issue")
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("server unavailable")
+        matches!(&error, RegistryError::Mcp { source, .. }
+            if *source == ToolError::failed("server unavailable")),
+        "{error:?}"
+    );
+    assert_eq!(
+        ErrorChain::new(&error).to_string(),
+        "MCP prompt mcp__fixture__error: server unavailable"
     );
     assert!(
         registry
             .register_mcp(
                 "fixture",
                 vec![prompt("new"), prompt("new")],
-                server.clone()
+                Arc::<Server>::clone(&server)
             )
             .is_err()
     );
@@ -184,7 +231,11 @@ async fn mcp_prompts_list_invoke_refresh_and_preserve_multimodal_order() {
         .unwrap();
     assert!(
         registry
-            .register_mcp("fixture", vec![prompt("taken")], server.clone())
+            .register_mcp(
+                "fixture",
+                vec![prompt("taken")],
+                Arc::<Server>::clone(&server)
+            )
             .is_err()
     );
     assert!(registry.list().any(|e| e.name.as_str() == name));

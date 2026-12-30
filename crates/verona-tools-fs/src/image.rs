@@ -1,11 +1,6 @@
 //! Bounded image reads and native image results for `read` and `view_image` (#201).
 
-use std::{
-    io::Cursor,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::SystemTime,
-};
+use std::{io::Cursor, path::Path, sync::Arc, time::SystemTime};
 
 use async_trait::async_trait;
 use base64::prelude::{BASE64_STANDARD, Engine as _};
@@ -13,21 +8,20 @@ use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
-use verona_exec::env::{EnvError, Environment};
+use verona_exec::env::{EnvError, Environment, ResolvedPath};
 use verona_tools::{
     context::ToolContext,
-    meta::ToolMeta,
+    meta::{FileAccess, ToolMeta},
     result::{ClientRendering, ToolContent, ToolError, ToolResult},
     tool::Tool,
 };
-use verona_types::{ByteSize, MediaType};
+use verona_types::{BuiltinTool, ByteSize, MediaType};
 
 use crate::{
     read::ReadTool,
     state::{FileSnapshot, FileStateTracker, ReadRange},
     visibility::PathVisibility,
 };
-use verona_types::error::ErrorChain;
 
 pub(crate) const MAX_SOURCE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_DECODE_BYTES: u64 = 192 * 1024 * 1024;
@@ -77,7 +71,7 @@ pub(crate) async fn read_bytes(
     let too_large = || {
         ToolError::failed(format!(
             "{} exceeds the {} image input limit",
-            path.display(),
+            env.roots().display(path),
             ByteSize::from_len(MAX_SOURCE_BYTES)
         ))
     };
@@ -88,16 +82,19 @@ pub(crate) async fn read_bytes(
         Err(EnvError::Unsupported { .. }) => env.read(path).await,
         result => result,
     }
-    .map_err(|e| ToolError::failed(ErrorChain::new(&e).to_string()))?;
+    .map_err(|e| ToolError::failed(e.describe(env.roots())))?;
     if bytes.len() > MAX_SOURCE_BYTES {
         return Err(too_large());
     }
     Ok(bytes)
 }
 
+/// Shows the image in `bytes`. `shown` is the display path of `path`, for the
+/// client.
 pub(crate) async fn render(
     ctx: &ToolContext,
-    path: PathBuf,
+    path: ResolvedPath,
+    shown: &str,
     bytes: Vec<u8>,
     modified: Option<SystemTime>,
     tracker: &FileStateTracker,
@@ -126,17 +123,14 @@ pub(crate) async fn render(
     ctx.check_cancelled()?;
     let (width, height) = preview.displayed;
     let (source_width, source_height) = preview.original;
-    let structured = json!({"path":path,"media_type":preview.media_type,"width":width,"height":height,"source_width":source_width,"source_height":source_height});
+    let structured = json!({"path":path.as_path(),"media_type":preview.media_type,"width":width,"height":height,"source_width":source_width,"source_height":source_height});
     let result = ToolResult::new(vec![ToolContent::image(
         preview.media_type,
         BASE64_STANDARD.encode(preview.payload),
     )])
     .with_structured(structured)
     .with_rendering(ClientRendering::Text {
-        text: format!(
-            "{} ({source_width}×{source_height}, shown at {width}×{height})",
-            path.display()
-        ),
+        text: format!("{shown} ({source_width}×{source_height}, shown at {width}×{height})"),
     });
     tracker.record_read(&path, snapshot, ReadRange::Full);
     Ok(result)
@@ -212,6 +206,10 @@ pub(crate) fn notebook_preview(
         .bytes()
         .filter(|byte| !byte.is_ascii_whitespace())
         .collect::<Vec<_>>();
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the error adds only the place of the bad character, counted without the line breaks that the file has"
+    )]
     let data = BASE64_STANDARD
         .decode(encoded)
         .map_err(|_| ToolError::failed("invalid notebook image encoding"))?;
@@ -260,7 +258,7 @@ struct Args {
 #[async_trait]
 impl Tool for ViewImageTool {
     fn name(&self) -> &'static str {
-        "view_image"
+        BuiltinTool::ViewImage.name()
     }
     fn description(&self) -> &'static str {
         "View a local raster image or screenshot. Large images are resized to fit the model input."
@@ -272,12 +270,15 @@ impl Tool for ViewImageTool {
         Some(output_schema())
     }
     fn meta(&self) -> ToolMeta {
-        ToolMeta::read_only()
+        ToolMeta::read_only().with_files(FileAccess::Read)
     }
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
-        let args: Args = serde_json::from_value(args)
+        let Args { path } = serde_json::from_value(args)
             .map_err(|e| ToolError::invalid_arguments(e.to_string()))?;
-        self.read.view_image(ctx, &args.path).await
+        self.read.view_image(ctx, &path).await
+    }
+    fn missing_path_text(&self, given: &str, _displayed: &str) -> Option<String> {
+        Some(crate::read::missing(given))
     }
 }
 

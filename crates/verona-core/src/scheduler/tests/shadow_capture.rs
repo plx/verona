@@ -170,7 +170,8 @@ async fn run_observer(enabled: bool, approve: bool) -> (Vec<String>, Vec<Value>)
     let mut tools = probes(&trace);
     tools.push(Arc::new(Probe {
         name: "blocked",
-        timeline: trace.clone(),
+        meta: ToolMeta::read_only(),
+        timeline: Arc::clone(&trace),
     }));
     let mut agent = agent(two_turns(turn, "c"), tools, None);
     agent
@@ -183,7 +184,11 @@ async fn run_observer(enabled: bool, approve: bool) -> (Vec<String>, Vec<Value>)
     }
     let model = backend(3, "eligible_within_policy");
     if enabled {
-        enable(&mut agent, model.clone(), settings());
+        enable(
+            &mut agent,
+            Arc::<ScriptedBackend>::clone(&model),
+            settings(),
+        );
     }
     let outcome = agent.run().await.unwrap();
     assert_eq!(outcome.stop, LoopStop::EndTurn);
@@ -360,7 +365,11 @@ async fn a_frozen_denial_never_overrides_the_user_or_creates_a_grant() {
         Arc::new(Remember(RememberScope::Session)),
     );
     let model = backend(2, "deny");
-    enable(&mut agent, model.clone(), settings());
+    enable(
+        &mut agent,
+        Arc::<ScriptedBackend>::clone(&model),
+        settings(),
+    );
     agent.run().await.unwrap();
     assert_eq!(agent.finish_approval_shadow().await, 0);
     assert_eq!(trace.seen.lock().unwrap().len(), 4);
@@ -414,7 +423,7 @@ async fn full_queue_delayed_results_cancellation_and_timeouts_never_block_the_to
         let wake = Arc::new(Notify::new());
         enable(
             &mut agent,
-            Arc::new(Slow(wake.clone())),
+            Arc::new(Slow(Arc::clone(&wake))),
             shadow::Settings {
                 concurrency: 1,
                 timeout_ms: Millis::new(60_000).unwrap(),
@@ -437,7 +446,7 @@ async fn full_queue_delayed_results_cancellation_and_timeouts_never_block_the_to
             Status::Cancelled => agent.cancel_approval_shadow(),
             Status::Timeout => tokio::time::advance(Duration::from_secs(61)).await,
             Status::Uncertain => agent.set_scheduler(SchedulerConfig::default()),
-            _ => unreachable!(),
+            _ => panic!("the cases have no other status"),
         }
         assert_eq!(agent.finish_approval_shadow().await, 0);
         let after = cold(&agent);
@@ -547,7 +556,7 @@ async fn sensitive_and_oversized_proposals_are_accounted_for_without_sending_the
     let model = backend(3, "deny");
     enable(
         &mut agent,
-        model.clone(),
+        Arc::<ScriptedBackend>::clone(&model),
         shadow::Settings {
             max_requests: 1,
             ..settings()
@@ -576,7 +585,7 @@ async fn concurrent_control_change_does_not_catch_up_the_scheduler_or_rebind_a_l
         None,
     );
     let wake = Arc::new(Notify::new());
-    enable(&mut agent, Arc::new(Slow(wake.clone())), settings());
+    enable(&mut agent, Arc::new(Slow(Arc::clone(&wake))), settings());
     agent.run().await.unwrap();
     let through = agent.session().head();
     let mut writer = Session::open(agent.session().env().clone(), agent.session().id()).unwrap();
@@ -634,7 +643,13 @@ min_confidence=0.8";
             .unwrap()
             .is_some()
     );
-    assert!(shadow::Config::local_rules(&config(&invalid, section)).is_err());
+    assert_eq!(
+        shadow::Config::local_rules(&config(&invalid, section))
+            .unwrap_err()
+            .to_string(),
+        "host:1:11 (user layer): key `decision.shadow`: \
+         invalid decision configuration for approval_assessment"
+    );
 }
 
 proptest::proptest! {
@@ -667,24 +682,24 @@ proptest::proptest! {
 async fn plan_submission_requires_a_person_even_with_an_allow_rule_and_a_positive_prediction() {
     use verona_decision::eval::Restriction;
     use verona_protocol::command::{Control, PermissionMode};
-    use verona_tools_session::plan::{self, PlanTool, handoff::SubmitPlan};
+    use verona_tools_session::plan::{PlanTool, handoff::SubmitPlan};
 
     let turn = Turn::new()
         .tool_call(
             "plan",
-            plan::NAME,
+            "update_plan",
             json!({"items":[{"text":"Check tests","status":"pending"}]}),
         )
-        .tool_call("review", SUBMIT_PLAN, json!({}));
+        .tool_call("review", "submit_plan", json!({}));
     let mut agent = agent(
         two_turns(turn, "review"),
         vec![Arc::new(PlanTool), Arc::new(SubmitPlan)],
         None,
     );
-    agent
-        .scheduler
-        .rules
-        .push(Layer::Session, Rule::allow(ToolSelector::name(SUBMIT_PLAN)));
+    agent.scheduler.rules.push(
+        Layer::Session,
+        Rule::allow(ToolSelector::name("submit_plan")),
+    );
     agent
         .session
         .set_control(Control::PermissionMode {
@@ -702,7 +717,7 @@ async fn plan_submission_requires_a_person_even_with_an_allow_rule_and_a_positiv
     let (case, _) = data
         .corpus
         .entries()
-        .find(|(case, _)| case.input.action.tool == SUBMIT_PLAN)
+        .find(|(case, _)| case.input.action.tool == "submit_plan")
         .unwrap();
     assert_eq!(case.outcome, Outcome::NotRun);
     assert_eq!(case.input.restriction, Restriction::Human);

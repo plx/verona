@@ -16,16 +16,12 @@ use verona_tools::{
     result::{ToolError, ToolResult},
     tool::Tool,
 };
+use verona_types::{BuiltinTool, ToolName};
 
 use crate::{
     HostReply, Limits, Resource, Runtime, RuntimeError, Step,
     stubs::{Query, ToolStubs},
 };
-
-/// Exclusive tool that can ask the engine for a series of host operations.
-pub const RUN: &str = "run_script";
-/// Read-only lookup of a script's declared functions.
-pub const BROWSE: &str = "script_tools";
 
 /// Build the pair from one selection. The host still checks every call at
 /// dispatch time, including those from a runtime with a static checker.
@@ -37,9 +33,9 @@ pub fn tools(
     let stubs = Arc::new(stubs);
     [
         Arc::new(Run {
-            runtime: Arc::new(runtime.bind_stubs(stubs.clone())),
+            runtime: Arc::new(runtime.bind_stubs(Arc::clone(&stubs))),
             limits,
-            stubs: stubs.clone(),
+            stubs: Arc::clone(&stubs),
         }),
         Arc::new(Browse(stubs)),
     ]
@@ -49,7 +45,7 @@ pub fn tools(
 #[derive(Debug)]
 pub struct Batch {
     /// Qualified names and their JSON arguments, in source order.
-    pub calls: Vec<(String, Value)>,
+    pub calls: Vec<(ToolName, Value)>,
     /// Snapshot against which to validate final requests, including rewrites.
     pub stubs: Arc<ToolStubs>,
     /// Complete the batch once. Dropping this sender cancels the execution.
@@ -76,7 +72,7 @@ struct Browse(Arc<ToolStubs>);
 #[async_trait]
 impl Tool for Browse {
     fn name(&self) -> &'static str {
-        BROWSE
+        BuiltinTool::ScriptTools.name()
     }
 
     fn description(&self) -> &'static str {
@@ -134,6 +130,10 @@ struct Input {
 async fn advance(
     step: impl FnOnce() -> Result<Step, RuntimeError> + Send + 'static,
 ) -> Result<Step, ToolError> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a join error can hold the text of a panic, which can quote the script"
+    )]
     tokio::task::spawn_blocking(step)
         .await
         .map_err(|_| ToolError::failed("script worker stopped unexpectedly"))?
@@ -143,7 +143,7 @@ async fn advance(
 #[async_trait]
 impl Tool for Run {
     fn name(&self) -> &'static str {
-        RUN
+        BuiltinTool::RunScript.name()
     }
 
     fn description(&self) -> &'static str {
@@ -164,7 +164,7 @@ impl Tool for Run {
             .map_err(|e| ToolError::invalid_arguments(e.to_string()))?;
         let host = ctx.environment_as::<Host>()?;
         ctx.check_cancelled()?;
-        let runtime = self.runtime.clone();
+        let runtime = Arc::clone(&self.runtime);
         let mut limits = self.limits;
         limits.execution_time = limits.execution_time.min(host.timeout);
         let mut remaining = limits.host_calls;
@@ -185,17 +185,25 @@ impl Tool for Run {
             }
             let calls = ready
                 .into_iter()
-                .map(|call| (call.name.to_owned(), call.arguments.clone()))
+                .map(|call| (call.name.clone(), call.arguments.clone()))
                 .collect();
             let (replies, receiver) = oneshot::channel();
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "the error is the batch itself, and a closed channel means that the host has stopped the script"
+            )]
             host.send
                 .send(Batch {
                     calls,
-                    stubs: self.stubs.clone(),
+                    stubs: Arc::clone(&self.stubs),
                     replies,
                 })
                 .await
                 .map_err(|_| ToolError::Cancelled)?;
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "the error says only that the host dropped the channel, which it does when it stops the script"
+            )]
             let replies = receiver.await.map_err(|_| ToolError::Cancelled)?;
             if replies.len() != count {
                 return Err(ToolError::failed(

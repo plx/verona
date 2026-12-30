@@ -199,7 +199,7 @@ impl GeminiClient {
         };
         let header = CredentialHeader::Raw
             .build(key)
-            .map_err(|_| error::auth())?;
+            .map_err(|error| error::unusable_key(&error))?;
         let mut url = self.root.as_url().clone();
         url.path_segments_mut()
             .map_err(|()| error::invalid("invalid Gemini API root"))?
@@ -207,6 +207,10 @@ impl GeminiClient {
             .push("models")
             .push(&format!("{}:streamGenerateContent", request.model));
         url.set_query(Some("alt=sse"));
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "every part was checked before, and reqwest's error can quote the endpoint"
+        )]
         self.http
             .post(url)
             .header("x-goog-api-key", header)

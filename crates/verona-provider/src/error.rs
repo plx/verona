@@ -180,7 +180,8 @@ pub enum LowerError {
     /// and dropping it silently would misrepresent the request.
     #[error("not supported: {what}")]
     Unsupported {
-        /// What could not be expressed.
+        /// What could not be expressed. A client of the engine reads this, so
+        /// it holds no value of a setting, no path and no text of an item.
         what: String,
     },
     /// The body could not be encoded.
@@ -414,7 +415,11 @@ impl ProviderError {
     ///   [`Admission`](Self::Admission).
     /// - An invalid client configuration, or a request that could not be
     ///   built, is [`InvalidRequest`](Self::InvalidRequest). Nothing was
-    ///   sent, and sending again cannot help.
+    ///   sent, and sending again cannot help. So is a request that the client
+    ///   refused because it cannot read a proxy variable, and a client that
+    ///   was not built because it cannot read its proxy address. Their message
+    ///   comes from the [`HttpError`], because it says what to correct and
+    ///   holds nothing private.
     /// - A failed connection, a timeout and a broken response are
     ///   [`Network`](Self::Network).
     ///
@@ -433,6 +438,9 @@ impl ProviderError {
         match error {
             HttpError::Status(response) => status(&response),
             HttpError::Admission(error) => Self::Admission(error),
+            HttpError::Proxy(_) | HttpError::ProxyAddress => {
+                Self::InvalidRequest(ErrorDetail::new(error.to_string()))
+            }
             HttpError::Config(_) | HttpError::Request(_) => Self::InvalidRequest(detail(&error)),
             HttpError::Connect(_)
             | HttpError::FirstByteTimeout { .. }
@@ -739,7 +747,7 @@ mod tests {
             let name = format!("{failure:?}");
             let error = ProviderError::from_http(
                 failure,
-                |_| unreachable!("no response was rejected"),
+                |_| panic!("no response was rejected"),
                 |_| "the call failed",
             );
             assert_eq!(error.kind(), kind, "{name}");
@@ -753,10 +761,18 @@ mod tests {
         let refused = RateLimitError::WaitExpired(after);
         let error = ProviderError::from_http(
             HttpError::Admission(refused.clone()),
-            |_| unreachable!("nothing was sent"),
-            |_| -> String { unreachable!("local admission has its own message") },
+            |_| panic!("nothing was sent"),
+            |_| -> String { panic!("local admission has its own message") },
         );
         assert_eq!(error, ProviderError::Admission(refused));
+
+        let error = ProviderError::from_http(
+            HttpError::ProxyAddress,
+            |_| panic!("nothing was sent"),
+            |_| -> String { panic!("a proxy address has its own message") },
+        );
+        let expected = ErrorDetail::new(HttpError::ProxyAddress.to_string());
+        assert_eq!(error, ProviderError::InvalidRequest(expected));
     }
 
     #[test]
@@ -775,7 +791,7 @@ mod tests {
                 assert_eq!(response.body, "private");
                 ProviderError::ContextTooLong(ErrorDetail::new("refined"))
             },
-            |_| -> String { unreachable!("the status mapping writes the message") },
+            |_| -> String { panic!("the status mapping writes the message") },
         );
         assert_eq!(
             error,

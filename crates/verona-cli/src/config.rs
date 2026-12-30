@@ -4,24 +4,26 @@ use std::{io::Write, path::PathBuf};
 
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
-use serde::Serialize;
 use serde_json::{Value, json};
 use verona_config::{
     escape::escape_toml,
     layer::{KeyPath, Origin, Source},
     paths::StorageLayout,
-    schema::EDITING,
 };
-use verona_credentials::resolve::CredentialsConfig;
 use verona_hooks::{Point, Registry};
 use verona_roles::config::load_roles;
 
 use crate::{
     Exit,
     args::{ConfigOverride, OverrideParser},
-    settings,
+    output::write_json_pretty,
+    settings::{
+        self,
+        catalog::LoadError,
+        offline::{SETTINGS, Views},
+    },
 };
-use verona_types::{error::ErrorChain, escape::Escaped};
+use verona_types::{AbsolutePath, error::ErrorChain, escape::Escaped};
 
 /// Options shared by configuration inspection commands.
 #[derive(Debug, Args)]
@@ -62,7 +64,7 @@ pub(crate) fn run(args: &ConfigArgs, out: &mut impl Write) -> Result<Exit> {
             if matches!(args.view, View::Validate) {
                 report["valid"] = json!(false);
             }
-            write_json(out, &report)?;
+            write_json_pretty(out, &report)?;
             Ok(Exit::Failure)
         }
         Err(err) => Err(err),
@@ -77,10 +79,14 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
     let layout = StorageLayout::from_env()?;
     let (config, host) = settings::load(&cwd, &layout, &args.overrides)?;
     match &args.view {
+        #[expect(
+            clippy::unreachable,
+            reason = "this function returns for `Watch` before it loads the settings"
+        )]
         View::Watch => unreachable!("watch runs against an ongoing loader"),
         View::Show => {
             if args.json {
-                write_json(
+                write_json_pretty(
                     out,
                     &config_json(&toml::Value::Table(config.values().clone())),
                 )
@@ -112,37 +118,25 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
                 }
             }
             if args.json {
-                write_json(out, &json!({"key":key.to_string(), "values":leaves}))?;
+                write_json_pretty(out, &json!({"key":key.to_string(), "values":leaves}))?;
             }
             Ok(())
         }
         View::Validate => {
-            settings::providers::chat::Clients::load(&host)?;
-            settings::web_search(&host)?;
-            settings::shell(&host, &cwd)?;
-            settings::instruction_settings(&config, &host)?;
-            settings::visibility(&config)?;
-            verona_config::ignore_files::checkpoints(&config)?;
-            let hooks = settings::hooks(&config, &host, &cwd)?;
-            config.section::<verona_tools_patch::selection::EditPolicy>(&EDITING)?;
+            let views = Views {
+                config: &config,
+                host: &host,
+                layout: &layout,
+                cwd: &cwd,
+            };
+            for setting in SETTINGS {
+                (setting.read)(&views)?;
+            }
             let roles = load_roles(&config)?;
-            verona_core::decisions::validate_config(&config)?;
-            verona_decision::rules::RulesBackend::from_config(&config)?;
-            verona_core::decisions::shadow::Config::local_rules(&host)?;
-            verona_decision::local::LocalBackend::from_config(&host)?;
-            verona_decision::subq::SubqConfig::from_config(&host)?;
-            verona_decision::jev::JevConfig::from_config(&host)?;
-            let execution = config.execution_settings()?;
-            verona_lsp::registry::Registry::from_config(&config)?;
-            verona_core::controls::anthropic_cache_ttl(config.values())?;
-            verona_core::controls::validate_host_controls(&host)?;
-            settings::validate_permissions(&config, &host, &cwd, settings::permission_home())?;
-            verona_skills::grants::Policy::from_config(&config, &settings::config_root(&cwd))?;
-            let credentials = host.get_section::<CredentialsConfig>()?.unwrap_or_default();
-            let secrets =
-                verona_credentials::environment::SecretEnvironment::from_config(&credentials);
-            settings::mcp_servers(&config, &host, &layout, &cwd, &secrets)?;
-            verona_core::checks::command(execution.values())?;
+            let hooks = settings::hooks(&config, &host, &cwd)?;
+            let chat = settings::providers::chat::Clients::load(&host)?;
+            let catalog = settings::catalog::load(&layout, &chat).map_err(LoadError::with_file)?;
+            let (_, servers) = settings::inspect_mcp_servers(&config, &host, &layout, &cwd)?;
             let mut warnings: Vec<_> = config.warnings().iter().map(ToString::to_string).collect();
             warnings.extend(
                 roles
@@ -150,9 +144,11 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
                     .iter()
                     .map(|w| format!("Suspicious role setting at {}.", w.key)),
             );
+            warnings.extend(catalog.unused());
             warnings.extend(unreachable_end_hooks(&hooks));
+            warnings.extend(servers.unmatched.values().map(ToString::to_string));
             if args.json {
-                write_json(out, &json!({"valid":true, "warnings":warnings}))
+                write_json_pretty(out, &json!({"valid":true, "warnings":warnings}))
             } else {
                 for warning in warnings {
                     writeln!(out, "Warning: {}", Escaped::line(warning))?;
@@ -207,7 +203,7 @@ fn origin(source: &Source) -> Value {
 }
 
 // JSON has no native date, NaN or infinity. Preserve their TOML spelling.
-fn watch(args: &ConfigArgs, cwd: &std::path::Path, out: &mut impl Write) -> Result<()> {
+fn watch(args: &ConfigArgs, cwd: &AbsolutePath, out: &mut impl Write) -> Result<()> {
     let loader = settings::loader(cwd, &StorageLayout::from_env()?, &args.overrides)?;
     let mut watcher = verona_config::watch::ConfigWatcher::new(loader)?;
     if args.json {
@@ -264,15 +260,6 @@ fn config_json(value: &toml::Value) -> Value {
         ),
         scalar => json!(scalar),
     }
-}
-
-/// Writes indented JSON for a person or a program. Apart from the layout, only
-/// a string can hold a control character, and a JSON parser reads its escape
-/// back as that character.
-pub(crate) fn write_json(out: &mut impl Write, value: &impl Serialize) -> Result<()> {
-    let text = serde_json::to_string_pretty(value)?;
-    writeln!(out, "{}", Escaped::block(text))?;
-    Ok(())
 }
 
 #[cfg(test)]

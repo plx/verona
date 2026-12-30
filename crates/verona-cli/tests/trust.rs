@@ -66,3 +66,24 @@ fn inspect_prompt_accept_decline_and_revoke_the_checkout() {
     assert!(status().contains("declined"));
     root.close().unwrap();
 }
+
+/// Verona cannot tell whether the directory is a repository of its own, so it
+/// must not take the one around it, and trust that (#1482).
+#[cfg(unix)]
+#[test]
+fn a_failed_look_for_git_does_not_trust_the_repository_around_the_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("work");
+    let home = root.path().join("host");
+    fs::create_dir_all(project.join(".git")).unwrap();
+    let deep = verona_testkit::checkout::dir_without_git_lookup(&project);
+    let (ok, stdout, stderr) = decision(&deep, &home, &["--yes"], "");
+    assert!(!ok, "{stdout}");
+    let expected = format!(
+        "cannot tell whether {} is the root of a Git repository: ",
+        deep.display()
+    );
+    assert!(stderr.contains(&expected), "{stderr}");
+    let status = decision(&project, &home, &["--status"], "").1;
+    assert!(status.contains("untrusted"), "{status}");
+}

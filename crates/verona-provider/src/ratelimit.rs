@@ -258,10 +258,11 @@ impl Registry {
                     })
             });
         }
-        self.entries
-            .entry(key)
-            .or_insert_with(|| Arc::new(Entry::new(limits, now)))
-            .clone()
+        Arc::clone(
+            self.entries
+                .entry(key)
+                .or_insert_with(|| Arc::new(Entry::new(limits, now))),
+        )
     }
 }
 
@@ -324,6 +325,10 @@ impl RateLimits {
         } else {
             queued = true;
             match deadline {
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "a timeout's error says only that it passed, which WaitExpired says with its length"
+                )]
                 Some(at) => tokio::time::timeout_at(at, entry.queue.lock())
                     .await
                     .map_err(|_| expired())?,
@@ -365,7 +370,7 @@ impl RateLimits {
             };
             if wait.is_zero() {
                 return Ok(Reservation {
-                    entry: entry.clone(),
+                    entry: Arc::clone(&entry),
                     charges,
                     confirmed,
                     sequence,
@@ -382,6 +387,10 @@ impl RateLimits {
                     _ = notifications.changed() => {},
                 }
             } else {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the sender lives in `entry`, so the wait ends only with a change"
+                )]
                 let _ = notifications.changed().await;
             }
         }

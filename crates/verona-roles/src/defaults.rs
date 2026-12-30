@@ -280,6 +280,10 @@ mod tests {
             catalog_table(&self.0).get(&key).copied()
         }
 
+        fn model_id(&self, provider: &ProviderId, model: &ModelId) -> Option<ModelId> {
+            self.0.get(provider, model).map(|found| found.id.clone())
+        }
+
         fn data_retention(&self, provider: &ProviderId, model: &ModelId) -> Option<Duration> {
             self.0.data_retention(provider, model)
         }

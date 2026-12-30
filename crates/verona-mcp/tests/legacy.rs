@@ -81,9 +81,9 @@ async fn mount(source: &Arc<McpSource>) -> ToolRegistry {
     timeout(
         LIMIT,
         registry.attach_source(
-            ToolOrigin::mcp("old"),
+            ToolOrigin::mcp("old".parse().unwrap()),
             SourceTrust::Untrusted,
-            source.clone(),
+            Arc::<McpSource>::clone(source),
         ),
     )
     .await
@@ -132,10 +132,11 @@ async fn only_an_approved_directory_is_shared_while_it_remains_accessible() {
         .tempdir_in(dir.path())
         .unwrap();
     assert!(LegacyOptions::default().with_root("relative").is_err());
-    assert!(
-        LegacyOptions::default()
-            .with_root(dir.path().join("missing"))
-            .is_err()
+    let missing = LegacyOptions::default().with_root(dir.path().join("missing"));
+    let cause = std::fs::metadata(dir.path().join("missing")).unwrap_err();
+    assert_eq!(
+        missing.unwrap_err().to_string(),
+        format!("Invalid arguments: MCP root is not an accessible directory: {cause}")
     );
     let options = LegacyOptions::default()
         .with_root(root.path())
@@ -171,7 +172,7 @@ async fn a_resolved_role_controls_sampling_across_a_server_restart() {
     let options = LegacyOptions::default().with_sampling(
         resolve(),
         NonZeroU32::new(64).unwrap(),
-        host.clone(),
+        Arc::<LocalRole>::clone(&host),
     );
     let source = Arc::new(
         McpSource::connect_legacy(endpoint(dir.path()), LIMIT, options)
@@ -223,7 +224,7 @@ async fn unsupported_content_context_tools_and_zero_limits_never_reach_a_role() 
     let options = LegacyOptions::default().with_sampling(
         resolve(),
         NonZeroU32::new(64).unwrap(),
-        host.clone(),
+        Arc::<LocalRole>::clone(&host),
     );
     let source = Arc::new(
         McpSource::connect_legacy(endpoint(dir.path()), LIMIT, options)
@@ -275,7 +276,7 @@ async fn cancelling_a_tool_drops_the_nested_role_request() {
     let options = LegacyOptions::default().with_sampling(
         resolve(),
         NonZeroU32::new(10).unwrap(),
-        host.clone(),
+        Arc::<Pending>::clone(&host),
     );
     let source = Arc::new(
         McpSource::connect_legacy(endpoint(dir.path()), LIMIT, options)

@@ -36,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use verona_types::{
     BindingNamespace, MediaType, ModelId, ProviderFileId, ReasoningItemId, ServerToolCallId,
-    ToolCallId,
+    ToolCallId, ToolName,
 };
 
 /// One unit of canonical content.
@@ -233,6 +233,13 @@ pub struct TextBlock {
     /// Sources the provider cited for this text.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub citations: Vec<Citation>,
+    /// Fields of the provider's message around this text that the same
+    /// provider asks to get back, such as the `phase` of an OpenAI message
+    /// (#1268). They label the text and do not bind it, so a copy keeps them.
+    /// The text is complete without them, so an adapter for another provider
+    /// sends the text alone and records no omission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<NativePayload>,
 }
 
 impl TextBlock {
@@ -241,7 +248,7 @@ impl TextBlock {
     pub fn new(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
-            citations: Vec::new(),
+            ..Self::default()
         }
     }
 }
@@ -360,7 +367,7 @@ pub struct ToolCallBlock {
     /// The call id. Its [`ToolResultBlock`] refers to it.
     pub id: ToolCallId,
     /// The tool's name.
-    pub name: String,
+    pub name: ToolName,
     /// The arguments.
     ///
     /// When the model's argument text was not valid JSON, the decoder keeps
@@ -381,7 +388,7 @@ pub struct ToolCallBlock {
 impl ToolCallBlock {
     /// A direct call to a tool outside any toolset.
     #[must_use]
-    pub fn new(id: impl Into<ToolCallId>, name: impl Into<String>, arguments: Value) -> Self {
+    pub fn new(id: impl Into<ToolCallId>, name: impl Into<ToolName>, arguments: Value) -> Self {
         Self {
             id: id.into(),
             name: name.into(),
@@ -515,7 +522,7 @@ pub struct ServerToolCallBlock {
     /// The provider's call id. The matching result refers to it.
     pub id: ServerToolCallId,
     /// The tool's name, such as `"web_search"`.
-    pub name: String,
+    pub name: ToolName,
     /// The tool's input, verbatim.
     pub input: Value,
     /// The server tool whose code made this call. `None` when the model
@@ -644,6 +651,17 @@ mod tests {
         ]
     }
 
+    /// Text that keeps a field of the provider's message around it.
+    fn phased_text() -> TextBlock {
+        TextBlock {
+            native: Some(NativePayload {
+                provider: "openai".into(),
+                value: json!({"phase": "commentary"}),
+            }),
+            ..TextBlock::new("Looking.")
+        }
+    }
+
     fn caller() -> ToolCaller {
         ToolCaller {
             tool_type: "code_execution_20260120".into(),
@@ -685,8 +703,10 @@ mod tests {
             TextBlock {
                 text: "cited".into(),
                 citations: citations(),
+                ..TextBlock::default()
             }
             .into(),
+            phased_text().into(),
             ReasoningBlock {
                 text: "First, read the file.".into(),
                 signature: Some("sig-abc".into()),
@@ -825,6 +845,7 @@ mod tests {
             &TextBlock {
                 text: "x".into(),
                 citations: vec![cited],
+                ..TextBlock::default()
             }
             .into(),
         );
@@ -832,6 +853,19 @@ mod tests {
 
     #[test]
     fn wire_shape_is_stable() {
+        // Text with nothing from its provider is written as it always was.
+        assert_eq!(
+            serde_json::to_string(&ContentBlock::text("Looking.")).expect("serialize"),
+            r#"{"type":"text","text":"Looking."}"#
+        );
+        assert_eq!(
+            serde_json::to_value(ContentBlock::from(phased_text())).expect("serialize"),
+            json!({
+                "type": "text",
+                "text": "Looking.",
+                "native": {"provider": "openai", "value": {"phase": "commentary"}},
+            })
+        );
         let block = ContentBlock::from(ToolCallBlock::new("c1", "read", json!({"path": "a"})));
         assert_eq!(
             serde_json::to_value(&block).expect("serialize"),

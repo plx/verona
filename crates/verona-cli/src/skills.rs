@@ -1,5 +1,5 @@
 //! Skill discovery shared by headless sessions and offline diagnostics (#207).
-use verona_config::{load::PROJECT_DIR, paths::StorageLayout};
+use verona_config::{boundary::DiscoveryGate, load::PROJECT_DIR, paths::StorageLayout};
 use verona_instructions::{
     InstructionScope, SearchPlan,
     layouts::{HarnessHomes, LayoutReport},
@@ -14,6 +14,7 @@ pub(crate) fn discover(
     plan: &SearchPlan,
     homes: &HarnessHomes,
     paths: &LayoutReport,
+    gate: &DiscoveryGate<'_>,
 ) -> Discovery {
     let mut roots = Vec::new();
     for dir in plan.project_dirs().into_iter().rev() {
@@ -49,5 +50,5 @@ pub(crate) fn discover(
             boundary: boundary.to_owned(),
         });
     }
-    discover::discover(&roots)
+    discover::discover(&roots, gate)
 }

@@ -19,7 +19,7 @@ use verona_tools::{
     schema::SchemaError,
     validate::CompiledSchema,
 };
-use verona_types::{Blake3Digest, ParseDigestError};
+use verona_types::{Blake3Digest, ParseDigestError, ToolName};
 
 use crate::RuntimeError;
 
@@ -47,7 +47,7 @@ pub enum Query {
 /// A single browsable leaf in a [`ToolStubs`] tree.
 #[derive(Debug)]
 pub struct Stub {
-    tool: String,
+    tool: ToolName,
     function: String,
     declaration: String,
     description: String,
@@ -57,7 +57,7 @@ pub struct Stub {
 impl Stub {
     /// The original qualified name used for host validation and dispatch.
     #[must_use]
-    pub fn tool(&self) -> &str {
+    pub const fn tool(&self) -> &ToolName {
         &self.tool
     }
 
@@ -125,7 +125,7 @@ impl FromStr for StubFingerprint {
 #[error("cannot describe {tool}")]
 pub struct StubError {
     /// Qualified tool whose definition could not be prepared.
-    pub tool: String,
+    pub tool: ToolName,
     /// The underlying validation or local reference error.
     #[source]
     pub source: SchemaError,
@@ -133,7 +133,8 @@ pub struct StubError {
 
 impl ToolStubs {
     /// Snapshot the default definitions of the host-selected tools.
-    /// Families and access decisions are the host's responsibility.
+    /// A native mode needs its own result handling. Leave it out of both
+    /// the Python declarations and the fingerprint. The host decides access.
     ///
     /// # Errors
     /// Returns the offending tool name and schema error for malformed
@@ -142,7 +143,7 @@ impl ToolStubs {
         let mut tree = BTreeMap::<_, BTreeMap<_, _>>::new();
         let mut functions = BTreeMap::new();
         let mut binding = blake3::Hasher::new();
-        for registered in registry.iter() {
+        for registered in registry.iter_without_modes() {
             let definition = registered.definition();
             let function = identifier(&definition.name);
             let error = |source| StubError {
@@ -159,7 +160,7 @@ impl ToolStubs {
                 &(
                     registered.origin(),
                     registered.local_name(),
-                    definition,
+                    registered.legacy_definition().as_ref(),
                     &declaration,
                 ),
             )
@@ -257,7 +258,11 @@ impl ToolStubs {
     ///
     /// # Errors
     /// Unknown functions and invalid arguments fail without repair.
-    pub fn checked_name(&self, function: &str, arguments: &Value) -> Result<&str, RuntimeError> {
+    pub fn checked_name(
+        &self,
+        function: &str,
+        arguments: &Value,
+    ) -> Result<&ToolName, RuntimeError> {
         let stub = self
             .functions
             .get(function)
@@ -272,15 +277,16 @@ impl ToolStubs {
     ///
     /// # Errors
     /// Rejects names outside this selection and invalid arguments.
-    pub fn check_call(&self, name: &str, arguments: &Value) -> Result<(), RuntimeError> {
+    pub fn check_call(&self, name: &ToolName, arguments: &Value) -> Result<(), RuntimeError> {
         self.checked_name(&identifier(name), arguments).map(|_| ())
     }
 }
 
-// The registry accepts ASCII letters, digits, underscores and hyphens.
-// Keep ordinary names legible. A separate prefix and an unambiguous escape
-// for each punctuation character distinguish e.g. read-file and read_file.
-fn identifier(name: &str) -> String {
+/// Encode a qualified tool name as a Python function identifier.
+/// Keep ordinary names legible. This escape doubles each underscore before
+/// encoding hyphens, independently of the namespace separator.
+fn identifier(name: &ToolName) -> String {
+    let name = name.as_str();
     if name.contains('-') {
         format!("toolx_{}", name.replace('_', "__").replace('-', "_d"))
     } else {

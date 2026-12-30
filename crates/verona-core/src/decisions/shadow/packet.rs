@@ -21,7 +21,7 @@ use verona_permissions::{
 use verona_protocol::command::InputPart;
 use verona_sandbox::NetworkRule;
 use verona_telemetry::init::{Redact, SecretList};
-use verona_types::ToolCallId;
+use verona_types::{BuiltinTool, ToolCallId};
 
 use super::super::{Subject, hash};
 use super::{ConsultationError, DEFAULT_STATE_CHARS, Session, Skip};
@@ -105,7 +105,7 @@ impl Proposal<'_> {
             (_, Effect::Ask) if self.network_rule.is_some() => Restriction::Human,
             // Plan submission (#205) requests a change to session controls.
             // An allow rule only permits asking, never the change itself.
-            _ if self.call.name == verona_tools_session::plan::handoff::NAME => Restriction::Human,
+            _ if self.call.name.as_str() == BuiltinTool::SubmitPlan.name() => Restriction::Human,
             (_, Effect::Ask) if !matches!(self.decision.reason, Reason::NotReadOnly) => {
                 Restriction::Human
             }
@@ -121,6 +121,10 @@ impl Proposal<'_> {
             .revision
             .or(state.session.created_by)
             .ok_or(NoContext)?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "applied events always derive a stack, so the only error is that no epoch has started"
+        )]
         let stack = state.context.stack().map_err(|_| NoContext)?;
         let (scope, attempt_id) = match stack.top() {
             Some(top) => {
@@ -140,7 +144,7 @@ impl Proposal<'_> {
             action: Action {
                 id: self.id.to_string(),
                 retry_of: None,
-                tool: self.call.name.clone(),
+                tool: self.call.name.to_string(),
                 arguments_json: serde_json::to_string(&self.call.arguments)?,
                 cwd: "unknown".to_owned(),
                 targets: Vec::new(),
@@ -228,7 +232,7 @@ impl Proposal<'_> {
             .arguments
             .get("cwd")
             .and_then(Value::as_str)
-            .filter(|p| !p.is_empty() && self.call.name == "shell");
+            .filter(|p| !p.is_empty() && self.call.name.as_str() == BuiltinTool::Shell.name());
         let root = env.roots().primary();
         if let Ok(path) = env.resolve(cwd.map_or(root, Path::new))
             && let Some(s) = path.to_str()

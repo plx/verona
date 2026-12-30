@@ -3,7 +3,7 @@
 mod client;
 mod transport;
 
-use std::{process::Stdio, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, process::Stdio, sync::Arc, time::Duration};
 
 use rmcp::{
     ClientLifecycleMode, ClientServiceExt, Peer, RoleClient,
@@ -17,6 +17,7 @@ use rmcp::{
 use tokio::{sync::watch, task::JoinHandle};
 use verona_provider::http::{HttpClient, HttpConfig};
 use verona_tools::result::ToolError;
+use verona_types::EnvVarName;
 
 use client::Client;
 pub(super) use transport::request_failed;
@@ -51,7 +52,7 @@ pub(super) struct Connection {
 impl Kind {
     fn new(
         endpoint: &Endpoint,
-        child_env: &std::collections::BTreeMap<String, String>,
+        child_env: &BTreeMap<EnvVarName, String>,
     ) -> Result<Self, ToolError> {
         Ok(match endpoint {
             Endpoint::Stdio {
@@ -100,7 +101,7 @@ impl Kind {
 impl Connection {
     pub(super) async fn start(
         endpoint: &Endpoint,
-        child_env: &std::collections::BTreeMap<String, String>,
+        child_env: &BTreeMap<EnvVarName, String>,
         mode: Lifecycle,
         changes: watch::Sender<()>,
         legacy: Arc<LegacyOptions>,
@@ -143,6 +144,10 @@ impl Connection {
         };
         let cancel = service.cancellation_token();
         let subscription_closed = service.cancellation_token();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "Connection holds the handle, and dropping it cancels the service, which ends the monitor"
+        )]
         let monitor = tokio::spawn(async move {
             let notifications = async {
                 if let Some(mut subscription) = subscription {
@@ -159,6 +164,10 @@ impl Connection {
                 _ = &mut waiting => {}
                 () = notifications => {
                     subscription_closed.cancel();
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "this waits for the end of the service, whatever it was"
+                    )]
                     let _ = waiting.await;
                 }
             }

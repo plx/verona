@@ -202,6 +202,10 @@ async fn failed_create_does_not_run_and_failed_teardown_never_reports_success() 
 }
 
 #[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test aborts and awaits the caller"
+)]
 async fn dropping_during_creation_finishes_teardown_without_execution() {
     let f = Fixture::new();
     f.mark("hold");
@@ -217,6 +221,7 @@ async fn dropping_during_creation_finishes_teardown_without_execution() {
 }
 
 #[tokio::test]
+#[expect(clippy::disallowed_methods, reason = "the test awaits the caller")]
 async fn time_in_creation_counts_toward_the_command_budget() {
     let f = Fixture::new();
     f.mark("hold");
@@ -238,6 +243,10 @@ async fn time_in_creation_counts_toward_the_command_budget() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test aborts and awaits the caller"
+)]
 async fn dropping_an_active_command_still_cleans_up() {
     let f = Fixture::new();
     f.mark("wait");
@@ -261,7 +270,7 @@ proptest! {
             .env("OPENAI_API_KEY", "fixture-only");
         let c = command::Commands::new(&f.env, root, spec).expect("commands");
         prop_assert_eq!(Path::new(c.execute.invocation.program()).file_name(), Some(OsStr::new("msb")));
-        let Invocation::Program { args, .. } = &c.execute.invocation else { unreachable!() };
+        let Invocation::Program { args, .. } = &c.execute.invocation else { panic!("the command runs a program") };
         let boundary = args.iter().position(|arg| arg == "--").expect("guest boundary");
         prop_assert_eq!(args[boundary + 1].as_os_str(), OsStr::new("/usr/bin/env"));
         prop_assert!(args[boundary + 2..].windows(2)
@@ -324,7 +333,7 @@ fn docker_uses_one_local_endpoint_and_mount_for_the_whole_guest_lifetime() {
                 .all(|(k, _)| k == "PATH" || k == "HOME" || k == "TMPDIR")
         );
         let Invocation::Program { args, .. } = &cmd.invocation else {
-            unreachable!()
+            panic!("the command runs a program")
         };
         let words = args
             .iter()
@@ -387,7 +396,7 @@ fn mapped_docker_users_come_from_host_configuration() {
         .env("GID", "321");
     let commands = command::Commands::new(&env, root, spec).expect("prepare");
     let Invocation::Program { args, .. } = commands.create.invocation else {
-        unreachable!()
+        panic!("the command runs a program")
     };
     assert!(
         args.windows(2)

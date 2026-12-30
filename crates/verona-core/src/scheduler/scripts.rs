@@ -3,21 +3,19 @@
 
 use std::{borrow::Cow, sync::Arc};
 
-use verona_context::tool_search::DISPATCH;
-use verona_provider::request::{PreambleSource, ToolDefinition, ToolLoad, ToolSpec};
+use verona_provider::request::{PreambleSource, ToolDefinition, ToolSpec};
 use verona_script::{
     HostReply, Limits, Runtime,
     stubs::{StubFingerprint, ToolStubs},
-    tools::{self, BROWSE, Batch, RUN},
+    tools::{self, Batch},
 };
 use verona_tools::registry::{RegistryError, ToolOrigin};
-use verona_types::{ParseDigestError, ToolCallId};
+use verona_types::{BuiltinTool, ParseDigestError, ToolCallId};
 
 use super::{
     AgentLoop, Authorizer, End, ExecutionResult, InvocationId, LoopError, Observations,
-    OperationId, Pending, Presented, Refusal, Resolution, Resolved, ResultContext, SUBMIT_PLAN,
-    ScheduleError, Spiller, ToolCallBlock, ToolError, ToolResult, TurnPolicy, Value, redact,
-    scope_tools, tool_outcome,
+    OperationId, Pending, Refusal, Resolution, Resolved, ResultContext, ScheduleError, Spiller,
+    ToolCallBlock, ToolError, ToolResult, TurnPolicy, Value, redact, scope_tools, tool_outcome,
 };
 use crate::{r#loop::LoopSetup, prepare::RequestPreamble};
 
@@ -38,7 +36,7 @@ fn selection(
     preamble: &RequestPreamble,
 ) -> Result<Option<(&str, StubFingerprint)>, ParseDigestError> {
     for definition in &preamble.base.tools {
-        if definition.spec.name() == RUN
+        if definition.spec.name() == BuiltinTool::RunScript.name()
             && let Some(PreambleSource::Script { tool, stubs }) = definition.source.as_preamble()
         {
             return Ok(Some((tool, stubs.parse()?)));
@@ -72,7 +70,7 @@ impl LoopSetup {
             let name = tool.name();
             if self.preamble.tool_names().any(|n| n == name) {
                 return Err(RegistryError::Duplicate {
-                    name: name.to_owned(),
+                    name: name.into(),
                     existing: ToolOrigin::Builtin,
                     new: ToolOrigin::Builtin,
                 }
@@ -99,21 +97,24 @@ impl LoopSetup {
             (Ok(current), Ok(saved)) if current == saved)
         {
             let tools = Arc::make_mut(&mut self.tools);
-            tools.unregister(RUN);
-            tools.unregister(BROWSE);
+            tools.unregister(BuiltinTool::RunScript.name());
+            tools.unregister(BuiltinTool::ScriptTools.name());
         }
     }
 
     fn script_target(&self, name: &str) -> bool {
+        // Script replies cannot settle a native mode's checked result.
+        // Recheck the live binding even when resuming an older stub.
+        if self
+            .tools
+            .get(name)
+            .is_some_and(|tool| tool.native_mode().is_some())
+        {
+            return false;
+        }
         !matches!(
-            name,
-            RUN | BROWSE
-                | SUBMIT_PLAN
-                | DISPATCH
-                | ToolLoad::SEARCH
-                | verona_skills::load::NAME
-                | verona_tools_session::plan::NAME
-                | verona_tools_session::ask_user::NAME
+            BuiltinTool::from_name(name),
+            Some(BuiltinTool::RunScript | BuiltinTool::ScriptTools | BuiltinTool::SubmitPlan | BuiltinTool::CallTool | BuiltinTool::ToolSearch | BuiltinTool::LoadSkill | BuiltinTool::UpdatePlan | BuiltinTool::AskUser)
         ) && scope_tools::command(self, name).is_none()
             && self.preamble.base.tools.iter().any(|tool| {
                 matches!(&tool.spec, ToolSpec::Function { name: offered, .. } if offered == name)
@@ -136,8 +137,8 @@ enum Yield {
 impl AgentLoop {
     pub(super) fn is_script(&self, op: &Pending<'_>) -> bool {
         op.denied.is_none()
-            && op.call.name == RUN
-            && self.has_frozen_builtin(RUN)
+            && op.call.name.as_str() == BuiltinTool::RunScript.name()
+            && self.has_frozen_builtin(BuiltinTool::RunScript.name())
             && matches!(selection(&self.setup.preamble), Ok(Some(_)))
     }
 
@@ -148,19 +149,23 @@ impl AgentLoop {
         policy: &TurnPolicy,
         spiller: &Spiller,
     ) -> Result<(ExecutionResult, Effects), LoopError> {
-        let registry = self.setup.tools.clone();
+        let registry = Arc::clone(&self.setup.tools);
         let timeout = self.scheduler.execution_timeout(&registry, op);
         let mut remaining = timeout;
         let mut calls = tools::connect(&mut op.context, timeout);
-        let running = registry.try_call(RUN, &op.context, op.call.arguments.clone());
+        let running = registry.try_call(
+            BuiltinTool::RunScript.name(),
+            &op.context,
+            op.call.arguments.clone(),
+        );
         tokio::pin!(running);
         let mut effects = Effects::default();
         let mut input = TurnPolicy {
             observations: policy.observations,
             local_search: policy.local_search,
-            // Script calls are checked against the script stubs, before
-            // they reach the host and again after any hook rewrite.
-            presented: Presented::default(),
+            // Native calls must also satisfy the generating request's
+            // contract before hooks, independently of the final stub check.
+            presented: Box::new(policy.presented.for_script()),
         };
         let (result, end) = loop {
             // Meter only active interpreter time here. Host operations have
@@ -228,10 +233,11 @@ impl AgentLoop {
             .resolve(self, &mut resolved, invocation, parent.at)
             .await?;
         for (index, call) in resolved.iter().enumerate() {
-            let reason = if calls[index].name != call.name || !self.setup.script_target(&call.name)
+            let reason = if calls[index].name != call.name
+                || !self.setup.script_target(call.name.as_str())
             {
                 Some("this tool is unavailable inside a script".to_owned())
-            } else if call.name == verona_permissions::domain::WEB_FETCH
+            } else if call.name.as_str() == BuiltinTool::WebFetch.name()
                 && call.arguments.get("prompt").is_some()
             {
                 Some("Use a direct tool call to ask the summarizer about a web page.".to_owned())
@@ -258,6 +264,8 @@ impl AgentLoop {
                 let resolution = Resolution {
                     refusal: refusals.get(&index),
                     arguments: arguments.get(&index),
+                    // A script cannot call a scope tool.
+                    scope: None,
                 };
                 let op = auth
                     .prepare(self, call, invocation, parent.at, resolution, spiller)
@@ -284,6 +292,10 @@ impl AgentLoop {
         }
         // A cancelled parent is never resumed, even with partial successes.
         if !self.steering.interrupted() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the send fails only when the script has ended, and its own result says why"
+            )]
             let _ = batch.replies.send(replies);
         }
         Ok(())
@@ -299,7 +311,8 @@ impl AgentLoop {
         let (result, end, reports) = outcome;
         if matches!(end, End::Known) {
             self.observe_local_file(op.call, &result);
-            effects.edited |= crate::checks::changed_file(op.call, &result);
+            self.note_reached(op, &result);
+            effects.edited |= crate::checks::changed_file(&self.setup.tools, op.call, &result);
         }
         // A data-heavy script gets the whole redacted result, even when
         // the journal uses a spill handle. No provider tool result is due.
@@ -314,7 +327,7 @@ impl AgentLoop {
                     .unwrap_or_else(|| Value::String(result.joined_text())),
             )
         };
-        let spill = self.spill_redacted(spiller, &op.call.name, result)?;
+        let spill = self.spill_redacted(spiller, op.call.name.as_str(), result)?;
         self.settle(
             op,
             None,

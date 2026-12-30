@@ -6,7 +6,8 @@
 //! dependencies that `crates/verona-core/tests/workspace_layout.rs` allows,
 //! so every crate may depend on it. Shared vocabulary that the data-model
 //! spec does not name belongs here; the ids the spec names stay in
-//! `verona_model::id`. See `AGENTS.md` at the repository root.
+//! `verona_model::id`, except [`ProjectId`], which that module re-exports.
+//! See `AGENTS.md` at the repository root.
 //!
 //! Each module's doc comment says what the module owns and any rules of
 //! its own, and the Types table in the root `GLOSSARY.md` names the file
@@ -65,7 +66,8 @@
 //!
 //! [`validated_string!`] defines one from a validation function. A type
 //! whose construction does more than accept or reject the text, such as
-//! one that normalizes it, writes the same shape by hand.
+//! one that normalizes it, writes the same shape by hand. So does a type
+//! that a constant holds, such as [`EnvVarName`].
 //!
 //! ## Both kinds
 //!
@@ -85,6 +87,17 @@
 //! for secrets: both derive `Debug`, and both display the value. Use
 //! [`secret::Secret`] for a credential.
 
+#![warn(
+    clippy::map_err_ignore,
+    reason = "on in one crate after another until #791 turns it on for the workspace"
+)]
+
+mod approval;
+pub use approval::ApprovalId;
+
+mod builtin_tool;
+pub use builtin_tool::{BuiltinTool, UnknownBuiltinTool};
+
 mod byte_size;
 pub use byte_size::{ApproximateByteSize, ByteSize};
 
@@ -99,6 +112,9 @@ pub use effort::ReasoningEffort;
 
 pub mod endpoint;
 pub use endpoint::{HttpEndpoint, InvalidEndpoint};
+
+mod env_var;
+pub use env_var::{EnvVarName, InvalidEnvVarName};
 
 pub mod error;
 
@@ -140,10 +156,13 @@ pub use money::{MicroUsd, MoneyError, Usd, UsdPerMTok};
 mod newtype;
 
 mod path;
-pub use path::NormalizedPath;
+pub use path::{AbsolutePath, ConfigRoot, NormalizedPath, NotAbsolute};
 
 mod permission;
 pub use permission::{ParsePermissionModeError, PermissionMode};
+
+mod project;
+pub use project::ProjectId;
 
 mod provider;
 pub use provider::{
@@ -151,6 +170,8 @@ pub use provider::{
     GOOGLE_NAMESPACE, ModelId, OPENAI_ADAPTER, OPENAI_NAMESPACE, ProviderFileId, ProviderId,
     ProviderRequestId, ReasoningItemId,
 };
+
+pub mod resource;
 
 mod role;
 pub use role::RoleId;
@@ -164,3 +185,6 @@ pub use tokens::{BaselineTokens, BilledTokens};
 
 mod tool_call;
 pub use tool_call::{ServerToolCallId, ToolCallId};
+
+pub mod tool_name;
+pub use tool_name::{InvalidToolNamespace, ToolName, ToolNameParts, ToolNamespace};

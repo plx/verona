@@ -391,6 +391,10 @@ mod tests {
         }
 
         #[test]
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the test only checks that these return"
+        )]
         fn arbitrary_text_never_panics(
             text in prop_oneof![any::<String>(), "[\\[\\]{}\",:\\\\0-9a-z.eE+ -]{0,64}"],
         ) {

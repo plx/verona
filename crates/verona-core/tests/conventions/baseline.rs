@@ -30,6 +30,10 @@ const HEADER: &str = "\
 ";
 
 /// Writes the baseline, sorted, with its header.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "fmt::Write for String cannot fail"
+)]
 pub(crate) fn render(counts: &Counts) -> String {
     let mut text = HEADER.to_owned();
     for ((rule, subject, key), count) in counts {
@@ -69,6 +73,10 @@ pub(crate) fn shrink(current: &Counts, old: Option<&Counts>) -> Counts {
 
 /// Compares one family's enforced findings with the baseline. The error
 /// lists each new finding with its fix, then each line to lower or remove.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "fmt::Write for String cannot fail"
+)]
 pub(crate) fn compare(family: &str, findings: &[Finding], baseline: &Counts) -> Result<(), String> {
     let current = current(findings, &[family]);
     let mut new = String::new();

@@ -68,7 +68,7 @@ use aws_sdk_bedrockruntime::{
 };
 use futures::{StreamExt, stream};
 use tokio_util::sync::CancellationToken;
-use verona_catalog::bedrock::claude;
+use verona_catalog::{bedrock::claude, model::Catalog};
 use verona_provider::{
     adapter::{
         AdapterInfo, Capabilities, Credentials, LoweredRequest, ProviderAdapter, ProviderStream,
@@ -92,6 +92,7 @@ use verona_types::{
 pub struct Bedrock {
     client: Client,
     clock: Arc<dyn Clock>,
+    catalog: Arc<Catalog>,
 }
 
 impl fmt::Debug for Bedrock {
@@ -119,7 +120,24 @@ impl Bedrock {
         Self {
             client: Client::from_conf(config),
             clock: Arc::new(SystemClock),
+            catalog: lower::bundled_catalog(),
         }
+    }
+
+    /// Read which models accept image input from `catalog` instead of the
+    /// bundled snapshot. [`capabilities`](ProviderAdapter::capabilities)
+    /// reports it and [`lower`](ProviderAdapter::lower) enforces it. A catalog
+    /// cannot add a model here, because [`claude`] decides which ones this
+    /// adapter serves.
+    ///
+    /// A host that registers this transport binds it with
+    /// `RoleProviders::bind_catalog`, as `HeadlessProviders::load` does for the
+    /// built-in providers, so that a resumed session gets the catalog it
+    /// recorded.
+    #[must_use]
+    pub fn with_catalog(mut self, catalog: Arc<Catalog>) -> Self {
+        self.catalog = catalog;
+        self
     }
 
     /// Reads the wall-clock time from `clock` instead of the system's. The
@@ -189,11 +207,11 @@ impl Bedrock {
 
 impl ProviderAdapter for Bedrock {
     fn info(&self) -> AdapterInfo {
-        AdapterInfo::new("bedrock", format!("1-messages-{}", lower::ADAPTER_VERSION))
+        AdapterInfo::new("bedrock", format!("2-messages-{}", lower::ADAPTER_VERSION))
     }
 
     fn capabilities(&self, model: &ModelId) -> Capabilities {
-        messages::capabilities(model)
+        messages::capabilities(&self.catalog, model)
     }
 
     fn dialect(&self, _model: &ModelId) -> WireDialect {
@@ -201,7 +219,7 @@ impl ProviderAdapter for Bedrock {
     }
 
     fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {
-        messages::prepare(request, self.info())
+        messages::prepare(self.info(), &self.catalog, request)
     }
 
     fn stream(

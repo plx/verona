@@ -244,12 +244,12 @@ impl Family {
                 self.root = Some(id);
             }
             if found.lineage.insert(id, quotas).is_some() {
-                return Err(LoopError::BudgetFamily("cycle in parent links".into()));
+                return Err(LoopError::BudgetFamily("cycle in parent links"));
             }
             let Some(p) = link else { break };
             let parent = self
                 .peer(session, p.parent_session_id)?
-                .ok_or_else(|| LoopError::BudgetFamily("missing parent journal".into()))?;
+                .ok_or_else(|| LoopError::BudgetFamily("missing parent journal"))?;
             if parent
                 .session
                 .state()
@@ -259,7 +259,7 @@ impl Family {
                 .map(|(_, cause)| *cause)
                 != Some(p.cause)
             {
-                return Err(LoopError::BudgetFamily("unlinked child session".into()));
+                return Err(LoopError::BudgetFamily("unlinked child session"));
             }
             member = (
                 p.parent_session_id,
@@ -305,9 +305,7 @@ impl Family {
         let mut added = BTreeSet::new();
         while let Some((id, cause)) = stack.pop() {
             if !added.insert(id) {
-                return Err(LoopError::BudgetFamily(
-                    "repeated child in session tree".into(),
-                ));
+                return Err(LoopError::BudgetFamily("repeated child in session tree"));
             }
             if id != local {
                 let Some(peer) = self.peer(session, id)? else {
@@ -318,19 +316,19 @@ impl Family {
             let n = &nodes[&id];
             if n.parent.map(|p| p.cause) != cause {
                 return Err(LoopError::BudgetFamily(
-                    "child creation cause does not match its parent".into(),
+                    "child creation cause does not match its parent",
                 ));
             }
             stack.extend(n.children.iter().map(|(id, at)| (*id, Some(*at))));
             order.push(id);
         }
         if !added.contains(&local) {
-            return Err(LoopError::BudgetFamily("unlinked child session".into()));
+            return Err(LoopError::BudgetFamily("unlinked child session"));
         }
         let now = session.env().clock.now();
         for id in order.into_iter().rev() {
             let mut n = nodes.remove(&id).ok_or_else(|| {
-                LoopError::BudgetFamily("visited session missing from the session tree".into())
+                LoopError::BudgetFamily("visited session missing from the session tree")
             })?;
             // With the dispatch lease held, any unresolved dispatch predates
             // this owner. Until recovery records its outcome, billing is unknown.
@@ -358,7 +356,7 @@ impl Family {
             {
                 let total = n.totals.get(&None).copied().unwrap_or_default();
                 let parent = nodes.get_mut(&p.parent_session_id).ok_or_else(|| {
-                    LoopError::BudgetFamily("parent session missing from the session tree".into())
+                    LoopError::BudgetFamily("parent session missing from the session tree")
                 })?;
                 for scope in parent.scopes(p.parent_attempt_id) {
                     parent.totals.entry(scope).or_default().add(total);

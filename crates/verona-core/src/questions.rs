@@ -14,7 +14,7 @@ use verona_config::schema::ASK_USER;
 use verona_content::item::{Item, Role};
 use verona_model::{id::OperationId, refs::ActorRef};
 use verona_protocol::{
-    command::CommandId,
+    command::ClientCommandId,
     event::{ErrorInfo, ErrorKind},
     wire::PendingQuestion,
 };
@@ -75,7 +75,7 @@ fn invalid(error: impl std::fmt::Display) -> ErrorInfo {
 
 struct Submission {
     answer: Answer,
-    command: CommandId,
+    command: ClientCommandId,
     committed: oneshot::Sender<Result<(), ErrorInfo>>,
 }
 
@@ -167,7 +167,7 @@ impl Broker {
         &self,
         operation: OperationId,
         answer: Answer,
-        command: CommandId,
+        command: ClientCommandId,
     ) -> Result<(), ErrorInfo> {
         let (committed, receipt) = oneshot::channel();
         {
@@ -187,6 +187,10 @@ impl Broker {
                 .remove(&operation)
                 .expect("validated pending question");
             self.publish(&pending);
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "a send fails only when the question is gone, which the message says, and its error holds the answer"
+            )]
             entry
                 .reply
                 .send(Submission {
@@ -196,6 +200,10 @@ impl Broker {
                 })
                 .map_err(|_| invalid("question has been withdrawn"))?;
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the receipt fails only when its sender is gone, which the message says"
+        )]
         receipt
             .await
             .map_err(|_| invalid("question was interrupted before recording its answer"))?
@@ -273,6 +281,10 @@ impl QuestionHost for Host {
         }
         let saved = self.writer.send_input(Arc::new(input), command).await;
         if let Some(receipt) = receipt {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the send fails only when nobody waits for the answer any more, and the error is returned below"
+            )]
             let _ = receipt.send(saved.as_ref().map(|_| ()).map_err(|error| {
                 ErrorInfo::new(ErrorKind::Storage, ErrorChain::new(error).to_string())
             }));

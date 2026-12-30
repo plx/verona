@@ -1,15 +1,16 @@
 //! Host-only variables omitted from child-process environments (#165, #1064).
 
-use std::{collections::BTreeSet, process::Command};
+use std::{collections::BTreeSet, ffi::OsStr, process::Command};
 
 use crate::resolve::{CredentialsConfig, DEFAULT_ENV_VARS, EnvSource, ProviderCredentials};
+use verona_types::EnvVarName;
 use verona_types::secret::{ExposeSecret, Secret};
 
 /// Credential variable names recognized by the host, including every
 /// provider's configured aliases. This type contains names only.
 #[derive(Clone, Debug)]
 pub struct SecretEnvironment {
-    names: BTreeSet<String>,
+    names: BTreeSet<EnvVarName>,
 }
 
 impl Default for SecretEnvironment {
@@ -23,26 +24,29 @@ impl SecretEnvironment {
     /// replacement. An unused provider credential still belongs to the host.
     #[must_use]
     pub fn from_config(config: &CredentialsConfig) -> Self {
-        let defaults = DEFAULT_ENV_VARS
-            .iter()
-            .flat_map(|(_, names)| names.iter().copied());
+        let defaults = DEFAULT_ENV_VARS.iter().flat_map(|(_, names)| *names);
         let aliases = config
             .providers
             .values()
             .filter_map(ProviderCredentials::env_aliases)
             .flatten();
         Self {
-            names: defaults
-                .chain(aliases)
-                .filter(|name| !name.is_empty() && !name.contains(['=', '\0']))
-                .map(str::to_owned)
-                .collect(),
+            names: defaults.chain(aliases).cloned().collect(),
         }
     }
 
     /// Credential variables to remove after command-specific overrides.
-    pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.names.iter().map(String::as_str)
+    pub fn names(&self) -> impl Iterator<Item = &EnvVarName> {
+        self.names.iter()
+    }
+
+    /// Is `name` a credential variable? Any text can be asked about, such as
+    /// the name of a variable that a command sets.
+    #[must_use]
+    pub fn contains(&self, name: impl AsRef<OsStr>) -> bool {
+        // Each credential name is Unicode, so a name that is not is no match.
+        let name = name.as_ref().to_str();
+        name.is_some_and(|name| self.names.contains(name))
     }
 
     /// Remove host credentials and the private logging request after
@@ -128,15 +132,30 @@ mod tests {
     fn defaults_and_aliases_are_removed_even_when_overridden_or_unused() {
         let settings = ProviderCredentials {
             env: Some(vec![
-                "WORK_TOKEN".into(),
-                "WORK_TOKEN".into(),
-                verona_types::LOG_PRIVATE_ENV_VAR.into(),
+                EnvVarName::from_static("WORK_TOKEN"),
+                EnvVarName::from_static("WORK_TOKEN"),
+                EnvVarName::from_static(verona_types::LOG_PRIVATE_ENV_VAR),
             ]),
             ..ProviderCredentials::default()
         };
         let mut config = CredentialsConfig::default();
         config.providers.insert("custom".into(), settings);
         let policy = SecretEnvironment::from_config(&config);
+        for (name, secret) in [
+            ("WORK_TOKEN", true),
+            ("ANTHROPIC_API_KEY", true),
+            (verona_types::LOG_PRIVATE_ENV_VAR, false),
+            ("WORK_TOKEN=x", false),
+            ("work_token", false),
+            ("", false),
+        ] {
+            assert_eq!(policy.contains(name), secret, "{name:?}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            assert!(!policy.contains(OsStr::from_bytes(b"WORK_TOKEN\xff")));
+        }
         let env = BTreeMap::from([
             ("WORK_TOKEN".into(), " fake short token ".into()),
             ("ANTHROPIC_API_KEY".into(), "   ".into()),

@@ -25,11 +25,14 @@
 //! through [`PathVisibility::refuse`], so the refusal does not reveal whether
 //! the file exists. The same check covers every hop of symbolic-link
 //! resolution, so a link that leads to a hidden file, or through one, is
-//! refused too. A missing file's suggestions leave hidden files out (#745).
+//! refused too. A missing file's suggestions leave out hidden files (#745) and
+//! those that the call's [read filter](ToolContext::read_filter) refuses.
 //!
 //! The tool expects the call's environment to be an
 //! `Arc<dyn verona_exec::env::Environment>`, wrapped in an
 //! [`EnvironmentHandle`](verona_tools::context::EnvironmentHandle).
+
+mod matches;
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -39,21 +42,19 @@ use std::time::SystemTime;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use verona_exec::env::{EnvError, Environment, FileKind};
+use verona_exec::env::{EnvError, Environment, FileKind, Metadata, ResolvedPath, Roots};
 use verona_tools::context::ToolContext;
-use verona_tools::meta::ToolMeta;
+use verona_tools::meta::{FileAccess, ToolMeta};
 use verona_tools::result::{ClientRendering, ToolError, ToolResult};
 use verona_tools::tool::Tool;
-use verona_types::{ByteSize, LineNumber, ZeroLineNumber, error::ErrorChain};
+use verona_types::links::Hop;
+use verona_types::{BuiltinTool, ByteSize, LineNumber, ZeroLineNumber};
 
 use crate::detect::{BinaryCategory, FileLimits};
 use crate::state::{FileSnapshot, FileStateTracker, ReadRange};
 use crate::text::{self, DecodeError, Decoded};
-use crate::visibility::{AgentAccess, PathVisibility};
+use crate::visibility::{AgentAccess, PathVisibility, link_hops};
 use crate::{documents, image};
-
-/// The name the read tool registers under.
-pub const READ_TOOL_NAME: &str = "read";
 
 /// The default for [`ReadLimits::max_lines`]: 2000 lines per call.
 pub const DEFAULT_MAX_LINES: usize = 2000;
@@ -172,6 +173,10 @@ impl ReadTool {
 }
 
 /// Writes the tool description for the model, with the limits filled in.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "fmt::Write for String cannot fail"
+)]
 fn describe(limits: &ReadLimits, visibility: &PathVisibility) -> String {
     let mut description = format!(
         "Reads a text file and returns its lines. Each line starts with its line number and a \
@@ -222,7 +227,7 @@ struct ReadArgs {
 #[async_trait]
 impl Tool for ReadTool {
     fn name(&self) -> &str {
-        READ_TOOL_NAME
+        BuiltinTool::Read.name()
     }
 
     fn description(&self) -> &str {
@@ -309,7 +314,11 @@ impl Tool for ReadTool {
     }
 
     fn meta(&self) -> ToolMeta {
-        ToolMeta::read_only()
+        ToolMeta::read_only().with_files(FileAccess::Read)
+    }
+
+    fn missing_path_text(&self, given: &str, _displayed: &str) -> Option<String> {
+        Some(missing(given))
     }
 
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
@@ -362,10 +371,16 @@ impl Request {
     }
 }
 
+/// The common path policy for all read modes, before selecting any decoder.
+enum Open {
+    File(ResolvedPath, Metadata),
+    Response(ToolResult),
+}
+
 /// A file loaded and decoded, ready to be paged.
 struct Loaded {
     /// The resolved path, the tracker's key.
-    path: PathBuf,
+    path: ResolvedPath,
     /// The whole file's bytes.
     bytes: Vec<u8>,
     /// The modification time reported before the read.
@@ -382,6 +397,10 @@ enum Load {
 }
 
 impl ReadTool {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     async fn read(
         &self,
         ctx: &ToolContext,
@@ -433,7 +452,7 @@ impl ReadTool {
             )));
         }
 
-        let mut page = Page::render(&selected, offset, &self.limits);
+        let mut page = Page::render(&selected, request.offset, &self.limits);
         let complete = page.is_complete(total);
         let range = if complete {
             ReadRange::Full
@@ -496,21 +515,19 @@ impl ReadTool {
         }
     }
 
-    /// Resolves, checks, reads and decodes the file, or explains why not.
-    async fn load(
+    async fn open(
         &self,
         ctx: &ToolContext,
         env: &dyn Environment,
         shown: &str,
-        image_only: bool,
-    ) -> Result<Load, ToolError> {
+    ) -> Result<Open, ToolError> {
         if shown.is_empty() {
             return Err(ToolError::invalid_arguments("`path` cannot be empty"));
         }
-        let refuse = |result| Ok(Load::Response(result));
+        let refuse = |result| Ok(Open::Response(result));
         let path = match env.resolve(Path::new(shown)) {
             Ok(path) => path,
-            Err(error) => return refuse(env_error_result(env, shown, &error)),
+            Err(error) => return refuse(env_error_result(env.roots(), shown, error)),
         };
         self.visibility
             .refuse(env, &path, false, shown, AgentAccess::Read)
@@ -518,9 +535,9 @@ impl ReadTool {
         let metadata = match env.metadata(&path).await {
             Ok(metadata) => metadata,
             Err(EnvError::NotFound { .. }) => {
-                return refuse(not_found(env, &self.visibility, shown, &path).await);
+                return refuse(not_found(ctx, env, &self.visibility, shown, &path).await);
             }
-            Err(error) => return refuse(env_error_result(env, shown, &error)),
+            Err(error) => return refuse(env_error_result(env.roots(), shown, error)),
         };
         match metadata.kind {
             FileKind::File | FileKind::Symlink => {}
@@ -538,6 +555,24 @@ impl ReadTool {
                 )));
             }
         }
+        Ok(Open::File(path, metadata))
+    }
+
+    /// Resolves, checks, reads and decodes the file, or explains why not.
+    async fn load(
+        &self,
+        ctx: &ToolContext,
+        env: &dyn Environment,
+        shown: &str,
+        image_only: bool,
+    ) -> Result<Load, ToolError> {
+        let refuse = |result| Ok(Load::Response(result));
+        let (path, metadata) = match self.open(ctx, env, shown).await? {
+            Open::File(path, metadata) => (path, metadata),
+            Open::Response(result) => return refuse(result),
+        };
+        // For the client, which did not see how the model wrote the path.
+        let display = env.roots().display(&path);
         let prefix = if !image_only
             && self.limits.file.check(ByteSize::new(metadata.len)).is_err()
             && metadata.len <= image::MAX_SOURCE_BYTES as u64
@@ -549,7 +584,7 @@ impl ReadTool {
         if image_only || image::image_extension(&path) || image::recognized(&prefix) {
             let bytes = image::read_bytes(env, &path, metadata.len).await?;
             return Ok(Load::Response(
-                image::render(ctx, path, bytes, metadata.modified, &self.tracker).await?,
+                image::render(ctx, path, &display, bytes, metadata.modified, &self.tracker).await?,
             ));
         }
         if let Some(kind) = documents::Kind::identify(&path, &prefix) {
@@ -557,6 +592,7 @@ impl ReadTool {
             return Ok(Load::Document(documents::Input {
                 kind,
                 path,
+                shown: display,
                 bytes,
                 modified: metadata.modified,
             }));
@@ -572,9 +608,9 @@ impl ReadTool {
         let bytes = match env.read(&path).await {
             Ok(bytes) => bytes,
             Err(EnvError::NotFound { .. }) => {
-                return refuse(not_found(env, &self.visibility, shown, &path).await);
+                return refuse(not_found(ctx, env, &self.visibility, shown, &path).await);
             }
-            Err(error) => return refuse(env_error_result(env, shown, &error)),
+            Err(error) => return refuse(env_error_result(env.roots(), shown, error)),
         };
         ctx.check_cancelled()?;
 
@@ -582,20 +618,26 @@ impl ReadTool {
             return Ok(Load::Document(documents::Input {
                 kind,
                 path,
+                shown: display,
                 bytes,
                 modified: metadata.modified,
             }));
         }
         if image::recognized(&bytes) {
             return Ok(Load::Response(
-                image::render(ctx, path, bytes, metadata.modified, &self.tracker).await?,
+                image::render(ctx, path, &display, bytes, metadata.modified, &self.tracker).await?,
             ));
         }
         Ok(decode_text(shown, path, bytes, metadata.modified))
     }
 }
 
-fn decode_text(shown: &str, path: PathBuf, bytes: Vec<u8>, modified: Option<SystemTime>) -> Load {
+fn decode_text(
+    shown: &str,
+    path: ResolvedPath,
+    bytes: Vec<u8>,
+    modified: Option<SystemTime>,
+) -> Load {
     let decoded = match text::decode(&bytes) {
         Ok(decoded) => decoded,
         Err(DecodeError::Binary(info)) => {
@@ -632,8 +674,8 @@ fn decode_text(shown: &str, path: PathBuf, bytes: Vec<u8>, modified: Option<Syst
 struct Page {
     /// The numbered lines, each ending in a newline except the last.
     text: String,
-    /// The number of the first line, counting from 1.
-    first: usize,
+    /// The first line.
+    first: LineNumber,
     /// How many lines were returned.
     count: usize,
     /// How many of them were cut for length.
@@ -645,9 +687,13 @@ struct Page {
 impl Page {
     /// Formats `selected`, the requested lines starting at line `first`,
     /// within the caps.
-    fn render(selected: &[&str], first: usize, limits: &ReadLimits) -> Self {
-        let start = first - 1;
-        let width = digits(start + selected.len());
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
+    fn render(selected: &[&str], first: LineNumber, limits: &ReadLimits) -> Self {
+        let end = first.saturating_add(selected.len() as u64);
+        let width = digits(end.get() - 1);
 
         let mut page = Self {
             text: String::new(),
@@ -659,7 +705,7 @@ impl Page {
         let mut line_text = String::new();
         for (index, line) in selected.iter().enumerate() {
             line_text.clear();
-            let number = start + index + 1;
+            let number = first.saturating_add(index as u64);
             let _ = write!(line_text, "{number:>width$}\t");
             let cut = cut_line(line, limits.max_line_chars);
             if let Some(cut) = &cut {
@@ -692,6 +738,10 @@ impl Page {
     }
 
     /// The notices about what this page leaves out.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     fn notices(
         &self,
         shown: &str,
@@ -704,11 +754,12 @@ impl Page {
             notices.push(format!("{shown} is empty."));
         }
         if self.count < total {
-            let last = self.first + self.count - 1;
+            let last = self.last();
+            let more = last.get() < total as u64;
             let mut notice = format!("Showing lines {}-{last} of {total}", self.first);
             if self.stopped_at_bytes {
                 let _ = write!(notice, "; output stopped at the {} limit", limits.max_bytes);
-            } else if last < total && request.limit == limits.max_lines {
+            } else if more && request.limit == limits.max_lines {
                 // The line cap ended the page: either no `limit` was given,
                 // or a larger one was lowered to the cap.
                 let _ = write!(
@@ -718,8 +769,12 @@ impl Page {
                 );
             }
             notice.push('.');
-            if last < total {
-                let _ = write!(notice, " Use offset={} to read more.", last + 1);
+            if more {
+                let _ = write!(
+                    notice,
+                    " Use offset={} to read more.",
+                    last.saturating_add(1)
+                );
             }
             notices.push(notice);
         }
@@ -750,14 +805,20 @@ impl Page {
             format!(
                 "Read lines {}-{} of {total} from {shown}",
                 self.first,
-                self.first + self.count - 1
+                self.last()
             )
         }
     }
 
+    /// The last line of a page that has one.
+    const fn last(&self) -> LineNumber {
+        self.first
+            .saturating_add((self.count as u64).saturating_sub(1))
+    }
+
     /// Whether the page is the whole file, with no line cut.
-    const fn is_complete(&self, total: usize) -> bool {
-        self.first == 1 && self.count == total && self.lines_cut == 0
+    fn is_complete(&self, total: usize) -> bool {
+        self.first == LineNumber::FIRST && self.count == total && self.lines_cut == 0
     }
 }
 
@@ -783,7 +844,7 @@ pub(crate) fn cut_line(line: &str, max_chars: usize) -> Option<Cut<'_>> {
 }
 
 /// The number of decimal digits in `n`, at least one.
-fn digits(mut n: usize) -> usize {
+fn digits(mut n: u64) -> usize {
     let mut digits = 1;
     while n >= 10 {
         n /= 10;
@@ -804,21 +865,33 @@ fn is_a_directory(shown: &str) -> ToolResult {
     ))
 }
 
+/// What `read` and `view_image` say about a path with nothing there.
+pub(crate) fn missing(shown: &str) -> String {
+    format!("{shown} does not exist.")
+}
+
 /// The result for a missing file, with a suggestion when a sibling has a
 /// similar name. Siblings the model may not see are not suggested.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "fmt::Write for String cannot fail"
+)]
 async fn not_found(
+    ctx: &ToolContext,
     env: &dyn Environment,
     visibility: &PathVisibility,
     shown: &str,
     path: &Path,
 ) -> ToolResult {
-    let mut message = format!("{shown} does not exist.");
+    let mut message = missing(shown);
     let mut suggestions = Vec::new();
     for sibling in similar_siblings(env, path).await {
         if suggestions.len() == MAX_SUGGESTIONS {
             break;
         }
-        if visibility.exclusion(env, &sibling, false).await.is_none() {
+        if visibility.exclusion(env, &sibling, false).await.is_none()
+            && read_rules_allow(ctx, env, &sibling).await
+        {
             suggestions.push(sibling);
         }
     }
@@ -830,6 +903,21 @@ async fn not_found(
         let _ = write!(message, " Did you mean {}?", names.join(" or "));
     }
     ToolResult::error(message)
+}
+
+/// Whether the session's read rules allow every name that `path` has on the
+/// way, as they must for an entry of a walk.
+async fn read_rules_allow(ctx: &ToolContext, env: &dyn Environment, path: &Path) -> bool {
+    let Some(filter) = ctx.read_filter() else {
+        return true;
+    };
+    let (hops, followed) = link_hops(env, path).await;
+    if followed.is_err() {
+        return false;
+    }
+    let allowed = move || hops.iter().flat_map(Hop::names).all(|n| filter.allows(&n));
+    // The check itself failed, which only a panic does: suggest nothing.
+    tokio::task::spawn_blocking(allowed).await.unwrap_or(false)
 }
 
 /// The most suggestions offered for a missing file.
@@ -862,18 +950,19 @@ async fn similar_siblings(env: &dyn Environment, path: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The result for an environment error, written for the model.
-fn env_error_result(env: &dyn Environment, shown: &str, error: &EnvError) -> ToolResult {
+/// The result for an environment error, written for the model. `shown` is the
+/// path as the model wrote it. A path in `error` is shown as `roots` display it.
+fn env_error_result(roots: &Roots, shown: &str, error: EnvError) -> ToolResult {
     match error {
         EnvError::OutsideRoots { .. } | EnvError::EscapesRoots { .. } => {
-            let roots: Vec<String> = env
-                .roots()
+            let within: Vec<String> = roots
                 .iter()
                 .map(|root| root.display().to_string())
                 .collect();
             ToolResult::error(format!(
-                "{shown} cannot be read: {error}. Only files under {} can be read.",
-                roots.join(", ")
+                "{shown} cannot be read: {}. Only files under {} can be read.",
+                error.describe(roots),
+                within.join(", ")
             ))
         }
         EnvError::IsADirectory { .. } => is_a_directory(shown),
@@ -888,15 +977,17 @@ fn env_error_result(env: &dyn Environment, shown: &str, error: &EnvError) -> Too
         | EnvError::Backend(_)
         | EnvError::Process(_) => ToolResult::error(format!(
             "{shown} cannot be read: {}.",
-            ErrorChain::new(error)
+            error.describe(roots)
         )),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    mod matches;
+
     use verona_exec::local::LocalEnvironment;
-    use verona_tools::context::{EnvironmentHandle, test_operation_id};
+    use verona_tools::context::{EnvironmentHandle, ReadPathFilter, test_operation_id};
 
     use super::*;
     use crate::state::RecordOrigin;
@@ -945,7 +1036,7 @@ mod tests {
             std::fs::write(path, contents).expect("writes the file");
         }
 
-        fn resolved(&self, name: &str) -> PathBuf {
+        fn resolved(&self, name: &str) -> ResolvedPath {
             self.env.resolve(Path::new(name)).expect("resolves")
         }
 
@@ -954,6 +1045,10 @@ mod tests {
         }
     }
 
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     fn numbered(range: std::ops::RangeInclusive<usize>) -> String {
         range.fold(String::new(), |mut out, n| {
             let _ = writeln!(out, "line {n}");
@@ -1014,7 +1109,7 @@ mod tests {
         assert_eq!(
             fx.record("big.txt").map(|record| record.range),
             Some(ReadRange::Lines {
-                first: 1,
+                first: LineNumber::FIRST,
                 count: 2000
             })
         );
@@ -1052,7 +1147,7 @@ mod tests {
         for (args, first, cut, expected) in [
             (
                 json!({"path": "f.txt"}),
-                1,
+                LineNumber::FIRST,
                 0,
                 "1\ta\n[Showing lines 1-1 of 2; output stopped at the 10 bytes limit. Use \
                  offset=2 to read more.]",
@@ -1060,7 +1155,7 @@ mod tests {
             // The next page makes progress even though its first line exceeds the byte cap.
             (
                 json!({"path": "f.txt", "offset": 2}),
-                2,
+                LineNumber::FIRST.saturating_add(1),
                 1,
                 "2\tabc… [3 more characters]\n[Showing lines 2-2 of 2.]\n\
                  [1 line was longer than 3 characters and was cut where marked. Search the file \
@@ -1070,7 +1165,7 @@ mod tests {
             let result = fx.read(args).await;
             assert_eq!(result.joined_text(), expected);
             let structured = result.structured.expect("structured");
-            assert_eq!(structured["first_line"], first);
+            assert_eq!(structured["first_line"], first.get());
             assert_eq!(structured["lines_returned"], 1);
             assert_eq!(structured["lines_cut"], cut);
             assert_eq!(structured["complete"], false);
@@ -1091,14 +1186,14 @@ mod tests {
             max_line_chars: 2,
             ..ReadLimits::default()
         };
-        let exact = Page::render(&lines, 1, &limits);
+        let exact = Page::render(&lines, LineNumber::FIRST, &limits);
         assert_eq!(exact.text, both);
         assert_eq!((exact.count, exact.lines_cut), (2, 2));
         assert!(!exact.stopped_at_bytes);
         assert!(!exact.is_complete(lines.len()));
 
         limits.max_bytes = ByteSize::from_len(both.len() - 1);
-        let over = Page::render(&lines, 1, &limits);
+        let over = Page::render(&lines, LineNumber::FIRST, &limits);
         assert_eq!(over.text, first);
         assert!(over.stopped_at_bytes);
         assert!(!over.is_complete(lines.len()));
@@ -1121,7 +1216,7 @@ mod tests {
         assert_eq!(
             fx.record("f.txt").map(|record| record.range),
             Some(ReadRange::Lines {
-                first: 98,
+                first: LineNumber::FIRST.saturating_add(97),
                 count: 5
             })
         );
@@ -1249,6 +1344,78 @@ mod tests {
         assert!(fx.record("nowhere/x.rs").is_none());
     }
 
+    /// The read rules of a session that keep some names from the model. They
+    /// can wait for the disk, so they must not run on the runtime's thread.
+    #[derive(Debug)]
+    struct Without {
+        names: &'static [&'static str],
+        runtime: std::thread::ThreadId,
+    }
+
+    impl ReadPathFilter for Without {
+        fn allows(&self, path: &Path) -> bool {
+            assert_ne!(std::thread::current().id(), self.runtime);
+            !self.names.iter().any(|name| path.ends_with(name))
+        }
+    }
+
+    #[tokio::test]
+    async fn suggestions_leave_out_what_the_read_filter_refuses() {
+        let mut fx = Fixture::new();
+        for name in ["app.a", "app.b", "app.c", "app.d", "app.e"] {
+            fx.write(name, "x\n");
+        }
+        let names = &["app.a", "app.b", "app.c", "app.d"];
+        let runtime = std::thread::current().id();
+        fx.ctx = fx
+            .ctx
+            .with_read_filter(Arc::new(Without { names, runtime }));
+        // The four refused names come first and take none of the three places.
+        let expected = "app.txt does not exist. Did you mean app.e?";
+        let result = fx.read(json!({"path": "app.txt"})).await;
+        assert_eq!(result.joined_text(), expected);
+        let view = image::ViewImageTool::new(Arc::clone(fx.tool.tracker()));
+        let result = view.call(&fx.ctx, json!({"path": "app.txt"})).await;
+        assert_eq!(result.expect("a result").joined_text(), expected);
+    }
+
+    /// The filter here looks only at the name that it is asked about.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn suggestions_ask_the_read_filter_about_every_name_on_the_way() {
+        use std::os::unix::fs::symlink;
+
+        let mut fx = Fixture::new();
+        fx.write("notes.txt", "x\n");
+        fx.write("vault/key", "x\n");
+        let link =
+            |target: &str, name: &str| symlink(target, fx.dir.path().join(name)).expect("links");
+        link("../notes.txt", "vault/out");
+        link("vault/key", "end.md");
+        link("vault/out", "middle.md");
+        link("notes.txt", "plain.md");
+        link("loop.md", "loop.md");
+        let names = &["vault/key", "vault/out"];
+        let runtime = std::thread::current().id();
+        fx.ctx = fx
+            .ctx
+            .with_read_filter(Arc::new(Without { names, runtime }));
+        // Without ignore files, only the read filter speaks.
+        fx.tool = fx.tool.with_visibility(PathVisibility::everything());
+        for (path, suggestion) in [
+            ("end.txt", ""),
+            ("middle.txt", ""),
+            ("loop.txt", ""),
+            ("plain.txt", " Did you mean plain.md?"),
+        ] {
+            let result = fx.read(json!({"path": path})).await;
+            assert_eq!(
+                result.joined_text(),
+                format!("{path} does not exist.{suggestion}")
+            );
+        }
+    }
+
     #[tokio::test]
     async fn directory_is_refused() {
         let fx = Fixture::new();
@@ -1313,7 +1480,10 @@ mod tests {
         assert_eq!(structured["complete"], false);
         assert_eq!(
             fx.record("long.txt").map(|record| record.range),
-            Some(ReadRange::Lines { first: 1, count: 2 })
+            Some(ReadRange::Lines {
+                first: LineNumber::FIRST,
+                count: 2
+            })
         );
     }
 
@@ -1743,10 +1913,103 @@ mod tests {
                 .and_then(|file| file.set_len(len as u64))
                 .expect("creates the file");
             let result = fx.read(json!({"path": name})).await;
-            assert!(
-                result.is_error && result.joined_text().ends_with(expected),
-                "{name}: {}",
-                result.joined_text()
+            assert!(result.is_error, "{name}");
+            assert_eq!(result.joined_text(), expected);
+        }
+        let view = image::ViewImageTool::new(Arc::clone(fx.tool.tracker()));
+        let error = view
+            .call(&fx.ctx, json!({"path": "./big.png"}))
+            .await
+            .expect_err("too large");
+        assert_eq!(
+            error.to_string(),
+            "big.png exceeds the 64 MiB image input limit"
+        );
+    }
+
+    /// An image or a document can go away between the look at it and the read.
+    #[tokio::test]
+    async fn a_failed_read_of_an_image_or_document_names_its_display_path() {
+        let fx = Fixture::new();
+        for name in ["src/gone.png", "src/gone.pdf"] {
+            let path = fx.resolved(name);
+            let env = fx.env.as_ref();
+            let read = if name.ends_with("png") {
+                image::read_bytes(env, &path, 1).await
+            } else {
+                documents::read_bytes(env, &path, 1).await
+            };
+            assert_eq!(
+                read.expect_err("nothing there").to_string(),
+                format!("`{name}` does not exist")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_environment_error_names_the_file_by_its_display_path() {
+        let fx = Fixture::new();
+        fx.write("a.txt", "a\n");
+        let result = fx.read(json!({"path": "./a.txt/b.txt"})).await;
+        assert_eq!(
+            result.joined_text(),
+            "./a.txt/b.txt cannot be read: `a.txt/b.txt` is not a directory."
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_out_of_the_workspace_is_refused_by_its_display_path() {
+        let fx = Fixture::new();
+        let outside = tempfile::tempdir().expect("directory");
+        let target = outside.path().canonicalize().expect("canonical");
+        std::os::unix::fs::symlink(&target, fx.dir.path().join("out")).expect("links");
+        let result = fx.read(json!({"path": "./out"})).await;
+        assert_eq!(
+            result.joined_text(),
+            format!(
+                "./out cannot be read: `out` leads to `{}`, outside the environment's roots. \
+                 Only files under {} can be read.",
+                target.display(),
+                fx.env.roots().primary().display()
+            )
+        );
+    }
+
+    /// The structured result keeps the absolute path.
+    #[tokio::test]
+    async fn the_client_text_of_images_and_documents_has_the_display_path() {
+        let fx = Fixture::new();
+        let mut png = std::io::Cursor::new(Vec::new());
+        ::image::DynamicImage::new_rgb8(2, 1)
+            .write_to(&mut png, ::image::ImageFormat::Png)
+            .expect("encodes the image");
+        fx.write("docs/dot.png", png.into_inner());
+        fx.write(
+            "docs/three.pdf",
+            include_bytes!("../tests/fixtures/three-pages.pdf"),
+        );
+        let notebook = json!({"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5});
+        fx.write("docs/empty.ipynb", notebook.to_string());
+        for (name, text) in [
+            ("docs/dot.png", "docs/dot.png (2×1, shown at 2×1)"),
+            (
+                "docs/three.pdf",
+                "docs/three.pdf (3 pages of 3, starting at 1)",
+            ),
+            (
+                "docs/empty.ipynb",
+                "docs/empty.ipynb (0 cells of 0, starting at 1)",
+            ),
+        ] {
+            let result = fx.read(json!({"path": format!("./{name}")})).await;
+            let expected = ClientRendering::Text {
+                text: text.to_owned(),
+            };
+            assert_eq!(result.rendering, Some(expected), "{}", result.joined_text());
+            assert_eq!(
+                result.structured.expect("structured")["path"],
+                json!(fx.resolved(name).as_path())
             );
         }
     }
@@ -1779,8 +2042,11 @@ mod tests {
     fn definition_is_read_only_and_described() {
         let tool = ReadTool::new(Arc::new(FileStateTracker::new()));
         let definition = tool.definition();
-        assert_eq!(definition.name, "read");
-        assert_eq!(definition.meta, ToolMeta::read_only());
+        assert_eq!(definition.name.as_str(), "read");
+        assert_eq!(
+            definition.meta,
+            ToolMeta::read_only().with_files(FileAccess::Read)
+        );
         assert!(definition.description.contains("2000 lines"));
         assert!(definition.description.contains("100 KiB"));
         assert!(definition.description.ends_with(

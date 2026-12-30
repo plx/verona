@@ -11,9 +11,8 @@ use verona_tools::{
     result::{ToolError, ToolResult},
     tool::Tool,
 };
+use verona_types::BuiltinTool;
 
-/// The built-in tool name.
-pub const NAME: &str = "ask_user";
 const MAX_QUESTION: usize = 4096;
 const MAX_OPTION: usize = 256;
 const MAX_ANSWER: usize = 4096;
@@ -144,7 +143,7 @@ pub struct AskUserTool;
 #[async_trait]
 impl Tool for AskUserTool {
     fn name(&self) -> &'static str {
-        NAME
+        BuiltinTool::AskUser.name()
     }
     fn description(&self) -> &'static str {
         "Ask the user a question with two to four distinct options. Set allow_free_text to accept an alternative written answer. Unattended sessions use the host's configured default."

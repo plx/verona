@@ -12,6 +12,8 @@ use gix::{
 };
 use serde::Serialize;
 
+use crate::oid::GitOid;
+
 /// Counts of file changes on one side of the Git index. A replacement of a file's kind counts as a modification.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct DiffSummary {
@@ -36,8 +38,8 @@ impl DiffSummary {
 pub struct GitSummary {
     /// Current local branch. Absent for detached HEAD.
     pub branch: Option<String>,
-    /// Full current commit ID. Absent on an unborn branch.
-    pub commit: Option<String>,
+    /// Current commit ID. Absent on an unborn branch.
+    pub commit: Option<GitOid>,
     /// Changes from the HEAD tree to the index.
     pub staged: DiffSummary,
     /// Changes from the index to tracked working tree files.
@@ -136,7 +138,7 @@ pub fn inspect(directory: &Path) -> Result<Option<GitSummary>, InspectError> {
     let head = repo.head().map_err(InspectError::Head)?;
     let mut result = GitSummary {
         branch: head.referent_name().map(|name| name.shorten().to_string()),
-        commit: head.id().map(|id| id.to_string()),
+        commit: head.id().map(|id| id.detach().into()),
         staged: DiffSummary::default(),
         unstaged: DiffSummary::default(),
         untracked: 0,

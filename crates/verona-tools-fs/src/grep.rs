@@ -46,7 +46,6 @@ use grep_searcher::{
     BinaryDetection, Encoding as SearchEncoding, Searcher, SearcherBuilder, Sink, SinkContext,
     SinkMatch,
 };
-use ignore::WalkBuilder;
 use ignore::overrides::{Override, OverrideBuilder};
 use ignore::types::{Types, TypesBuilder};
 use serde::{Deserialize, Serialize};
@@ -55,20 +54,18 @@ use tokio_util::sync::CancellationToken;
 use verona_exec::env::{EnvError, Environment, FileKind, Roots};
 use verona_syntax::structural::Query;
 use verona_tools::context::ToolContext;
-use verona_tools::meta::ToolMeta;
+use verona_tools::meta::{FileAccess, ToolMeta};
 use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
-use verona_types::{ByteSize, error::ErrorChain};
+use verona_types::{BuiltinTool, ByteSize, LineNumber};
 
 use crate::detect::{self, DEFAULT_MAX_TEXT_BYTES};
-use crate::ignore::IgnoreOptions;
+use crate::glob::{missing, unless_cancelled, walk_error};
+use crate::ignore::{FilteredWalk, IgnoreOptions};
 use crate::read::cut_line;
 use crate::structural::Dialect;
 use crate::text::{self, DecodeError};
 use crate::visibility::{AgentAccess, PathVisibility, VisibleWalk};
-
-/// The name the grep tool is registered under.
-pub const NAME: &str = "grep";
 
 /// The default for [`GrepConfig::default_limit`]: how many lines (in
 /// content mode) or files (in the other modes) one call returns.
@@ -282,7 +279,7 @@ struct GrepArgs {
 #[async_trait]
 impl Tool for GrepTool {
     fn name(&self) -> &str {
-        NAME
+        BuiltinTool::Grep.name()
     }
 
     fn description(&self) -> &str {
@@ -362,7 +359,11 @@ impl Tool for GrepTool {
     }
 
     fn meta(&self) -> ToolMeta {
-        ToolMeta::read_only()
+        ToolMeta::read_only().with_files(FileAccess::Walk)
+    }
+
+    fn missing_path_text(&self, _given: &str, displayed: &str) -> Option<String> {
+        Some(missing(displayed))
     }
 
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
@@ -378,8 +379,9 @@ impl Tool for GrepTool {
         }
 
         let requested = args.path.as_deref().unwrap_or(".");
-        let target = env.resolve(Path::new(requested)).map_err(env_error)?;
-        let target_kind = env.metadata(&target).await.map_err(env_error)?;
+        let fail = |error| env_error(env.roots(), error);
+        let target = env.resolve(Path::new(requested)).map_err(fail)?;
+        let target_kind = env.metadata(&target).await.map_err(fail)?;
         let is_dir = match target_kind.kind {
             FileKind::Dir => true,
             FileKind::File => false,
@@ -394,7 +396,8 @@ impl Tool for GrepTool {
         // asks it about the path itself.
         let visibility = &self.config.visibility;
         let walk = if is_dir {
-            Some(visibility.walk(env.as_ref(), &target, requested).await?)
+            let walk = visibility.walk(env.as_ref(), &target, requested);
+            Some(unless_cancelled(ctx, walk).await?)
         } else {
             visibility
                 .refuse(env.as_ref(), &target, false, requested, AgentAccess::Read)
@@ -403,32 +406,34 @@ impl Tool for GrepTool {
         };
 
         let roots = env.roots().clone();
-        let mut search = Search::new(&self.config, &args, target, walk, roots)?;
+        let mut search = Search::new(&self.config, &args, target.into_path_buf(), walk, roots)?;
         search.read_filter = ctx.read_filter();
         let cancel = ctx.cancellation().clone();
-        tokio::task::spawn_blocking(move || search.run(&cancel))
-            .await
-            .map_err(|error| ToolError::failed(format!("The search failed: {error}")))?
+        let searched = async {
+            tokio::task::spawn_blocking(move || search.run(&cancel))
+                .await
+                .map_err(|error| ToolError::failed(format!("The search failed: {error}")))?
+        };
+        unless_cancelled(ctx, searched).await
     }
 }
 
-/// Lowers an environment error to a tool error.
-fn env_error(error: EnvError) -> ToolError {
+/// Lowers an environment error to a tool error, with its paths as `roots`
+/// display them.
+fn env_error(roots: &Roots, error: EnvError) -> ToolError {
     match error {
         EnvError::OutsideRoots { .. } | EnvError::EscapesRoots { .. } => {
-            ToolError::permission_denied(error.to_string())
+            ToolError::permission_denied(error.describe(roots))
         }
+        EnvError::NotFound { path } => ToolError::failed(missing(&roots.display(&path))),
         other @ (EnvError::InvalidPath { .. }
-        | EnvError::NotFound { .. }
         | EnvError::IsADirectory { .. }
         | EnvError::NotADirectory { .. }
         | EnvError::PermissionDenied { .. }
         | EnvError::Unsupported { .. }
         | EnvError::Io { .. }
         | EnvError::Backend(_)
-        | EnvError::Process(_)) => {
-            ToolError::failed(capitalize(&ErrorChain::new(&other).to_string()))
-        }
+        | EnvError::Process(_)) => ToolError::failed(capitalize(&other.describe(roots))),
     }
 }
 
@@ -542,7 +547,7 @@ impl Search {
             cancel,
         };
         if let Some(visible) = &self.walk {
-            for entry in self.walk_builder(visible).build() {
+            for entry in self.start_walk(visible)? {
                 if run.cancel.is_cancelled() {
                     return Err(ToolError::Cancelled);
                 }
@@ -550,7 +555,7 @@ impl Search {
                     Ok(entry) => entry,
                     Err(error) => {
                         if error.io_error().is_some() {
-                            run.stats.record_error(&error.to_string());
+                            run.stats.record_error(&walk_error(&self.roots, &error));
                         }
                         continue;
                     }
@@ -575,15 +580,16 @@ impl Search {
         Ok(run.finish())
     }
 
-    /// The walker for a directory search.
-    fn walk_builder(&self, visible: &VisibleWalk) -> WalkBuilder {
-        let mut builder = self.ignore.filtered_walk(visible, self.read_filter.clone());
-        builder
-            .types(self.types.clone())
-            .overrides(self.overrides.clone())
-            .follow_links(false)
-            .sort_by_file_name(Ord::cmp);
-        builder
+    /// The walk for a directory search.
+    fn start_walk(&self, visible: &VisibleWalk) -> Result<FilteredWalk, ToolError> {
+        self.ignore
+            .filtered_walk(visible, self.read_filter.clone(), |builder| {
+                builder
+                    .types(self.types.clone())
+                    .overrides(self.overrides.clone())
+                    .follow_links(false)
+                    .sort_by_file_name(Ord::cmp);
+            })
     }
 
     /// A searcher for this search, transcoding from `encoding` when given.
@@ -631,6 +637,10 @@ fn build_matcher(args: &GrepArgs) -> Result<RegexMatcher, ToolError> {
 }
 
 /// Selects a file type from ripgrep's built-in definitions.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "fmt::Write for String cannot fail"
+)]
 fn build_types(name: Option<&str>) -> Result<Types, ToolError> {
     let mut builder = TypesBuilder::new();
     builder.add_defaults();
@@ -798,7 +808,11 @@ impl Collector {
 
     /// Adds one line in content mode, marked `:` for a match or `-` for
     /// context.
-    fn push_line(&mut self, path: &str, number: u64, marker: char, bytes: &[u8]) -> bool {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
+    fn push_line(&mut self, path: &str, number: LineNumber, marker: char, bytes: &[u8]) -> bool {
         match self.admit() {
             Admit::Full => return false,
             Admit::Skip => {
@@ -826,6 +840,10 @@ impl Collector {
 
 /// Appends a line without its terminator, shortened to `max_chars`
 /// characters with a note of what was cut.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "fmt::Write for String cannot fail"
+)]
 fn push_shortened(out: &mut String, bytes: &[u8], max_chars: usize) {
     let text = String::from_utf8_lossy(bytes);
     let text = text.trim_end_matches(['\n', '\r']);
@@ -950,6 +968,10 @@ impl Run<'_> {
     }
 
     /// Formats the result.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     fn finish(self) -> ToolResult {
         let Self {
             search,
@@ -1019,11 +1041,11 @@ impl Run<'_> {
                 search.max_multiline_file_bytes
             ));
         }
-        let excluded = search
-            .walk
-            .as_ref()
-            .and_then(|walk| walk.notice(stats.excluded));
-        notices.extend(excluded);
+        if let Some(walk) = &search.walk {
+            notices.extend(walk.notice(stats.excluded));
+            notices.extend(walk.unread_rules_notice());
+            notices.extend(walk.unreadable_notice());
+        }
         if let Some(error) = &stats.first_error {
             notices.push(format!(
                 "Could not search {} {}. First error: {error}",
@@ -1132,9 +1154,12 @@ impl FileSink<'_> {
                 }
             };
             if self.collector.mode == OutputMode::Content
-                && !self
-                    .collector
-                    .push_line(self.path, i as u64 + 1, marker, text.as_bytes())
+                && !self.collector.push_line(
+                    self.path,
+                    LineNumber::FIRST.saturating_add(i as u64),
+                    marker,
+                    text.as_bytes(),
+                )
             {
                 self.stopped = true;
                 break;
@@ -1142,6 +1167,15 @@ impl FileSink<'_> {
         }
         Ok(())
     }
+}
+
+/// The line number that the searcher gave a result. Only content mode shows
+/// lines, and [`Search::searcher`] turns the numbers on for it. A number that
+/// is missing or 0 is a bug, so the search of the file fails.
+fn searched_line(number: Option<u64>) -> io::Result<LineNumber> {
+    number
+        .and_then(|number| LineNumber::new(number).ok())
+        .ok_or_else(|| io::Error::other("the searcher gave a line no number"))
 }
 
 impl Sink for FileSink<'_> {
@@ -1161,8 +1195,9 @@ impl Sink for FileSink<'_> {
                 Ok(true)
             }
             OutputMode::Content => {
-                let first = found.line_number().unwrap_or(0);
-                for (number, line) in (first..).zip(found.lines()) {
+                let first = searched_line(found.line_number())?;
+                for (index, line) in (0..).zip(found.lines()) {
+                    let number = first.saturating_add(index);
                     self.matching_lines += 1;
                     if !self.collector.push_line(self.path, number, ':', line) {
                         self.stopped = true;
@@ -1182,7 +1217,7 @@ impl Sink for FileSink<'_> {
         if self.cancel.is_cancelled() {
             return Ok(false);
         }
-        let number = context.line_number().unwrap_or(0);
+        let number = searched_line(context.line_number())?;
         if !self
             .collector
             .push_line(self.path, number, '-', context.bytes())
@@ -1262,6 +1297,8 @@ mod tests {
 
     use super::*;
     use crate::glob::tests::ONE_LEFT_OUT;
+    #[cfg(unix)]
+    use crate::{glob::tests::one_unread, visibility::tests::SPOILED};
 
     /// A temporary workspace, removed on drop.
     struct Workspace(tempfile::TempDir);
@@ -1384,6 +1421,15 @@ mod tests {
         assert_eq!(out, with_one_left_out("README.md\nsrc/lib.rs\nsrc/main.rs"));
     }
 
+    #[test]
+    fn a_searched_line_without_a_number_is_an_error() {
+        assert_eq!(searched_line(Some(1)).unwrap(), LineNumber::FIRST);
+        for number in [None, Some(0)] {
+            let error = searched_line(number).unwrap_err();
+            assert_eq!(error.to_string(), "the searcher gave a line no number");
+        }
+    }
+
     #[tokio::test]
     async fn content_mode_shows_line_numbers_under_each_file() {
         let repo = sample_repo();
@@ -1428,6 +1474,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     async fn context_lines_and_group_breaks() {
         let dir = Workspace::new();
         let body = (1..=20).fold(String::new(), |mut body, n| {
@@ -1647,6 +1697,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     async fn byte_cap_and_long_lines() {
         let dir = Workspace::new();
         let body = (0..100).fold(String::new(), |mut body, n| {
@@ -1711,6 +1765,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     async fn byte_caps_that_are_not_whole_kib_are_stated_exactly() {
         let dir = Workspace::new();
         let body = (0..100).fold(String::new(), |mut body, n| {
@@ -1868,16 +1926,66 @@ mod tests {
         }
     }
 
+    /// A search goes on past an unreadable ignore file below its start, and
+    /// shows no match in that directory.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unreadable_ignore_file_leaves_out_its_directory() {
+        for (problem, spoil) in SPOILED {
+            let repo = sample_repo();
+            repo.write("docs/deep/key.txt", "add\n");
+            spoil(&repo.path().join("docs/.veronaignore"));
+            let result = run(&tool(), &repo, json!({"pattern": "add"})).await;
+            assert_eq!(
+                result.joined_text(),
+                format!(
+                    "README.md\nsrc/lib.rs\nsrc/main.rs\n{ONE_LEFT_OUT}\n{}",
+                    one_unread("docs/.veronaignore", problem)
+                )
+            );
+            let structured = result.structured.expect("structured");
+            assert_eq!(structured["errors"], 0);
+            for path in ["docs", "docs/deep", "docs/deep/key.txt"] {
+                let result = run(&tool(), &repo, json!({"pattern": "add", "path": path})).await;
+                let text = result.joined_text();
+                assert!(result.is_error, "{text}");
+                assert!(
+                    text.starts_with(&format!("Permission denied: `{path}` cannot be checked")),
+                    "{text}"
+                );
+            }
+        }
+    }
+
+    /// A link out of the workspace is named as the model sees it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_out_of_the_workspace_is_refused_by_its_display_path() {
+        let repo = sample_repo();
+        let outside = tempfile::tempdir().expect("directory");
+        let target = outside.path().canonicalize().expect("canonical");
+        std::os::unix::fs::symlink(&target, repo.path().join("src/out")).expect("link");
+        let result = run(&tool(), &repo, json!({"pattern": "x", "path": "src/out"})).await;
+        assert_eq!(
+            result.joined_text(),
+            format!(
+                "Permission denied: `src/out` leads to `{}`, outside the environment's roots",
+                target.display()
+            )
+        );
+    }
+
     #[tokio::test]
     async fn bad_paths_and_arguments() {
         let repo = sample_repo();
-        let result = run(&tool(), &repo, json!({"pattern": "add", "path": "missing"})).await;
+        let result = run(
+            &tool(),
+            &repo,
+            json!({"pattern": "add", "path": "src/missing"}),
+        )
+        .await;
         assert!(result.is_error);
-        assert!(
-            result.joined_text().contains("does not exist"),
-            "{}",
-            result.joined_text()
-        );
+        assert_eq!(result.joined_text(), "`src/missing` does not exist.");
 
         let result = run(&tool(), &repo, json!({"pattern": "add", "path": "../.."})).await;
         assert!(result.is_error);
@@ -1921,8 +2029,11 @@ mod tests {
     fn definition_describes_a_read_only_tool() {
         let tool = GrepTool::new();
         let definition = tool.definition();
-        assert_eq!(definition.name, "grep");
-        assert_eq!(definition.meta, ToolMeta::read_only());
+        assert_eq!(definition.name.as_str(), "grep");
+        assert_eq!(
+            definition.meta,
+            ToolMeta::read_only().with_files(FileAccess::Walk)
+        );
         assert_eq!(definition.input_schema["required"], json!(["pattern"]));
         assert!(definition.description.contains("default 200"));
         // Tool descriptions are frozen into session preambles, so the

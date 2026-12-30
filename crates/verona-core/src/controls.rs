@@ -17,6 +17,7 @@ use std::sync::LazyLock;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use verona_catalog::model::Catalog;
 use verona_config::layer::{KeyPath, Layer, LayerData, Origin};
 use verona_config::load::{Config, ConfigError, merge};
 use verona_config::schema::{
@@ -28,12 +29,14 @@ use verona_model::id::{ObjectRef, PolicyId};
 use verona_model::policy::PolicySet;
 use verona_model::refs::{ActorRef, EventRef, SourceRef};
 use verona_model::state::SessionState;
-use verona_protocol::command::{Control, Effort, PermissionMode};
+use verona_protocol::command::{Control, Effort};
+use verona_provider::request::CacheTtl;
 use verona_roles::config::{RolesConfigError, load_roles};
 use verona_store::objects::{ObjectError, ObjectStore};
-use verona_types::{ModelId, ProviderId, RoleId};
+use verona_types::{ModelId, PermissionMode, ProviderId, RoleId};
 
 use crate::r#loop::LoopConfig;
+use crate::roles::use_model_id;
 use crate::session::{EventDraft, Session, SessionError};
 
 /// Why a configuration snapshot could not be recorded or used.
@@ -65,10 +68,10 @@ pub enum SettingsError {
         /// The decoding error.
         source: serde_json::Error,
     },
-    /// The configured cache lifetime cannot be sent by the Messages adapter.
+    /// The recorded cache lifetime cannot be sent by the Messages adapter.
     #[error("prompt_cache.anthropic_ttl must be 5m or 1h")]
     InvalidCacheTtl,
-    /// A configured after-edit check is not a nonempty shell command.
+    /// A recorded after-edit check is not a nonempty shell command.
     #[error("checks.after_edit must be a nonempty command string")]
     InvalidCheck,
     /// This engine cannot apply a newer client's control.
@@ -108,6 +111,20 @@ enum Values {
     },
 }
 
+impl Values {
+    fn child_role(
+        selection: &crate::api::ChildRole,
+        inherited: &BTreeMap<RoleId, ModelOverride>,
+    ) -> Self {
+        let role = selection.role.clone();
+        let mut overrides = inherited.clone();
+        if let Some(pin) = &selection.model {
+            overrides.insert(role.clone(), pin.clone());
+        }
+        Self::ChildRole { role, overrides }
+    }
+}
+
 pub(crate) fn loop_catalog_ref(
     value: serde_json::Value,
 ) -> Result<Option<ObjectRef>, serde_json::Error> {
@@ -133,6 +150,18 @@ pub struct ModelOverride {
     pub effort: Option<Effort>,
 }
 
+/// `control` with the id of the model that a client chose, if the client named
+/// it by an alias of `catalog`.
+pub(crate) fn with_model_id(mut control: Control, catalog: &Catalog) -> Control {
+    if let Control::ModelOverride {
+        provider, model, ..
+    } = &mut control
+    {
+        use_model_id(catalog, provider, model);
+    }
+    control
+}
+
 /// Authority that supplied a recorded after-edit command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CheckAuthority {
@@ -146,25 +175,54 @@ pub(crate) enum CheckAuthority {
 /// # Errors
 /// Returns the invalid key and its source location when available.
 pub fn validate_host_controls(host: &Config) -> Result<(), ConfigError> {
-    host.section::<crate::budgets::Limits>(&BUDGETS)?;
-    host.section::<crate::questions::Settings>(&ASK_USER)?;
-    Ok(())
+    validate_budgets(host)?;
+    validate_question_defaults(host)
+}
+
+/// Validate only the budgets, as [`validate_host_controls`] does.
+///
+/// # Errors
+/// Returns the invalid key and its source location when available.
+pub fn validate_budgets(host: &Config) -> Result<(), ConfigError> {
+    host.section::<crate::budgets::Limits>(&BUDGETS).map(drop)
+}
+
+/// Validate only the question defaults, as [`validate_host_controls`] does.
+///
+/// # Errors
+/// Returns the invalid key and its source location when available.
+pub fn validate_question_defaults(host: &Config) -> Result<(), ConfigError> {
+    host.section::<crate::questions::Settings>(&ASK_USER)
+        .map(drop)
+}
+
+/// The lifetime in a value of `prompt_cache.anthropic_ttl`.
+fn parse_cache_ttl(value: &toml::Value) -> Option<CacheTtl> {
+    value
+        .as_str()
+        .and_then(verona_provider_anthropic::cache::ttl)
 }
 
 /// Read the configured lifetime of Anthropic cache writes. The default is five minutes.
 ///
 /// # Errors
-/// Returns an error for an unsupported value.
-pub fn anthropic_cache_ttl(
-    values: &toml::Table,
-) -> Result<verona_provider::request::CacheTtl, SettingsError> {
-    let Some(value) = PROMPT_CACHE.key(["anthropic_ttl"]).lookup(values) else {
-        return Ok(verona_provider::request::CacheTtl::Default);
+/// Returns an error for an unsupported value. It names the key and where it
+/// is set.
+pub fn anthropic_cache_ttl(config: &Config) -> Result<CacheTtl, ConfigError> {
+    let key = PROMPT_CACHE.key(["anthropic_ttl"]);
+    let Some(value) = config.get(&key) else {
+        return Ok(CacheTtl::Default);
     };
-    value
-        .as_str()
-        .and_then(verona_provider_anthropic::cache::ttl)
-        .ok_or(SettingsError::InvalidCacheTtl)
+    parse_cache_ttl(value).ok_or_else(|| config.invalid(key, "expected `5m` or `1h`"))
+}
+
+/// Read the lifetime of Anthropic cache writes that a session recorded.
+pub(crate) fn recorded_cache_ttl(recorded: &toml::Table) -> Result<CacheTtl, SettingsError> {
+    let key = PROMPT_CACHE.key(["anthropic_ttl"]);
+    let Some(value) = key.lookup(recorded) else {
+        return Ok(CacheTtl::Default);
+    };
+    parse_cache_ttl(value).ok_or(SettingsError::InvalidCacheTtl)
 }
 
 /// Session settings materialized from the reducer's configuration projection.
@@ -301,13 +359,23 @@ impl SessionSettings {
                     self.overrides.remove(&role);
                 }
                 Control::PermissionMode { mode } => {
-                    self.permission_mode = mode;
+                    self.permission_mode = mode.into();
                     self.mode_from_user = true;
                 }
                 _ => return Err(SettingsError::UnsupportedControl),
             },
         }
         Ok(())
+    }
+
+    /// These settings with what [`Session::inherit_child_role`] records.
+    pub(crate) fn with_child_role(
+        mut self,
+        selection: &crate::api::ChildRole,
+        inherited: &BTreeMap<RoleId, ModelOverride>,
+    ) -> Result<Self, SettingsError> {
+        self.apply(Values::child_role(selection, inherited))?;
+        Ok(self)
     }
 
     fn apply_layer(&mut self, values: &toml::Table) -> Result<(), SettingsError> {
@@ -380,7 +448,8 @@ fn parse_mode(value: &toml::Value) -> Result<PermissionMode, ConfigError> {
         .map_err(|err: toml::de::Error| ConfigError::Invalid {
             at: None,
             key: default_permission_mode_key(),
-            message: err.to_string(),
+            message: err.to_string().into(),
+            quotes_value: true,
         })
 }
 
@@ -536,14 +605,9 @@ impl Session {
         inherited: &BTreeMap<RoleId, ModelOverride>,
         cause: EventRef,
     ) -> Result<(), SettingsError> {
-        let role = selection.role.clone();
-        let mut overrides = inherited.clone();
-        if let Some(pin) = &selection.model {
-            overrides.insert(role.clone(), pin.clone());
-        }
         let draft = self
             .settings_draft(
-                &Values::ChildRole { role, overrides },
+                &Values::child_role(selection, inherited),
                 ConfigLayer::Invocation,
                 ActorRef::Harness,
                 "child role selection".into(),
@@ -606,7 +670,7 @@ impl Session {
         validate_host_controls(&host)?;
         let budget = BUDGETS.path();
         let questions = ASK_USER.path();
-        anthropic_cache_ttl(config.values())?;
+        anthropic_cache_ttl(config)?;
         let cache_ttl = PROMPT_CACHE.key(["anthropic_ttl"]);
         let (roles, providers) = (ROLES.path(), PROVIDERS.path());
         let root = KeyPath::root();
@@ -671,6 +735,9 @@ impl Session {
 
     /// Commits a user's change to the role, model override, or permission
     /// mode. Later invocations observe it through the reducer.
+    ///
+    /// This records a model by the name that `control` has. The engine puts
+    /// the model's id there first, if a client chose the model by an alias.
     ///
     /// # Errors
     ///
@@ -976,6 +1043,60 @@ mod tests {
     }
 
     #[test]
+    fn an_invalid_check_or_cache_lifetime_is_located_in_the_layer_that_supplies_it() {
+        let mut session = Session::create(env()).unwrap();
+        let config = |user: &str, project: &str| {
+            let layer = |source, path, text| LayerData::from_toml(source, path, text).unwrap();
+            Config::from_layers(
+                verona_config::schema::Schema::builtin(),
+                vec![
+                    layer(Layer::User, "user.toml", user),
+                    layer(Layer::Project, "project.toml", project),
+                ],
+            )
+            .unwrap()
+        };
+        let check = "expected a nonempty command string";
+        let host = "# Host\nchecks.after_edit=' '";
+        for (user, project, trusted, expected) in [
+            // An untrusted checkout has no say in what starts a process.
+            ("", "checks.after_edit=0", false, None),
+            (
+                "",
+                "checks.after_edit=0",
+                true,
+                Some(format!(
+                    "project.toml:1:8 (project layer): key `checks.after_edit`: {check}"
+                )),
+            ),
+            (
+                host,
+                "checks.after_edit=0",
+                false,
+                Some(format!(
+                    "user.toml:2:8 (user layer): key `checks.after_edit`: {check}"
+                )),
+            ),
+            (host, "checks.after_edit='true'", true, None),
+            (
+                "prompt_cache.anthropic_ttl='2h'",
+                "",
+                false,
+                Some(
+                    "user.toml:1:14 (user layer): key `prompt_cache.anthropic_ttl`: \
+                     expected `5m` or `1h`"
+                        .into(),
+                ),
+            ),
+        ] {
+            let mut config = config(user, project);
+            config.set_workspace_trusted(trusted);
+            let error = session.apply_config(&config).err();
+            assert_eq!(error.map(|error| error.to_string()), expected, "{project}");
+        }
+    }
+
+    #[test]
     fn host_settings_keep_default_values_out_of_the_recorded_layer() {
         let mut session = Session::create(env()).unwrap();
         let layer =
@@ -1131,7 +1252,7 @@ mod tests {
         providers.register("fixture", scripted("startup"), Credentials::None);
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         providers.bind_catalog("fixture", {
-            let seen = seen.clone();
+            let seen = Arc::clone(&seen);
             move |catalog| {
                 seen.lock().unwrap().push(catalog);
                 scripted("rebuilt")
@@ -1164,7 +1285,7 @@ mod tests {
         ));
         let mut agent = AgentLoop::start_configured(
             session,
-            setup(provider.clone(), "original"),
+            setup(Arc::clone(&provider), "original"),
             Some(&config("plan")),
         )
         .expect("start");
@@ -1185,7 +1306,7 @@ mod tests {
 
         let reopened = Session::open(env, id).expect("replay");
         assert_eq!(reopened.state(), original.state());
-        let mut next_setup = setup(provider.clone(), "ambient");
+        let mut next_setup = setup(Arc::clone(&provider), "ambient");
         next_setup.config.max_iterations = NonZeroUsize::MAX;
         let mut agent = AgentLoop::start_configured(reopened, next_setup, Some(&config("bypass")))
             .expect("resume");
@@ -1390,7 +1511,7 @@ mod tests {
                 .expect("initial role");
             if let Some(mode) = starting_mode {
                 session
-                    .set_control(Control::PermissionMode { mode })
+                    .set_control(Control::PermissionMode { mode: mode.into() })
                     .expect("initial permission mode");
             }
             let config = Loader::new()
@@ -1465,7 +1586,7 @@ mod tests {
         let mut stale = Session::open(session.env().clone(), session.id()).expect("open");
         session
             .set_control(Control::PermissionMode {
-                mode: PermissionMode::Plan,
+                mode: PermissionMode::Plan.into(),
             })
             .expect("change mode");
         let before = stale.state().clone();
@@ -1477,7 +1598,7 @@ mod tests {
         assert_eq!(selection_count(&session), 0);
         assert!(matches!(
             stale.set_control(Control::PermissionMode {
-                mode: PermissionMode::Bypass
+                mode: PermissionMode::Bypass.into()
             }),
             Err(SettingsError::Session(SessionError::HeadMoved { .. }))
         ));

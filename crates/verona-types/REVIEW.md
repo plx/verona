@@ -8,9 +8,10 @@ to `verona-types`.
   says why. That test checks the list, not whether a dependency does I/O.
   ([AGENTS.md](../../AGENTS.md#dependency-direction))
 - A type here is shared vocabulary that the data-model spec does not name. The
-  ids of spec section 2 stay in `verona_model::id`. A spec-named type whose
-  definition moves here stays reachable at its `verona_model` path, as
-  `Timestamp` is (a plain re-export from `verona_model::refs`).
+  ids of spec section 2 stay in `verona_model::id`, except `ProjectId`, which
+  `verona-config` makes. A spec-named type whose definition is here stays
+  reachable at its `verona_model` path, as `Timestamp` is (a plain re-export
+  from `verona_model::refs`).
   ([AGENTS.md](../../AGENTS.md#types-and-shared-definitions))
 - A new pure helper is a constructor or method of a type that names what it
   returns, not a free function.

@@ -46,7 +46,7 @@ jobs:
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - name: Lint full and partial builds and verify resolved logging bans
+      - name: Lint full, partial and plain binary builds and verify resolved logging bans
         run: bash .github/scripts/clippy.sh
 
   logging:
@@ -96,7 +96,10 @@ jobs:
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --workspace --all-targets --locked
-      - run: cargo test --workspace --locked
+      # Match the host proc macro built as a workspace target above.
+      - run: >-
+          cargo test --workspace --locked
+          --config 'profile.test.package.verona-log-macros.debug="line-tables-only"'
       - name: Exercise Docker file and shell tools as a non-root caller
         if: runner.os == 'Linux'
         env:
@@ -289,17 +292,30 @@ jobs:
             exit 1
           fi
       # --all-features also runs doctests behind a cargo feature, such as
-      # the vertex example in verona-provider-cloud.
+      # the vertex example in verona-provider-cloud. The step then looks for
+      # each fence's own result line, such as
+      #   test crates/a/src/b.rs - b::C (line 7) - compile fail ... ok
+      # because rustdoc says nothing about an example it leaves out.
       - name: Run the doctests of each crate that has a compile_fail doctest
         run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/doctests.log"
           mapfile -t crates < <(grep -rlP "$FENCE" crates/*/src | cut -d/ -f2 | sort -u)
           if [ "${#crates[@]}" -eq 0 ]; then
             echo "::error::Found no compile_fail doctest under crates/*/src"
             exit 1
           fi
           for crate in "${crates[@]}"; do
-            cargo +nightly-2026-12-09 test --locked --doc --all-features -p "$crate"
+            cargo +nightly-2026-12-09 test --locked --doc --all-features -p "$crate" | tee -a "$log"
           done
+          missing=0
+          while IFS=: read -r file line _; do
+            if ! grep -qE "^test $file - .*\(line $line\) - compile fail \.\.\. ok$" "$log"; then
+              echo "::error file=$file,line=$line::This compile_fail doctest did not run"
+              missing=1
+            fi
+          done < <(grep -rnP "$FENCE" crates/*/src)
+          exit "$missing"
 
   hk:
     name: hk checks

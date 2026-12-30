@@ -97,7 +97,7 @@ proptest! {
         let state = snapshot::open(runtime, &second).unwrap().state;
         prop_assert_eq!(state.limits, paused.state.limits.limited_by(ceiling));
         prop_assert_eq!(state.answers, paused.state.answers);
-        prop_assert_eq!(resumed.call().name, "lookup");
+        prop_assert_eq!(resumed.call().name.as_str(), "lookup");
     }
 }
 
@@ -155,6 +155,34 @@ fn the_version_probe_accepts_only_the_pinned_version() {
         panic!("another version should be refused");
     };
     assert_eq!(message, format!("install monty-runtime {MONTY_VERSION}"));
+}
+
+#[test]
+fn the_version_probe_says_that_a_missing_worker_did_not_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let Err(RuntimeError::Script(message)) =
+        check_version(&dir.path().join("missing"), VERSION_PROBE_TIMEOUT)
+    else {
+        panic!("a missing worker should fail the probe");
+    };
+    assert!(
+        message.starts_with("cannot start Monty worker: "),
+        "{message}"
+    );
+}
+
+#[test]
+fn the_version_probe_says_that_a_worker_failed_after_its_start() {
+    // A real process gives this error only if a system call fails, so the
+    // test builds the error itself.
+    let error = probe_error(RunError::Io(std::io::Error::other("cannot kill it")));
+    let RuntimeError::Script(message) = error else {
+        panic!("unexpected error: {error:?}");
+    };
+    assert_eq!(
+        message,
+        "Monty worker started, but its version check failed: cannot kill it"
+    );
 }
 
 #[cfg(unix)]

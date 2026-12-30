@@ -46,7 +46,7 @@ pub(super) fn listen(
     for op in pending.iter_mut().filter(|op| op.denied.is_none()) {
         op.context = op.context.clone().with_progress(Arc::new(Updates {
             operation: op.id,
-            secrets: secrets.clone(),
+            secrets: Arc::clone(secrets),
             send: send.clone(),
         }));
     }
@@ -55,12 +55,12 @@ pub(super) fn listen(
 
 impl SchedulerConfig {
     pub(super) fn execution_timeout(&self, tools: &ToolRegistry, op: &Pending<'_>) -> Duration {
-        let Some(limits) = self.tool_timeouts.get(&op.call.name) else {
+        let Some(limits) = self.tool_timeouts.get(op.call.name.as_str()) else {
             return self.timeout;
         };
         // Do not interpret undeclared arguments as a request for extra time.
         let requested = tools
-            .get(&op.call.name)
+            .get(op.call.name.as_str())
             .filter(|entry| {
                 entry
                     .definition()

@@ -25,10 +25,20 @@ model catalog, its bundled snapshot and its cache.
 - `bedrock::claude` never infers an inference profile or replaces one with
   another, because a profile changes routing (`src/bedrock.rs`).
 - `CatalogCache::refresh` publishes only a validated document, atomically,
-  under the `refresh.lock` lease, and a failure leaves the old cache. Today it
-  does that file work inline in an `async fn`, because the crate has no runtime
-  to hand it to (#793).
+  under the `refresh.lock` lease, and a failure leaves the old cache. Only the
+  download runs on the calling task. `CatalogCache::begin` and
+  `Download::publish` do the lock and file work on the blocking pool, and the
+  lock is held from the first to the end of the second (`src/refresh.rs`).
 - A cost is `None` when a count or price it needs is missing, never zero
   (`Pricing::token_cost_usd`). Every rate is a `UsdPerMTok`, so a catalog
   with a negative or non-finite price fails to load, and money stays typed
   as `Usd`, in a report's total too, until a wire field needs the `f64`.
+- `Overrides::apply` (`src/overrides.rs`) keeps every value that the file does
+  not name, so `RawModel` (`src/snapshot.rs`) holds each field of `Model`, and
+  `{}` leaves `Catalog::freeze` output as it was. An entry never
+  changes an id or `Catalog::data_retention`. One that does nothing is in
+  `Overridden::unused`, not an error, because a refresh or an upgrade can take
+  its model away. (#1391)
+- An error that repeats text from a feed, a saved catalog or an override file
+  shows it through `Escaped::line`. That includes serde's own error, which can
+  quote a value, so `CatalogError` (`src/model.rs`) holds it escaped (#1354).

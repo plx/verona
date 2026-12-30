@@ -1,0 +1,10 @@
+<read-result path="a&amp;amp;&lt;b&gt;&quot;c&quot;">
+<window hits="3,5">
+`````
+if n < limit && retry {
+````
+</window>{{ invocation.tool }}
+
+`````
+</window>
+</read-result>

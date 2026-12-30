@@ -1,4 +1,5 @@
 allow-unwrap-in-tests = true
+allow-panic-in-tests = true
 allow-expect-in-tests = true
 allow-dbg-in-tests = true
 # Tests may print; print_stdout and print_stderr cover the rest.
@@ -61,6 +62,18 @@ disallowed-methods = [
     { path = "reqwest::blocking::ClientBuilder::new", reason = "build blocking HTTP clients through verona_provider::http::BlockingHttpClient" },
     { path = "reqwest::blocking::get", reason = "build blocking HTTP clients through verona_provider::http::BlockingHttpClient" },
 
+    # HTTP bodies (#968). These readers buffer a whole body of any size, so a
+    # server chooses how much memory a reply takes. HttpResponse has no
+    # blocking counterpart, so a blocking caller limits its own read.
+    { path = "reqwest::Response::bytes", reason = "reads a body of any size: use bytes_limited or text_limited on verona_provider::http::HttpResponse, or loop over chunk() with a named limit" },
+    { path = "reqwest::Response::text", reason = "reads a body of any size: use bytes_limited or text_limited on verona_provider::http::HttpResponse, or loop over chunk() with a named limit" },
+    { path = "reqwest::Response::text_with_charset", reason = "reads a body of any size: use bytes_limited or text_limited on verona_provider::http::HttpResponse, or loop over chunk() with a named limit" },
+    { path = "reqwest::Response::json", reason = "reads a body of any size: use bytes_limited or text_limited on verona_provider::http::HttpResponse, or loop over chunk() with a named limit" },
+    { path = "reqwest::blocking::Response::bytes", reason = "reads a body of any size: read it through std::io::Read::take with a named limit and refuse a longer body" },
+    { path = "reqwest::blocking::Response::text", reason = "reads a body of any size: read it through std::io::Read::take with a named limit and refuse a longer body" },
+    { path = "reqwest::blocking::Response::text_with_charset", reason = "reads a body of any size: read it through std::io::Read::take with a named limit and refuse a longer body" },
+    { path = "reqwest::blocking::Response::json", reason = "reads a body of any size: read it through std::io::Read::take with a named limit and refuse a longer body" },
+
     # The process environment. verona-config and verona-credentials resolve
     # environment variables and pass the values in, so the rest of the
     # workspace reads none itself.
@@ -80,6 +93,33 @@ disallowed-methods = [
     # and removes it on drop, even when a test fails, which a path joined onto
     # temp_dir does not.
     { path = "std::env::temp_dir", reason = "create temporary files and directories with tempfile::TempDir or tempfile::NamedTempFile, which remove them on drop" },
+
+    # Waiting for a file lock (#793). Another process can hold it for any
+    # length of time, so the wait never runs on an async worker. Each site's
+    # reason says what keeps it off one. File::try_lock fails at once and
+    # stays legal.
+    { path = "std::fs::File::lock", reason = "waits for other processes: call it only on a blocking thread, or use File::try_lock" },
+    { path = "std::fs::File::lock_shared", reason = "waits for other processes: call it only on a blocking thread, or use File::try_lock_shared" },
+
+    # Tokio runtimes and detached work (#909). A process has one runtime, which
+    # crates/verona-cli/src/runtime.rs builds (#792). A spawned task or thread
+    # keeps running once its handle is dropped, and no code learns that it
+    # panicked, so something owns the handle or the site says why nothing needs
+    # to (#794).
+    # Clippy resolves tokio::spawn to tokio::task::spawn, so one entry covers
+    # both. It reports a spawn whose handle is owned too, and the reason there
+    # names the owner. JoinSet::spawn, Handle::spawn, thread::Builder::spawn and
+    # scoped threads are other methods and stay legal.
+    #
+    # tokio::runtime::Builder::new_current_thread and new_multi_thread have no
+    # entry. #[tokio::test] and #[tokio::main] expand to them with spans in the
+    # caller's code, so Clippy would report every use of those macros. The
+    # conventions test reads the source as written and checks them instead
+    # (R11, crates/verona-core/tests/conventions/rules/r11.rs).
+    { path = "tokio::task::block_in_place", reason = "panics on a current-thread runtime, which crates/verona-cli/src/runtime.rs builds for some commands and #[tokio::test] by default: use tokio::task::spawn_blocking" },
+    { path = "tokio::runtime::Runtime::new", reason = "crates/verona-cli/src/runtime.rs builds the process's one runtime; a test uses #[tokio::test]" },
+    { path = "tokio::task::spawn", reason = "own the handle (tokio::task::JoinSet or tokio_util::task::AbortOnDropHandle), or say why detaching is correct" },
+    { path = "std::thread::spawn", reason = "own the handle and join it, or say why detaching is correct" },
 
     # Raw writes bypass field policy or the scoped dispatcher (#1067).
     { path = "tracing::Span::record", reason = "declare a typed late field with verona_log::span! and use its setter" },

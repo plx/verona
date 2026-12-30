@@ -859,6 +859,7 @@ fn decode_block(raw: &Value) -> Result<Option<DecodedBlock>, serde_json::Error> 
                         .into_iter()
                         .map(citation)
                         .collect(),
+                    native: None,
                 }
                 .into(),
                 accepts: Accepts::Text,
@@ -920,7 +921,7 @@ fn decode_block(raw: &Value) -> Result<Option<DecodedBlock>, serde_json::Error> 
                 block: ServerToolCallBlock {
                     provider: ANTHROPIC_NAMESPACE.clone(),
                     id: ServerToolCallId::new(call.id),
-                    name: call.name,
+                    name: call.name.into(),
                     input: call.input,
                     caller,
                 }
@@ -1951,6 +1952,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test joins the thread that cancels"
+    )]
     fn cancelling_stops_the_stream() {
         // Cancelled before anything arrives: the error comes alone.
         let cancel = CancellationToken::new();

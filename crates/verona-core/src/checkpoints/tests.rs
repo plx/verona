@@ -1,12 +1,23 @@
 //! Journal, cold replay and failure paths using disposable project roots (#262).
 
+mod hidden;
+mod notice;
 mod race;
 
-use std::{collections::BTreeMap, error::Error, fs, io, path::PathBuf, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    error::Error,
+    fs, io,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use serde_json::Value;
 use tempfile::{TempDir, tempdir};
-use verona_checkpoint::snapshot::{CheckpointPath, GitCheckpoints, Snapshot};
+use verona_checkpoint::snapshot::{GitCheckpoints, Snapshot};
 use verona_content::item::{Item, Role};
 use verona_model::{
     control::ApprovalMode,
@@ -23,9 +34,11 @@ use verona_store::{
     catalog::ModelIndexer,
     journal::Journal,
     layout::ProjectStore,
-    objects::{MemoryObjectStore, ObjectError},
+    objects::{
+        FsObjectStore, MemoryObjectStore, Object, ObjectError, ObjectMeta, ObjectStore, PutOutcome,
+    },
 };
-use verona_types::error::ErrorChain;
+use verona_types::Blake3Digest;
 
 use super::*;
 use crate::{
@@ -54,7 +67,10 @@ impl Project {
 
     fn env(&self) -> SessionEnv {
         let db = self.open("journal");
-        SessionEnv::new(db.clone(), db.objects().clone())
+        SessionEnv::new(
+            Arc::<ProjectStore>::clone(&db),
+            Arc::<FsObjectStore>::clone(db.objects()),
+        )
     }
 
     fn start(&self) -> Session {
@@ -67,7 +83,8 @@ impl Project {
 
     fn files(&self) -> Checkpoints<GitCheckpoints> {
         let backend = GitCheckpoints::open(&self.root, &self.dir.path().join("files")).unwrap();
-        Checkpoints::new(backend.with_untracked_limit(16))
+        let visibility = PathVisibility::default();
+        Checkpoints::new(backend.with_untracked_limit(16), visibility)
     }
 }
 
@@ -284,10 +301,21 @@ fn missing_capture_preserves_the_cut_and_records_a_failed_restore() {
 /// A backend that captures a tree and then fails, with the errors it is given.
 struct Failing {
     capture: fn() -> Result<Snapshot, CheckpointError>,
+    compare: fn() -> Result<Vec<CheckpointPath>, CheckpointError>,
     restore: fn() -> Result<(), CheckpointError>,
 }
 
+impl Failing {
+    fn host(self) -> Checkpoints<Self> {
+        Checkpoints::new(self, PathVisibility::default())
+    }
+}
+
 impl CheckpointStore for Failing {
+    fn root(&self) -> &Path {
+        Path::new("/")
+    }
+
     fn snapshot(&self) -> Result<Snapshot, CheckpointError> {
         (self.capture)()
     }
@@ -297,7 +325,7 @@ impl CheckpointStore for Failing {
         _: &Snapshot,
         _: &Snapshot,
     ) -> Result<Vec<CheckpointPath>, CheckpointError> {
-        Ok(Vec::new())
+        (self.compare)()
     }
 
     fn restore(&self, _: &Snapshot) -> Result<(), CheckpointError> {
@@ -305,25 +333,30 @@ impl CheckpointStore for Failing {
     }
 }
 
+/// A snapshot with the number `tree` as the id of its tree.
+fn snapshot(tree: usize) -> Snapshot {
+    Snapshot {
+        tree: format!("{tree:040x}").parse().unwrap(),
+        skipped: vec![],
+        exclusions: "0".repeat(40).parse().unwrap(),
+    }
+}
+
 #[test]
 fn a_failed_restore_keeps_the_backend_error_and_journals_only_a_code() {
     let project = Project::new();
     let mut s = project.start();
-    let mut host = Checkpoints::new(Failing {
-        capture: || {
-            Ok(Snapshot {
-                tree: "tree".into(),
-                skipped: vec![],
-                exclusions: "exclusions".into(),
-            })
-        },
+    let mut host = Failing {
+        capture: || Ok(snapshot(0)),
+        compare: || Ok(Vec::new()),
         restore: || {
             Err(CheckpointError::Inspect {
                 path: "/private/drawing".into(),
                 source: io::Error::other("device not ready"),
             })
         },
-    });
+    }
+    .host();
     let cut = host.checkpoint(&mut s, None).unwrap();
     let error = host.restore(&mut s, cut.checkpoint.id).unwrap_err();
     let CheckpointsError::Restore { operation, .. } = error else {
@@ -385,10 +418,12 @@ fn a_failed_capture_logs_its_kind_and_never_its_text() {
     for (capture, failure) in cases {
         let project = Project::new();
         let mut s = project.start();
-        let mut host = Checkpoints::new(Failing {
+        let mut host = Failing {
             capture,
+            compare: || Ok(Vec::new()),
             restore: || Ok(()),
-        });
+        }
+        .host();
         let check = observe(ALL_EVENTS, "verona_core::checkpoints", "WARN");
         let cut = host.checkpoint(&mut s, None).unwrap();
         assert!(cut.workspace_ref.is_none());
@@ -403,17 +438,60 @@ fn a_failed_capture_logs_its_kind_and_never_its_text() {
     }
 }
 
+/// The notice says only that the paths are unavailable, so the log has the kind
+/// of the failure (#791).
+#[test]
+fn a_failed_comparison_logs_its_kind_and_leaves_the_paths_out_of_the_notice() {
+    use crate::diagnostics::tests::{ALL_EVENTS, observe};
+    let project = Project::new();
+    let mut s = project.start();
+    let mut host = Failing {
+        capture: || {
+            static TREES: AtomicUsize = AtomicUsize::new(1);
+            Ok(snapshot(TREES.fetch_add(1, Ordering::Relaxed)))
+        },
+        compare: || {
+            Err(CheckpointError::Inspect {
+                path: "/private/drawing".into(),
+                source: io::Error::from(io::ErrorKind::PermissionDenied),
+            })
+        },
+        restore: || Ok(()),
+    }
+    .host();
+    let cut = host.checkpoint(&mut s, None).unwrap();
+    work(&mut s);
+    host.files_may_have_changed();
+    let check = observe(ALL_EVENTS, "verona_core::checkpoints", "WARN");
+    let rewind = command(&s, &cut);
+    host.rewind(&mut s, rewind).unwrap();
+    let notice = notice(&s);
+    assert!(
+        notice.contains("The changed paths are unavailable."),
+        "{notice}"
+    );
+    assert!(!notice.contains("private"), "{notice}");
+    check(
+        &[json!({
+            "message": "workspace paths unavailable; leaving them out of the rewind notice",
+            "operation": "compare",
+            "failure": "Io(permission denied)",
+        })],
+        &["private", "drawing"],
+    );
+}
+
 #[test]
 fn an_evidence_failure_is_logged_apart_from_a_backend_failure() {
     let storing = EvidenceError::Store(io::Error::other("private").into());
     assert!(matches!(
-        CaptureFailure::from(&storing),
-        CaptureFailure::ObjectStore
+        EvidenceFailure::from(&storing),
+        EvidenceFailure::ObjectStore
     ));
     let encoding = EvidenceError::Encoding(serde_json::from_str::<Value>("{").unwrap_err());
     assert!(matches!(
-        CaptureFailure::from(&encoding),
-        CaptureFailure::Encoding
+        EvidenceFailure::from(&encoding),
+        EvidenceFailure::Encoding
     ));
 }
 
@@ -440,6 +518,66 @@ fn a_restore_without_its_descriptor_reports_the_missing_object() {
         "{error:?}"
     );
     assert_eq!(fs::read(&file).unwrap(), b"after");
+}
+
+/// An empty store that cannot take a restore's outcome.
+#[derive(Default)]
+struct Full(MemoryObjectStore);
+
+impl ObjectStore for Full {
+    fn put(&self, media_type: &MediaType, bytes: &[u8]) -> Result<PutOutcome, ObjectError> {
+        if String::from_utf8_lossy(bytes).contains("\"restored\"") {
+            return Err(io::Error::from(io::ErrorKind::StorageFull).into());
+        }
+        self.0.put(media_type, bytes)
+    }
+
+    fn get(&self, digest: &Blake3Digest) -> Result<Object, ObjectError> {
+        self.0.get(digest)
+    }
+
+    fn meta(&self, digest: &Blake3Digest) -> Result<ObjectMeta, ObjectError> {
+        self.0.meta(digest)
+    }
+
+    fn exists(&self, digest: &Blake3Digest) -> Result<bool, ObjectError> {
+        self.0.exists(digest)
+    }
+}
+
+#[test]
+fn an_outcome_that_cannot_be_recorded_keeps_why_the_restore_failed() {
+    let project = Project::new();
+    let mut host = project.files();
+    let mut s = project.start();
+    fs::write(project.root.join("drawing"), "before").unwrap();
+    let cut = host.checkpoint(&mut s, None).unwrap();
+    let env = SessionEnv::new(project.open("journal"), Arc::new(Full::default()));
+    let mut emptied = Session::open(env, s.id()).unwrap();
+    let error = host.restore(&mut emptied, cut.checkpoint.id).unwrap_err();
+    let CheckpointsError::Unsettled {
+        operation,
+        restore: Some(restore),
+        source: SessionError::Store(_),
+    } = &error
+    else {
+        panic!("{error:?}");
+    };
+    assert!(matches!(
+        &**restore,
+        CheckpointsError::Restore {
+            source: EvidenceError::Read(ObjectError::NotFound(_)),
+            ..
+        }
+    ));
+    assert_eq!(
+        ErrorChain::new(&error).to_string(),
+        format!(
+            "could not record the outcome of file restore {operation} ({}): {}",
+            ErrorChain::new(restore),
+            ErrorChain::new(error.source().unwrap())
+        )
+    );
 }
 
 #[test]
@@ -562,14 +700,20 @@ fn bundle_replays_evidence_without_exporting_the_private_tree() {
     let imported = project.open("copy");
     let state = imported.import_session(bundle.as_slice()).unwrap();
     assert_eq!(s.state(), &state);
-    let env = SessionEnv::new(imported.clone(), imported.objects().clone());
+    let env = SessionEnv::new(
+        Arc::<ProjectStore>::clone(&imported),
+        Arc::<FsObjectStore>::clone(imported.objects()),
+    );
     let mut replayed = Session::open(env, id).unwrap();
     let _: Snapshot = read_object(&replayed, descriptor).unwrap();
     let skipped: Vec<String> = read_object(&replayed, reference.skipped_ref.unwrap()).unwrap();
     assert_eq!(skipped, ["large"]);
     fs::write(&file, "later").unwrap();
     let other = tempdir().unwrap();
-    let mut empty = Checkpoints::new(GitCheckpoints::open(&project.root, other.path()).unwrap());
+    let mut empty = Checkpoints::new(
+        GitCheckpoints::open(&project.root, other.path()).unwrap(),
+        PathVisibility::default(),
+    );
     assert!(matches!(
         empty.restore(&mut replayed, cut.checkpoint.id),
         Err(CheckpointsError::Restore { .. })

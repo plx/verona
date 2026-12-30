@@ -126,7 +126,7 @@ fn history_keeps_user_controls_and_only_displays_layer_references() {
     assert_eq!(layers[1]["layer"], "user_action");
     assert_eq!(layers[4]["source"], json!({"type":"unknown"}));
     let text = f.output(&["settings", "--session", &id]);
-    assert!(text.contains("auditor\\n\\u{1b}[31m"), "{text}");
+    assert!(text.contains(r"auditor\n\u001B[31m"), "{text}");
     assert!(text.contains("demo\\tpin") && text.contains("high"));
     assert!(
         text.contains("plan")
@@ -144,7 +144,9 @@ fn history_keeps_user_controls_and_only_displays_layer_references() {
 fn a_cleared_pin_stays_visible_at_its_event_and_the_catalog_stays_fixed() {
     let f = Fixture::new();
     let store = Arc::new(ProjectStore::open(f.project(), Arc::new(ModelIndexer)).unwrap());
-    let session = Session::create(SessionEnv::new(store.clone(), store.objects().clone())).unwrap();
+    let objects = Arc::clone(store.objects());
+    let env = SessionEnv::new(Arc::<ProjectStore>::clone(&store), objects);
+    let session = Session::create(env).unwrap();
     let mut writer = AgentLoop::start(
         session,
         LoopSetup {
@@ -185,7 +187,10 @@ fn a_cleared_pin_stays_visible_at_its_event_and_the_catalog_stays_fixed() {
     let failed = f.run(&["settings"]);
     assert!(!failed.status.success());
     assert_eq!(failed.stdout, b"");
-    assert!(String::from_utf8_lossy(&failed.stderr).contains("cannot read recorded settings"));
+    let shown = String::from_utf8_lossy(&failed.stderr);
+    assert!(shown.contains("cannot read recorded settings"), "{shown}");
+    let cause = format!(": object {} not found\n", missing.as_digest());
+    assert!(shown.ends_with(&cause), "{shown}");
     assert_eq!(f.json(&["settings", "--through", &selected]), old);
 }
 

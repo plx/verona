@@ -20,7 +20,7 @@
 //! let endpoint = Endpoint::Http("http://127.0.0.1:8080/mcp".parse()?);
 //! let source = Arc::new(McpSource::connect(endpoint, Lifecycle::Auto, Duration::from_secs(30)).await?);
 //! let mut registry = ToolRegistry::new();
-//! registry.attach_source(ToolOrigin::mcp("local"), SourceTrust::Untrusted, source.clone()).await?;
+//! registry.attach_source(ToolOrigin::mcp("local".parse()?), SourceTrust::Untrusted, source.clone()).await?;
 //! // The host can now dispatch the registry's qualified names.
 //! source.shutdown().await;
 //! # Ok(())
@@ -53,7 +53,7 @@ use verona_tools::{
     source::{SourceListing, ToolSource},
     tool::ToolDefinition,
 };
-use verona_types::{HttpEndpoint, MediaType, endpoint::McpServerUrl};
+use verona_types::{EnvVarName, HttpEndpoint, MediaType, endpoint::McpServerUrl};
 
 /// A host-approved MCP endpoint. Program arguments pass directly to the child.
 #[derive(Clone)]
@@ -124,7 +124,7 @@ struct State {
 /// One restartable connection behind Verona's tool-source interface.
 pub struct McpSource {
     endpoint: Endpoint,
-    child_env: BTreeMap<String, String>,
+    child_env: BTreeMap<EnvVarName, String>,
     mode: Lifecycle,
     timeout: Duration,
     legacy: Arc<legacy::LegacyOptions>,
@@ -166,7 +166,7 @@ impl McpSource {
         endpoint: Endpoint,
         mode: Lifecycle,
         timeout: Duration,
-        child_env: BTreeMap<String, String>,
+        child_env: BTreeMap<EnvVarName, String>,
     ) -> Result<Self, ToolError> {
         Self::open(
             endpoint,
@@ -203,7 +203,7 @@ impl McpSource {
         endpoint: Endpoint,
         mode: Lifecycle,
         timeout: Duration,
-        child_env: BTreeMap<String, String>,
+        child_env: BTreeMap<EnvVarName, String>,
         options: legacy::LegacyOptions,
     ) -> Result<Self, ToolError> {
         let (sender, changes) = watch::channel(());
@@ -277,6 +277,10 @@ impl McpSource {
     }
 
     async fn start(&self, state: &mut State) -> Result<(), ToolError> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a timeout's error says only that it passed, which Timeout says with its length"
+        )]
         let connection = tokio::time::timeout(
             self.timeout,
             Connection::start(
@@ -284,7 +288,7 @@ impl McpSource {
                 &self.child_env,
                 self.mode,
                 state.changes.clone(),
-                self.legacy.clone(),
+                Arc::clone(&self.legacy),
                 self.timeout,
             ),
         )
@@ -328,6 +332,10 @@ impl ToolSource for McpSource {
         let run = async {
             let peer = self.peer().await?;
             if resources::reserved(name) {
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "a timeout's error says only that it passed, which Timeout says with its length"
+                )]
                 return tokio::time::timeout(self.timeout, resources::call(&peer, ctx, name, args))
                     .await
                     .map_err(|_| ToolError::timeout(self.timeout))?;

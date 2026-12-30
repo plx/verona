@@ -1,15 +1,14 @@
 //! An offline report counts each entry as preparation sends it (#943).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::dialect::split_round;
 use super::*;
 use crate::api::{PreviewError, entry_costs};
 use crate::prepare::RequestCosts;
 use verona_model::invocation::WireDialect as RecordedDialect;
-use verona_model::pressure::TokenCosts;
 use verona_permissions::provenance::TOOL_NOTICE;
-use verona_provider::request::ToolLoad;
+use verona_provider::request::{RequestItem, ToolLoad};
 use verona_tokens::{estimator::TokenEstimator, heuristic::HeuristicEstimator};
 use verona_tools::tool::{ToolDefinition, ToolVariant};
 use verona_types::BaselineTokens;
@@ -40,10 +39,11 @@ fn checked(s: &Session) -> (Costs, RequestCosts) {
     let estimator = HeuristicEstimator::default();
     let mut fixed = prepared.request.clone();
     fixed.items.clear();
-    let request = RequestCosts::count(&prepared.request, &estimator);
+    let omitted = prepared.lowered.omitted_blocks();
+    let request = RequestCosts::count(&prepared.request, &omitted, &estimator);
     assert_eq!(
         counted.values().copied().fold(
-            RequestCosts::count(&fixed, &estimator).total_tokens(),
+            RequestCosts::count(&fixed, &omitted, &estimator).total_tokens(),
             BaselineTokens::saturating_add
         ),
         request.total_tokens()
@@ -51,13 +51,20 @@ fn checked(s: &Session) -> (Costs, RequestCosts) {
     (counted, request)
 }
 
+/// What preparation charges to `entry`.
+fn charged(request: &RequestCosts, entry: &ContextEntry) -> BaselineTokens {
+    request
+        .kept_tokens(|kept| kept == entry.id())
+        .saturating_sub(request.kept_tokens(|_| false))
+}
+
 /// Every entry costs exactly what preparation charges to it.
 fn same_as_prepared(s: &Session) -> Costs {
     let (counted, request) = checked(s);
     for entry in s.state().context.head().unwrap().entries() {
         assert_eq!(
-            counted[&entry.id()].as_uncalibrated_billed().get(),
-            request.entry_tokens(entry),
+            counted[&entry.id()],
+            charged(&request, entry),
             "{:?}",
             entry.body
         );
@@ -150,7 +157,7 @@ fn a_loaded_tool_costs_the_definition_for_the_latest_model() {
     tool.variants = [("claude".parse().unwrap(), variant.clone())].into();
     let mut load = ToolLoad {
         call_id: "search-1".into(),
-        name: tool.name.clone(),
+        name: tool.name.to_string(),
         description: tool.description.clone(),
         input_schema: schema,
     };
@@ -193,15 +200,35 @@ fn a_replayed_trace_costs_every_item_it_expands_to() {
     let entries = s.state().context.head().unwrap().entries();
     let (result, earlier) = entries.split_last().unwrap();
     for entry in earlier {
-        assert_eq!(
-            counted[&entry.id()].as_uncalibrated_billed().get(),
-            request.entry_tokens(entry)
-        );
+        assert_eq!(counted[&entry.id()], charged(&request, entry));
     }
-    // Preparation files the archived round under its own entries and the
-    // fact under none. Here they all belong to the result.
-    let trace = &frozen(&s).request.items[earlier.len()..];
+    // The input names the entry of each item, also of the fact, so none of them
+    // counts as new in the next request (#1394).
+    let prepared = frozen(&s);
+    let sources = prepared.input.included_source_refs.iter();
+    let sent: BTreeSet<_> = sources
+        .filter_map(|source| match source {
+            SourceRef::Entry { entry } => Some(entry.entry_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        request.kept_tokens(|entry| sent.contains(&entry)),
+        request.total_tokens()
+    );
+    // Preparation files the archived round under its own entries. Here it
+    // belongs to the result, like the fact. The items are copies, so the
+    // request leaves out the thought that came with the call.
+    let mut request = prepared.request;
+    let trace = &mut request.items[earlier.len()..];
     assert_eq!(trace.len(), 4);
+    let blocks =
+        |trace: &[RequestItem]| -> usize { trace.iter().map(|item| item.item.content.len()).sum() };
+    let recorded = blocks(trace);
+    for item in trace.iter_mut() {
+        item.item.content.retain(|block| !block.is_provider_bound());
+    }
+    assert_eq!(blocks(trace), recorded - 1);
     assert_eq!(
         counted[&result.id()],
         trace.iter().map(|item| item_cost(&item.item)).sum()

@@ -15,6 +15,10 @@
 //! text produced an entry. Inside a template, other templates are named by
 //! their full registry id.
 
+mod profile;
+
+pub use profile::{ProfileError, ProfilePhase, ProfileTemplate, TemplateSource};
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;

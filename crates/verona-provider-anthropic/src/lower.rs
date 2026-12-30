@@ -44,11 +44,17 @@
 //! user message. Other Messages API rules fail with
 //! [`Rejection::Violations`], each a typed [`Violation`].
 //!
-//! Some rules depend on the model. [`ModelRules`] holds them; [`lower`] takes
-//! them from the catalog's table of models, and [`lower_with`] takes them
-//! from the caller. Which images and documents a model accepts, and how
-//! many, comes from a model catalog: [`lower_with_catalog`] takes it from
-//! the caller, and the other entry points read the bundled catalog.
+//! Some rules depend on the model. [`ModelRules`] holds them, from the
+//! catalog crate's table of models. Which images and documents a model
+//! accepts, and how many, comes from a model catalog. How the definition of a
+//! loaded tool reaches the model, and when the smaller limit on image
+//! dimensions applies, also depend on the [`Route`].
+//!
+//! | Entry point | Catalog | Route |
+//! | --- | --- | --- |
+//! | [`lower`] | bundled | [`Route::CLAUDE_API`] |
+//! | [`lower_with_catalog`] | the caller's | [`Route::CLAUDE_API`] |
+//! | [`lower_for`] | the caller's | the caller's choice |
 //!
 //! ```
 //! use serde_json::json;
@@ -111,7 +117,7 @@ pub use media::MediaError;
 
 /// The lowering version recorded in [`AdapterInfo`]. It changes whenever the
 /// same canonical request would lower to a different body.
-pub const ADAPTER_VERSION: &str = "5";
+pub const ADAPTER_VERSION: &str = "6";
 
 /// `max_tokens` when the request does not set a limit. Every current model
 /// accepts it; responses stream, so a large value does not risk a timeout.
@@ -159,9 +165,9 @@ pub struct ModelRules {
 }
 
 impl ModelRules {
-    /// The rules for `model` from its catalog entry, matched on its base id:
-    /// a cloud prefix such as `us.anthropic.`, a `@` or `:` version, a `-v1`
-    /// suffix and a date suffix are ignored.
+    /// The rules for `model` from its catalog entry, matched on the base id
+    /// that [`base_model_id`] returns. [`ModelIdParts`](verona_types::ModelIdParts)
+    /// lists the prefixes and suffixes that a base id leaves out.
     #[must_use]
     pub fn for_model(model: &str) -> Self {
         ModelCapabilities::for_model(model).map_or_else(Self::default, |model| Self {
@@ -170,6 +176,56 @@ impl ModelRules {
             system_messages: model.system_messages,
         })
     }
+}
+
+/// How a [`Route`] gives the model a tool that a search loaded
+/// ([`RequestItem::tool_load`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ToolDelivery {
+    /// The definition by value, as a `tool_addition` block in a `system`
+    /// message under the
+    /// [`inline-tools` beta](https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages).
+    /// The model gets the manual instead when it takes no `system` messages
+    /// ([`ModelRules::system_messages`]), when one may not stand at that
+    /// position, or when the API does not accept the tool's name. For the
+    /// Claude API.
+    Inline,
+    /// The item's own text, which says how to call the tool through
+    /// `call_tool`. For a route that does not accept the beta, such as Amazon
+    /// Bedrock and Google-managed Claude on Vertex AI. Ordinary `system`
+    /// messages stay available, but the manual is user text and a `system`
+    /// message may not stand before user text, so a system item directly
+    /// before the manual is sent as user text too.
+    Manual,
+}
+
+/// What the platform that serves a request does differently from the others.
+/// The caller declares it, because the model id does not say which platform
+/// the request goes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Route {
+    /// How the platform gets a tool that a search loaded.
+    pub tool_delivery: ToolDelivery,
+    /// Whether document blocks count toward the
+    /// [20 blocks](https://platform.claude.com/docs/en/build-with-claude/vision#request-limits)
+    /// above which no image side may exceed 3,000 pixels. Image blocks always
+    /// count.
+    pub documents_count_as_images: bool,
+}
+
+impl Route {
+    /// The first-party Claude API.
+    pub const CLAUDE_API: Self = Self {
+        tool_delivery: ToolDelivery::Inline,
+        documents_count_as_images: false,
+    };
+
+    /// The platforms that a partner of Anthropic operates: Amazon Bedrock and
+    /// Google-managed Claude on Vertex AI.
+    pub const PARTNER_OPERATED: Self = Self {
+        tool_delivery: ToolDelivery::Manual,
+        documents_count_as_images: true,
+    };
 }
 
 /// A Messages API rule a request breaks, beyond the provider-neutral ones.
@@ -419,51 +475,39 @@ pub fn lower_with_catalog(
     request: &CanonicalRequest,
     catalog: &Catalog,
 ) -> Result<LoweredRequest, Rejection> {
-    request.validate().map_err(Rejection::Protocol)?;
-    Lowering::new(
-        request,
-        ModelRules::for_model(request.model.as_str()),
-        catalog,
-    )
-    .run()
+    lower_for(request, catalog, Route::CLAUDE_API)
 }
 
-/// Lower for a deployment without inline tool definitions (#223). Keep
-/// loaded tools in their portable manual form without disabling ordinary
-/// mid-conversation system messages on models that support them. Media
-/// input is checked against the bundled model catalog.
+/// Lower `request` for the platform that `route` describes. Media input is
+/// checked against `catalog`, as in [`lower_with_catalog`], which is this
+/// function for the Claude API. The limit on the size of the body is the
+/// Claude API's on every route, so a caller whose platform has a smaller one
+/// checks the body it sends.
 ///
 /// # Errors
+///
 /// As for [`lower`].
-pub fn lower_with_manual_tools(request: &CanonicalRequest) -> Result<LoweredRequest, Rejection> {
-    request.validate().map_err(Rejection::Protocol)?;
-    let mut lowering = Lowering::new(
-        request,
-        ModelRules::for_model(request.model.as_str()),
-        &bundled_catalog(),
-    );
-    lowering.inline_tools = false;
-    lowering.run()
-}
-
-/// Lower `request` with the given model rules. Media input is checked
-/// against the bundled model catalog. See [`lower`].
-///
-/// # Errors
-///
-/// A [`Rejection`] when no valid request can be produced.
-pub fn lower_with(
+pub fn lower_for(
     request: &CanonicalRequest,
-    rules: ModelRules,
+    catalog: &Catalog,
+    route: Route,
 ) -> Result<LoweredRequest, Rejection> {
     request.validate().map_err(Rejection::Protocol)?;
-    Lowering::new(request, rules, &bundled_catalog()).run()
+    Lowering::new(request, catalog, route).run()
 }
 
-/// The bundled model catalog, loaded once. If it cannot be loaded, which the
-/// catalog crate's tests rule out, the catalog is empty and no model accepts
-/// media.
-pub(crate) fn bundled_catalog() -> Arc<Catalog> {
+/// Whether `catalog` lists image input for `model`. Lowering with the same
+/// catalog refuses an image for any other model.
+#[must_use]
+pub fn accepts_images(catalog: &Catalog, model: &ModelId) -> bool {
+    media::support(catalog, model.as_str()).images
+}
+
+/// The bundled model catalog, loaded once: what an adapter reads until its
+/// host gives it another. If it cannot be loaded, which the catalog crate's
+/// tests rule out, the catalog is empty and no model accepts media.
+#[must_use]
+pub fn bundled_catalog() -> Arc<Catalog> {
     static BUNDLED: LazyLock<Arc<Catalog>> =
         LazyLock::new(|| Arc::new(verona_catalog::snapshot::bundled().unwrap_or_default()));
     Arc::clone(&BUNDLED)
@@ -500,7 +544,7 @@ struct Draft {
 struct Lowering<'a> {
     request: &'a CanonicalRequest,
     rules: ModelRules,
-    inline_tools: bool,
+    route: Route,
     source_map: SourceMap,
     transformations: Vec<Transformation>,
     protocol: Vec<ProtocolError>,
@@ -515,11 +559,11 @@ struct Lowering<'a> {
 }
 
 impl<'a> Lowering<'a> {
-    fn new(request: &'a CanonicalRequest, rules: ModelRules, catalog: &Catalog) -> Self {
+    fn new(request: &'a CanonicalRequest, catalog: &Catalog, route: Route) -> Self {
         Self {
             request,
-            rules,
-            inline_tools: true,
+            rules: ModelRules::for_model(request.model.as_str()),
+            route,
             source_map: SourceMap::new(),
             transformations: Vec::new(),
             protocol: Vec::new(),
@@ -559,7 +603,8 @@ impl<'a> Lowering<'a> {
         body.tool_choice = self.lower_tool_choice();
         let mut drafts = self.lower_items();
         self.check_messages(&drafts);
-        self.media.check(&drafts, request, &mut self.violations);
+        self.media
+            .check(&drafts, request, self.route, &mut self.violations);
         let (thinking, effort) = self.lower_reasoning();
         body.thinking = thinking;
         body.output_config = effort.map(|effort| OutputConfigParam {
@@ -844,13 +889,12 @@ impl<'a> Lowering<'a> {
         None
     }
 
-    // A loaded function may be defined by value on the Claude API. Do not
-    // send this beta to cloud routes with no inline-tool support. The item
-    // already contains its manual if the model or placement needs a fallback.
+    // A loaded function may be defined by value where the route and the model
+    // allow it. The item already contains its manual if the route, the model
+    // or the placement needs a fallback.
     fn intended_role(&self, item: &RequestItem) -> ItemRole {
-        if self.inline_tools
+        if self.route.tool_delivery == ToolDelivery::Inline
             && self.rules.system_messages
-            && self.model().as_str().starts_with("claude-")
             && item
                 .tool_load
                 .as_ref()
@@ -997,7 +1041,7 @@ impl<'a> Lowering<'a> {
         role: Role,
     ) -> Option<ContentBlockParam> {
         let source = &item.source;
-        if self.inline_tools
+        if self.route.tool_delivery == ToolDelivery::Inline
             && role == Role::System
             && let Some(load) = &item.tool_load
         {
@@ -1155,7 +1199,7 @@ impl<'a> Lowering<'a> {
         };
         ContentBlockParam::ToolUse(ToolUseParam {
             id: call.id.to_string(),
-            name: call.name.clone(),
+            name: call.name.to_string(),
             input,
             caller: call.caller.as_ref().map(wire_caller),
             toolset_name: call.toolset.clone(),
@@ -1235,7 +1279,7 @@ impl<'a> Lowering<'a> {
         }
         Some(ContentBlockParam::ServerToolUse(ServerToolUseParam {
             id: call.id.to_string(),
-            name: call.name.clone(),
+            name: call.name.to_string(),
             input: call.input.clone(),
             caller: call.caller.as_ref().map(wire_caller),
             cache_control: None,
@@ -1732,8 +1776,8 @@ mod tests {
         serde_json::from_slice(&lowered.body).expect("the body is JSON")
     }
 
-    #[test]
-    fn tool_search_uses_inline_definition_only_in_a_legal_system_turn() {
+    /// A search and the tool it loaded, at the end of the conversation.
+    fn loaded_tool() -> CanonicalRequest {
         use verona_provider::request::ToolLoad;
         let load = ToolLoad {
             call_id: "lookup".into(),
@@ -1748,8 +1792,7 @@ mod tests {
             assistant(
                 "a",
                 vec![
-                    ToolCallBlock::new("lookup", ToolLoad::SEARCH, json!({"query":"forecast"}))
-                        .into(),
+                    ToolCallBlock::new("lookup", "tool_search", json!({"query":"forecast"})).into(),
                 ],
             ),
             results("r", vec![result("lookup", "Found weather")]),
@@ -1758,7 +1801,13 @@ mod tests {
         request
             .preamble
             .tools
-            .push(function_tool(ToolLoad::SEARCH_SOURCE, ToolLoad::SEARCH));
+            .push(function_tool(ToolLoad::SEARCH_SOURCE, "tool_search"));
+        request
+    }
+
+    #[test]
+    fn tool_search_uses_inline_definition_only_in_a_legal_system_turn() {
+        let mut request = loaded_tool();
         request.extras.insert(
             ANTHROPIC_NAMESPACE.clone(),
             Map::from_iter([("betas".into(), json!(["existing-beta"]))]),
@@ -1781,7 +1830,7 @@ mod tests {
         )));
         assert!(!wire["tools"].to_string().contains("weather"));
 
-        for model in ["claude-sonnet-4-6", "us.anthropic.claude-opus-5-5-v1"] {
+        for model in ["claude-sonnet-4-6", "us.anthropic.claude-opus-4-6-v1"] {
             request.model = model.into();
             let fallback = checked(&request);
             assert!(
@@ -1801,6 +1850,68 @@ mod tests {
         let fallback = body(&checked(&request));
         assert!(fallback["messages"].to_string().contains("call_tool"));
         assert!(!fallback.to_string().contains("tool_addition"));
+    }
+
+    #[test]
+    fn the_route_and_the_model_rules_decide_how_a_loaded_tool_is_sent() {
+        let catalog = bundled_catalog();
+        let mut request = loaded_tool();
+        let notice =
+            |source: &str, text| RequestItem::new(source, Item::text(ItemRole::System, text));
+        // An ordinary system message after the tool does not depend on the
+        // route. One right before it does: a manual is user text, and a system
+        // message may not stand before that.
+        let load = request.items.len() - 1;
+        request
+            .items
+            .insert(load, notice("before", "The tests passed."));
+        request.items.push(notice("after", "The branch changed."));
+        for (model, system_messages) in [
+            ("claude-opus-4-8", true),
+            ("anthropic.claude-opus-4-8", true),
+            ("us.anthropic.claude-opus-5-5", true),
+            ("claude-opus-4-6", false),
+            ("us.anthropic.claude-opus-4-6-v1", false),
+            ("claude-future-9", false),
+        ] {
+            request.model = model.into();
+            for (route, inline) in [
+                (Route::CLAUDE_API, system_messages),
+                (Route::PARTNER_OPERATED, false),
+            ] {
+                let lowered = lower_for(&request, &catalog, route).expect("lowers");
+                let body = body(&lowered);
+                let role_of = |source: &str| {
+                    let source = source.into();
+                    let mapping = lowered.source_map.locate(&source).next().expect("mapped");
+                    let message = mapping.pointer.split("/content/").next();
+                    body.pointer(message.expect("a message"))
+                        .and_then(|message| message["role"].as_str())
+                };
+                let system = |system: bool| Some(if system { "system" } else { "user" });
+                assert_eq!(role_of("load"), system(inline), "{model} {route:?}");
+                // The manual is the item's own text, not a conversion of it.
+                let converted = lowered
+                    .transformations
+                    .iter()
+                    .any(|change| change.source.as_str() == "load");
+                assert!(!converted, "{model} {route:?}");
+                assert_eq!(role_of("before"), system(inline), "{model} {route:?}");
+                assert_eq!(
+                    role_of("after"),
+                    system(system_messages),
+                    "{model} {route:?}"
+                );
+                let body = body.to_string();
+                assert_eq!(body.contains("tool_addition"), inline, "{model}");
+                assert_eq!(body.contains("call_tool"), !inline, "{model}");
+                let beta = lowered
+                    .headers
+                    .iter()
+                    .any(|(_, value)| value.contains("inline-tools"));
+                assert_eq!(beta, inline, "{model} {route:?}");
+            }
+        }
     }
 
     fn rejection(request: &CanonicalRequest) -> Rejection {
@@ -3242,6 +3353,12 @@ mod tests {
                     native: None,
                 },
             ],
+            // The label of another provider. The text is whole without it, so
+            // leaving it out is no omission (#1268).
+            native: Some(NativePayload {
+                provider: "openai".into(),
+                value: json!({"phase": "final_answer"}),
+            }),
         };
         let request = request(vec![
             RequestItem::new(
@@ -3251,6 +3368,7 @@ mod tests {
                     TextBlock {
                         text: "Quote this.".into(),
                         citations: cited.citations.clone(),
+                        ..TextBlock::default()
                     }
                     .into(),
                     OpaqueBlock::new("openai", json!({"type": "input_file"})).into(),

@@ -6,7 +6,7 @@
 //!
 //! | Function | Flavor | Commands | Shutdown |
 //! | --- | --- | --- | --- |
-//! | [`run`] | multi-thread | `run`, `sessions resume` | Waits for blocking work, except after Ctrl-C during startup |
+//! | [`run`] | multi-thread | `run`, `sessions resume`, `tui` | Waits for blocking work, except after Ctrl-C during startup |
 //! | [`serve`] | multi-thread | `serve` | Kills running helper commands and does not wait |
 //! | [`one_shot`] | current-thread | `commands invoke`, `models discover`, `models refresh`, `decision-eval` | Waits for blocking work |
 //! | [`offline`] | current-thread | `doctor`, `models roles`, `models resolve` | Waits for blocking work, except after Ctrl-C |
@@ -21,7 +21,19 @@
 //! does not reach it, and only a live Verona enforces its deadline (#1181).
 //! A command that resolves credentials therefore handles Ctrl-C itself,
 //! through [`Interrupt`]. SIGTERM keeps its default action in every command
-//! but `serve`.
+//! but `serve` and `tui`. The terminal client also receives Ctrl-C as a
+//! key while the terminal is in raw mode.
+//!
+//! # SIGCHLD
+//!
+//! A program that ignores SIGCHLD passes that on to the programs it becomes
+//! or starts. If Verona is one of them, its commands start with the signal
+//! ignored as well. Linux also drops the exit status of a command that ends
+//! while Verona ignores the signal, and a wait for it fails (#1540). macOS keeps
+//! that status. [`build`] therefore gives the signal a handler before Verona
+//! starts any command. A command gets the default action, because a handler
+//! does not outlast `exec`, so it can wait for its own children too. Code that
+//! starts a command runs under one of the functions above.
 
 use std::{
     io,
@@ -50,7 +62,7 @@ const REFRESH_GRACE: Duration = Duration::from_secs(30);
 /// was abandoned.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 
-/// Runs a session for `verona run` and `verona sessions resume`.
+/// Drives `verona run`, `verona sessions resume` or the terminal client.
 ///
 /// The session writer, tool processes and provider streams run as tasks
 /// beside the command's own future, so the runtime has worker threads.
@@ -82,6 +94,9 @@ pub(crate) fn run(command: impl AsyncFnOnce(&mut Interrupt) -> Result<Exit>) -> 
 /// on a blocking thread. That thread enforces its deadline and kills its
 /// process group, and it ends with the process, so this kills those commands
 /// first.
+///
+/// Such a thread can still log when this returns. `main` ends the log before
+/// the process exits.
 ///
 /// # Errors
 ///
@@ -159,8 +174,9 @@ fn interruptible(
 /// process, so from then on Ctrl-C ends nothing by itself. Every wait of the
 /// command goes through [`resolving`](Self::resolving) or
 /// [`until`](Self::until), or watches [`pressed`](Self::pressed). A command
-/// that also waits for the terminal, as for a prompt, does that before it
-/// builds its runtime. The default action then still ends it.
+/// that first waits for a prompt reads it before building its runtime.
+/// The default action then still ends it. The fullscreen client handles
+/// both terminal events and signals inside the runtime instead.
 pub(crate) struct Interrupt {
     presses: BoxStream<'static, ()>,
     /// Set when Ctrl-C stopped a step: how long the runtime then waits for
@@ -184,6 +200,24 @@ impl Interrupt {
         Self {
             presses: presses.boxed(),
             grace: None,
+        }
+    }
+
+    /// Keep listening for both terminal input and signals while a live
+    /// opening is pending. Forward exit requests to its setup interrupt.
+    pub(crate) fn forwarded() -> (tokio::sync::mpsc::Sender<()>, Self) {
+        let (send, mut receive) = tokio::sync::mpsc::channel(2);
+        (
+            send,
+            Self::on(stream::poll_fn(move |cx| receive.poll_recv(cx))),
+        )
+    }
+
+    /// A forwarded interrupt has the same shutdown deadline as if this
+    /// listener had driven the setup directly.
+    pub(crate) fn finish_forwarding(&mut self, setup: &Self) {
+        if setup.grace.is_some() {
+            self.grace = setup.grace;
         }
     }
 
@@ -299,7 +333,15 @@ pub(crate) async fn blocking<T: Send + 'static>(
 
 fn build(builder: &mut Builder) -> io::Result<Runtime> {
     claim(&BUILT)?;
-    builder.enable_all().build()
+    let runtime = builder.enable_all().build()?;
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let _entered = runtime.enter();
+        // Tokio keeps its handler after the listener is dropped.
+        drop(signal(SignalKind::child())?);
+    }
+    Ok(runtime)
 }
 
 /// Records that a runtime exists, or fails if one already did.

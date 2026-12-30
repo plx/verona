@@ -314,6 +314,10 @@ impl Decoder {
 
 impl SseDecoder for Decoder {
     fn decode(&mut self, frame: &SseEvent) -> Result<Vec<ProviderEvent>, ProviderError> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "serde's error can quote the model's answer"
+        )]
         let chunk: Chunk = serde_json::from_str(&frame.data)
             .map_err(|_| self.broken("malformed Gemini stream frame"))?;
         if let Some(payload) = chunk.error {
@@ -357,6 +361,10 @@ impl SseDecoder for Decoder {
             events.push(ProviderEvent::Passthrough(RawEvent {
                 provider: GOOGLE_NAMESPACE.clone(),
                 event_type: Some(frame.event.clone()),
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "serde's error can quote the model's answer"
+                )]
                 data: serde_json::from_str(&frame.data)
                     .map_err(|_| self.broken("invalid Gemini event"))?,
             }));

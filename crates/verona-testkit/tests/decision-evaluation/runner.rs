@@ -4,11 +4,15 @@ use std::{
     fs::{self, OpenOptions},
     io::Write,
     process::{Command, Output},
+    time::Duration,
 };
 
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
-use verona_types::Blake3Digest;
+use verona_types::{
+    Blake3Digest,
+    time::{Clock as _, SystemClock},
+};
 
 struct Run(TempDir);
 
@@ -22,8 +26,9 @@ impl Run {
         Self(dir)
     }
 
-    fn invoke(&self, mode: &str, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_verona"))
+    fn command(&self, mode: &str, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_verona"));
+        command
             .current_dir(self.0.path())
             .args([
                 "decision-eval",
@@ -38,9 +43,12 @@ impl Run {
             .args(args)
             .env_remove("SUBQ_API_KEY")
             .env_remove("SUBQUADRATIC_API_TOKEN")
-            .env("VERONA_RECORD", "1")
-            .output()
-            .expect("execute Verona")
+            .env("VERONA_RECORD", "1");
+        command
+    }
+
+    fn invoke(&self, mode: &str, args: &[&str]) -> Output {
+        self.command(mode, args).output().expect("execute Verona")
     }
 
     fn ok(&self, mode: &str, args: &[&str]) -> Value {
@@ -433,6 +441,45 @@ fn live_limits_and_holdout_freeze_fail_closed_before_any_transport() {
         .unwrap();
     file.write_all(b"junk\n").unwrap();
     run.rejects("replay", &["--confirm", hash], "invalid evaluation record");
+}
+
+/// The ledger never repeats a finished job, so a run that can send nothing
+/// must stop before it records one (#1497).
+#[test]
+fn a_live_run_finishes_no_job_if_a_proxy_variable_cannot_be_read() {
+    let run = Run::new();
+    run.configure(|p| p["model"] = json!("subq-snap-1.3"));
+    let freeze = run.ok("freeze", &[]);
+    let stop = SystemClock.now().saturating_add(Duration::from_hours(1));
+    let stop = stop.as_unix_secs().to_string();
+    let args = [
+        "--confirm",
+        freeze["freeze"].as_str().unwrap(),
+        "--max-requests",
+        "2",
+        "--max-tokens",
+        "786432",
+        "--stop-unix",
+        &stop,
+    ];
+    // There is no key, so nothing can be sent even without the check.
+    let output = run
+        .command("live", &args)
+        .env(
+            "HTTPS_PROXY",
+            "socks9://user:synthetic-password@127.0.0.1:1",
+        )
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let shown = [output.stdout, output.stderr].concat();
+    let shown = String::from_utf8_lossy(&shown);
+    assert!(!shown.contains("synthetic"), "the output shows the value");
+    assert!(
+        shown.contains("cannot read a proxy address in `HTTPS_PROXY`"),
+        "{shown}"
+    );
+    assert_eq!(run.log(), "");
 }
 
 #[test]

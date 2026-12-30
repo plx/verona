@@ -4,9 +4,9 @@ use reqwest::StatusCode;
 use serde_json::Value;
 use verona_provider::{
     error::{ErrorDetail, ProviderError},
-    http::{HttpError, HttpStatusError},
+    http::{CredentialHeaderError, HttpError, HttpStatusError},
 };
-use verona_types::ProviderRequestId;
+use verona_types::{ProviderRequestId, error::ErrorChain};
 
 pub(super) fn invalid(reason: &'static str) -> ProviderError {
     ProviderError::InvalidRequest(ErrorDetail::new(reason))
@@ -14,6 +14,14 @@ pub(super) fn invalid(reason: &'static str) -> ProviderError {
 
 pub(super) fn auth() -> ProviderError {
     ProviderError::Auth(ErrorDetail::new("Gemini requires an API key"))
+}
+
+/// The key is blank or cannot be a header. Neither text holds the key.
+pub(super) fn unusable_key(error: &CredentialHeaderError) -> ProviderError {
+    ProviderError::Auth(ErrorDetail::new(format!(
+        "the Gemini API key is not a valid header value: {}",
+        ErrorChain::new(error)
+    )))
 }
 
 // Some failed requests return HTTP 200 and a terminal candidate. Keep

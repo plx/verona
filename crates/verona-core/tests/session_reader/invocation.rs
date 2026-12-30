@@ -21,7 +21,11 @@ use verona_types::MediaType;
 fn prepared_input_and_dispatch_evidence_stay_separate_across_restart() {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(ProjectStore::open(dir.path(), Arc::new(ModelIndexer)).unwrap());
-    let writer = Session::create(SessionEnv::new(store.clone(), store.objects().clone())).unwrap();
+    let writer = Session::create(SessionEnv::new(
+        Arc::<ProjectStore>::clone(&store),
+        Arc::<FsObjectStore>::clone(store.objects()),
+    ))
+    .unwrap();
     let db = store.session_path(&writer.id());
     let provider = Arc::new(ScriptedProvider::new(
         Script::new()
@@ -31,7 +35,7 @@ fn prepared_input_and_dispatch_evidence_stay_separate_across_restart() {
     let mut agent = AgentLoop::start(
         writer,
         LoopSetup {
-            adapter: provider.clone(),
+            adapter: Arc::<ScriptedProvider>::clone(&provider),
             credentials: Credentials::None,
             tools: Arc::new(ToolRegistry::new()),
             preamble: RequestPreamble::default(),
@@ -161,7 +165,7 @@ fn only_the_requested_body_and_recorded_map_are_required() {
     let (env, writer, id) = prepared_input(bytes, Some(b"[]"));
     let at = writer.head();
     let objects = Arc::new(MemoryObjectStore::new());
-    let restricted = SessionEnv::new(env.journal, objects.clone());
+    let restricted = SessionEnv::new(env.journal, Arc::<MemoryObjectStore>::clone(&objects));
     let reader = SessionReader::open(&restricted, writer.id()).unwrap();
     for invalid in [Seq::ZERO, at.next().unwrap()] {
         assert!(matches!(reader.invocation_at(id, invalid),

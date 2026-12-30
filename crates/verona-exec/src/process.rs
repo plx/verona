@@ -3,6 +3,8 @@
 //! [`run`] starts a command described by a [`CommandSpec`], captures its
 //! output with a byte cap, and returns a [`ProcessOutput`] once the command
 //! and everything it started are gone.
+//! [`run_piped`] uses the same tree owner for a bounded protocol. Any
+//! overflow interrupts the operation instead of returning truncated data.
 //!
 //! # Process tree
 //!
@@ -53,6 +55,9 @@ use verona_process::Leader;
 pub use verona_process::{ChildWrapper, CommandWrap};
 
 use crate::output::{self, CaptureMode, CapturedStreams, OutputLimit};
+
+mod piped;
+pub use piped::{PipeError, PipeLimits, PipeOutput, run_piped};
 
 /// How long capture keeps reading after the process tree has ended. Pipes
 /// normally close at once; this bounds the wait when a process that escaped
@@ -498,6 +503,10 @@ pub async fn run(
     // A process that left the tree could hold stdin open without reading
     // it, so the feeder is aborted however `run` ends, including when its
     // future is dropped.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "AbortOnDropHandle owns the feeder"
+    )]
     let stdin_task = match (&spec.stdin, child.stdin().take()) {
         (Stdin::Bytes(bytes), Some(pipe)) => Some(AbortOnDropHandle::new(tokio::spawn(
             feed_stdin(pipe, bytes.clone()),
@@ -505,6 +514,10 @@ pub async fn run(
         _ => None,
     };
     let (stop_capture, stop) = oneshot::channel();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "`run` awaits the pump, which also stops when `stop_capture` is dropped with `run`"
+    )]
     let mut capture = tokio::spawn(output::pump(
         child.stdout().take(),
         child.stderr().take(),
@@ -516,11 +529,12 @@ pub async fn run(
     let deadline = spec
         .timeout
         .and_then(|timeout| started.checked_add(timeout));
-    // Wait on the main process only. On Windows the job's own wait also
-    // waits for background processes, which are killed below instead.
+    // Wait for the main process only, and reap it after the rest of the tree
+    // has been killed. On Windows the job's own wait also waits for
+    // background processes, which are killed below instead.
     let outcome = tokio::select! {
-        status = verona_process::main_process(child.as_mut()).wait() => {
-            status.map_err(ProcessError::Wait)?;
+        exited = verona_process::main_process_exited(child.as_mut()) => {
+            exited.map_err(ProcessError::Wait)?;
             Outcome::Completed
         }
         () = until(deadline) => Outcome::TimedOut,
@@ -528,13 +542,14 @@ pub async fn run(
     };
 
     // Kill the rest of the tree, after the grace period on a timeout or a
-    // cancel. A tree that has already exited is not an error.
+    // cancel. A tree that has already exited is not an error, because its
+    // main process has not been reaped.
     let grace = match outcome {
         Outcome::Completed => Duration::ZERO,
         Outcome::TimedOut | Outcome::Cancelled => spec.kill_grace,
     };
     if let Err(error) = verona_process::terminate(child.as_mut(), grace).await {
-        verona_log::debug!("killing the process tree failed; it may have exited";
+        verona_log::debug!("killing the process tree failed";
             outcome, grace_ns = grace, error
         );
     }
@@ -547,6 +562,10 @@ pub async fn run(
         verona_log::debug!("output pipes still open after the process tree ended; stopping capture";
             outcome, timeout_ns = DRAIN_GRACE
         );
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the send fails only when the capture has just ended by itself"
+        )]
         let _ = stop_capture.send(());
         capture.await
     };
@@ -689,7 +708,7 @@ mod tests {
         let mut spec = CommandSpec::program("/usr/bin/env", Vec::<OsString>::new()).env_clear();
         for (_, names) in verona_credentials::resolve::DEFAULT_ENV_VARS {
             for name in *names {
-                spec = spec.env(name, "fixture-only");
+                spec = spec.env(name.as_str(), "fixture-only");
             }
         }
         let spec = spec
@@ -767,16 +786,25 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(clippy::disallowed_methods, reason = "the test awaits the command")]
     async fn cancel_with_a_channel() {
         let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
         let spec = CommandSpec::program("sleep", ["30"]);
         let task = tokio::spawn(async move {
             run(&spec, async {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a dropped sender cancels the command too"
+                )]
                 let _ = cancel_rx.await;
             })
             .await
         });
         tokio::time::sleep(Duration::from_millis(100)).await;
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the send fails only when the command has ended, which the assertion below catches"
+        )]
         let _ = cancel_tx.send(());
         let output = task.await.expect("join").expect("run");
         assert_eq!(output.outcome, Outcome::Cancelled);
@@ -807,6 +835,28 @@ mod tests {
         assert_eq!(stdout_text(&output), "done\n");
         // The background job holds stdout open; the run must not wait for it.
         assert!(output.duration < Duration::from_millis(900), "{output:?}");
+        assert_never_created(&marker, Duration::from_millis(1500)).await;
+    }
+
+    #[tokio::test]
+    async fn processes_that_are_just_starting_do_not_outlive_the_command() {
+        let dir = tempfile::tempdir().expect("create scratch dir");
+        let marker = dir.path().join("survived");
+        // The shell exits while each process of its background job starts the
+        // next one, 100 times. On macOS a single kill can miss the newest
+        // (#1430).
+        let spec = CommandSpec::shell(
+            r#"start() {
+                if [ $1 -lt 100 ]; then (start $(($1 + 1))); else sleep 1; touch "$MARKER"; fi
+            }
+            start 0 & echo done"#,
+        )
+        .env("MARKER", &marker);
+        for _ in 0..20 {
+            let output = run(&spec, pending()).await.expect("run");
+            assert!(output.success());
+            assert_eq!(stdout_text(&output), "done\n");
+        }
         assert_never_created(&marker, Duration::from_millis(1500)).await;
     }
 
@@ -854,7 +904,9 @@ mod tests {
             providers: [(
                 "custom".into(),
                 verona_credentials::resolve::ProviderCredentials {
-                    env: Some(vec!["VERONA_FIXTURE_ALIAS".into()]),
+                    env: Some(vec![verona_types::EnvVarName::from_static(
+                        "VERONA_FIXTURE_ALIAS",
+                    )]),
                     ..Default::default()
                 },
             )]

@@ -6,7 +6,10 @@
 //! configuration references the chosen resolution and its immutable trace.
 
 mod health;
+mod resumed;
+mod unserved;
 pub use health::{HealthChange, HealthFailure, ProviderCooldown};
+pub use unserved::Unserved;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -30,6 +33,7 @@ use verona_roles::resolve::{
     Resolver, ResolverInput,
 };
 use verona_roles::role::RoleDef;
+use verona_types::error::ErrorChain;
 use verona_types::{AdapterId, BilledTokens, ModelId, ProviderId, ReasoningEffort, RoleId};
 
 use crate::controls::{SessionSettings, SettingsError};
@@ -146,16 +150,56 @@ pub struct RoleCandidates {
     pub fallbacks: Vec<Resolution>,
 }
 
+/// Why the host could not register a provider.
+#[derive(Debug, Clone)]
+struct Unusable {
+    /// The whole reason, for the host and for the recorded traces.
+    reason: String,
+    /// The reason as a client gets it, without a path.
+    client: String,
+}
+
 /// The available transports and the catalog used to resolve roles for an agent.
 /// Register providers whose credentials are available. A local provider that
 /// needs no credentials may be registered with [`Credentials::None`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RoleProviders {
     providers: BTreeMap<ProviderId, (RoleProvider, health::Health)>,
     oauth: BTreeMap<ProviderId, verona_credentials::oauth::OAuthAccount>,
     bindings: BTreeMap<ProviderId, CatalogBinding>,
+    /// Why the host could not register a provider. Never has a registered one.
+    unavailable: BTreeMap<ProviderId, Unusable>,
+    /// See [`Self::advise_unavailable`].
+    advice: Option<String>,
+    /// Which cooldowns the session that uses this copy may cut short.
+    resumed: resumed::Resumed,
     /// Replace it through [`Self::set_catalog`], which keeps bound adapters in step.
     pub(crate) catalog: Arc<Catalog>,
+}
+
+// Summarize the catalog, whose own `Debug` lists every model (#975).
+impl std::fmt::Debug for RoleProviders {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            providers,
+            oauth,
+            bindings,
+            unavailable,
+            advice,
+            resumed,
+            catalog,
+        } = self;
+        f.debug_struct("RoleProviders")
+            .field("providers", providers)
+            .field("oauth", oauth)
+            .field("bindings", bindings)
+            .field("unavailable", unavailable)
+            .field("advice", advice)
+            .field("resumed", resumed)
+            .field("catalog_models", &catalog.len())
+            .field("catalog_snapshot_date", &catalog.snapshot_date())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Rebuilds an adapter for a model catalog. See [`RoleProviders::bind_catalog`].
@@ -176,6 +220,9 @@ impl RoleProviders {
             providers: BTreeMap::new(),
             oauth: BTreeMap::new(),
             bindings: BTreeMap::new(),
+            unavailable: BTreeMap::new(),
+            advice: None,
+            resumed: resumed::Resumed::default(),
             catalog: Arc::new(catalog),
         }
     }
@@ -237,6 +284,7 @@ impl RoleProviders {
         let id = id.into();
         self.oauth.remove(&id);
         self.bindings.remove(&id);
+        self.unavailable.remove(&id);
         self.providers
             .insert(
                 id,
@@ -269,6 +317,69 @@ impl RoleProviders {
         }
     }
 
+    /// Says why `id` cannot be called, such as a missing key, and removes any
+    /// registration for it.
+    ///
+    /// The errors of role resolution give the reason to the client, and each
+    /// resolution that skips the provider records it in the session. It can
+    /// name an environment variable or another credential source. Leave out
+    /// the value of a credential, a header or URL that can hold one, and a
+    /// path. For an error that can name a path, use
+    /// [`set_no_key`](Self::set_no_key).
+    pub fn set_unavailable(&mut self, id: impl Into<ProviderId>, reason: impl Into<String>) {
+        let reason = reason.into();
+        let client = reason.clone();
+        self.set_unusable(id.into(), Unusable { reason, client });
+    }
+
+    /// Says that `id` cannot be called because `error` left it without a key,
+    /// as [`set_unavailable`](Self::set_unavailable) does. The host and the
+    /// recorded traces get the whole error. A client gets it
+    /// [without paths](CredentialError::without_paths).
+    pub fn set_no_key(&mut self, id: impl Into<ProviderId>, error: &CredentialError) {
+        // These messages name the credential's source, never its value.
+        let reason = ErrorChain::new(error).to_string();
+        let client = error.without_paths();
+        self.set_unusable(id.into(), Unusable { reason, client });
+    }
+
+    fn set_unusable(&mut self, id: ProviderId, why: Unusable) {
+        self.providers.remove(&id);
+        self.oauth.remove(&id);
+        self.bindings.remove(&id);
+        self.unavailable.insert(id, why);
+    }
+
+    /// A copy whose reasons for unavailable providers are the ones that a
+    /// client gets. Resolve a role with it if a client reads the error. The
+    /// engine needs the original, because a session records the whole reason.
+    #[must_use]
+    pub fn with_client_reasons(&self) -> Self {
+        let mut copy = self.clone();
+        for why in copy.unavailable.values_mut() {
+            why.reason.clone_from(&why.client);
+        }
+        copy
+    }
+
+    /// The whole reason given to [`set_unavailable`](Self::set_unavailable) or
+    /// [`set_no_key`](Self::set_no_key), unless the provider was registered
+    /// since.
+    #[must_use]
+    pub fn unavailable(&self, provider: &ProviderId) -> Option<&str> {
+        self.unavailable
+            .get(provider)
+            .map(|why| why.reason.as_str())
+    }
+
+    /// Ends the error that a client gets for an
+    /// [unavailable](Self::set_unavailable) provider with `advice`. The engine
+    /// keeps the providers that it was built with, so a host that runs on can
+    /// say here how it takes up a new key. Recorded traces leave this out.
+    pub fn advise_unavailable(&mut self, advice: impl Into<String>) {
+        self.advice = Some(advice.into());
+    }
+
     pub(crate) fn oauth_account(
         &self,
         provider: &ProviderId,
@@ -278,7 +389,8 @@ impl RoleProviders {
 
     /// Registers a keyed adapter if its provider has a usable credential
     /// from the configured resolver. A missing key removes any old registration
-    /// for that id and returns `false`.
+    /// for that id and returns `false`. Either failure becomes the reason that
+    /// the provider is [unavailable](Self::set_no_key).
     ///
     /// # Errors
     ///
@@ -295,17 +407,12 @@ impl RoleProviders {
                 self.register_resolved(id, adapter, key);
                 Ok(true)
             }
-            Err(CredentialError::NotFound { .. }) => {
-                self.providers.remove(&id);
-                self.oauth.remove(&id);
-                self.bindings.remove(&id);
-                Ok(false)
-            }
             Err(error) => {
-                self.providers.remove(&id);
-                self.oauth.remove(&id);
-                self.bindings.remove(&id);
-                Err(error)
+                self.set_no_key(id, &error);
+                match error {
+                    CredentialError::NotFound { .. } => Ok(false),
+                    error => Err(error),
+                }
             }
         }
     }
@@ -316,7 +423,9 @@ impl RoleProviders {
         self.providers.get(provider).map(|(transport, _)| transport)
     }
 
-    pub(crate) fn restore_health(&self, session: &Session) -> Result<(), SettingsError> {
+    /// Restores the cooldowns that `session` recorded. If it has run before, it
+    /// may [cut some of them short](resumed).
+    pub(crate) fn restore_health(&mut self, session: &Session) -> Result<(), SettingsError> {
         #[derive(Deserialize)]
         struct Diagnostic {
             provider_health: Option<HealthChange>,
@@ -350,6 +459,9 @@ impl RoleProviders {
                 }
             }
         }
+        if session.epoch().is_some() {
+            self.resumed = resumed::Resumed::at(session.env().clock.now());
+        }
         Ok(())
     }
 
@@ -359,12 +471,14 @@ impl RoleProviders {
         }
     }
 
+    /// The recovery to record if a call to `provider` that starts `now`
+    /// succeeds. `None` if the provider has no failure to recover from.
     pub(crate) fn recovery(&self, provider: &ProviderId, now: Timestamp) -> Option<HealthChange> {
         self.providers
             .get(provider)?
             .1
             .last_outage()
-            .filter(|outage| now >= outage.retry_at)
+            .filter(|outage| now >= outage.retry_at || self.may_cut(outage, now))
             .map(HealthChange::Recovered)
     }
 
@@ -391,7 +505,18 @@ impl RoleProviders {
     ) -> Result<RoleCandidates, RoleError> {
         let input = resolver_input(settings)?;
         let mut available = self.remaining_at(now);
-        let primary = Resolver::new(&input, &available, self).resolve(role)?;
+        let primary = match Resolver::new(&input, &available, self).resolve(role) {
+            Ok(primary) => primary,
+            Err(error) => {
+                // No other provider follows this one. If the call fails, the
+                // person gets its error.
+                let fallbacks = Vec::new();
+                return match available.cut_short(&input, role, now, &error) {
+                    Some(primary) => Ok(RoleCandidates { primary, fallbacks }),
+                    None => Err(error.into()),
+                };
+            }
+        };
         available.selected.insert(primary.provider.clone());
         let mut fallbacks = Vec::new();
         while available.selected.len() < self.providers.len() {
@@ -410,7 +535,7 @@ impl RoleProviders {
             .iter()
             .filter_map(|(id, (_, health))| {
                 let outage = health.last_outage()?;
-                (now < outage.retry_at).then(|| (id.clone(), outage.reason()))
+                (now < outage.retry_at).then(|| (id.clone(), outage))
             })
             .collect();
         RemainingProviders {
@@ -424,7 +549,7 @@ impl RoleProviders {
 pub(crate) struct RemainingProviders<'a> {
     registry: &'a RoleProviders,
     selected: BTreeSet<ProviderId>,
-    unhealthy: BTreeMap<ProviderId, String>,
+    unhealthy: BTreeMap<ProviderId, ProviderCooldown>,
 }
 
 impl ProviderAvailability for RemainingProviders<'_> {
@@ -433,17 +558,36 @@ impl ProviderAvailability for RemainingProviders<'_> {
             Availability::Unavailable {
                 reason: "selected earlier in the fallback order".into(),
             }
-        } else if let Some(reason) = self.unhealthy.get(provider) {
+        } else if let Some(outage) = self.unhealthy.get(provider) {
             Availability::Unavailable {
-                reason: reason.clone(),
+                reason: outage.reason(),
             }
         } else if self.registry.get(provider).is_some() {
             Availability::Available
         } else {
             Availability::Unavailable {
-                reason: "no callable transport and credentials registered".into(),
+                reason: self
+                    .registry
+                    .unavailable(provider)
+                    .unwrap_or("no callable transport and credentials registered")
+                    .into(),
             }
         }
+    }
+}
+
+/// See [`ModelCatalog::model_id`].
+fn model_id(catalog: &Catalog, provider: &ProviderId, name: &ModelId) -> Option<ModelId> {
+    catalog.get(provider, name).map(|found| found.id.clone())
+}
+
+/// Replaces the name that a client or a parent session chose a model by with
+/// the model's id, before a session records it. Another session can look the
+/// choice up in a later catalog, where an alias can be another model's (#1490).
+/// A name that `catalog` does not know stays, because it can still be an id.
+pub(crate) fn use_model_id(catalog: &Catalog, provider: &ProviderId, name: &mut ModelId) {
+    if let Some(id) = model_id(catalog, provider, name) {
+        *name = id;
     }
 }
 
@@ -457,6 +601,10 @@ impl ModelCatalog for RoleProviders {
             vision: found.modalities.accepts(&Modality::Image),
             context_window: Some(found.context_window),
         })
+    }
+
+    fn model_id(&self, provider: &ProviderId, model: &ModelId) -> Option<ModelId> {
+        model_id(&self.catalog, provider, model)
     }
 
     fn data_retention(&self, provider: &ProviderId, model: &ModelId) -> Option<Duration> {
@@ -537,6 +685,10 @@ pub(crate) fn model_config(
                 // The request cap is wider, but the Anthropic and OpenAI APIs
                 // take 32 bits, so a larger value is refused here, as a
                 // configuration error, rather than when a request lowers.
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "the conversion error says only that the number does not fit, which the message says with the limit"
+                )]
                 let max = u32::try_from(*max)
                     .map_err(|_| invalid("expected a nonnegative 32-bit integer"))?;
                 model.output.max_output_tokens = Some(BilledTokens::new(max.into()));
@@ -594,7 +746,7 @@ mod tests {
     use verona_protocol::command::{Control, Effort as ClientEffort};
     use verona_protocol::event::{ClientEvent, Durable, Ephemeral, ErrorKind};
     use verona_provider::adapter::AdapterInfo;
-    use verona_roles::resolve::Trace;
+    use verona_roles::resolve::{SkipReason, Trace};
     use verona_store::journal::SqliteJournal;
     use verona_store::objects::MemoryObjectStore;
     use verona_testkit::scripted::{Script, ScriptedProvider, Turn};
@@ -606,6 +758,54 @@ mod tests {
     use crate::r#loop::{AgentLoop, LoopConfig, LoopError, LoopSetup};
     use crate::prepare::{FrozenModelConfig, RequestPreamble};
     use crate::session::SessionEnv;
+
+    #[test]
+    fn debug_output_summarizes_the_catalogs() {
+        use verona_provider_anthropic::client::AnthropicClient;
+        use verona_provider_openai::client::OpenAiClient;
+        use verona_types::secret::Secret;
+
+        const KEY: &str = "fixture-key-never-printed";
+        let catalog = verona_catalog::snapshot::bundled().expect("bundled catalog");
+        let mut providers = RoleProviders::new(catalog.clone());
+        providers.register(
+            "alpha",
+            Arc::new(AnthropicClient::new().expect("client builds")),
+            Credentials::ApiKey(Secret::new(KEY)),
+        );
+        providers.register(
+            "beta",
+            Arc::new(OpenAiClient::new().expect("client builds")),
+            Credentials::BearerToken(Secret::new(KEY)),
+        );
+        providers.bind_catalog("beta", |catalog| {
+            Arc::new(
+                OpenAiClient::new()
+                    .expect("client builds")
+                    .with_catalog(catalog),
+            )
+        });
+        let debug = format!("{providers:?}");
+        // The registry's own catalog, and the one each client holds.
+        for shown in [
+            format!("catalog_models: {}", catalog.len()),
+            format!("catalog_snapshot_date: {:?}", catalog.snapshot_date()),
+        ] {
+            assert_eq!(debug.matches(&shown).count(), 3, "{shown} in {debug}");
+        }
+        for shown in [
+            "AnthropicClient {",
+            "OpenAiClient {",
+            "oauth: {}",
+            r#"bindings: {ProviderId("beta"): CatalogBinding}"#,
+        ] {
+            assert!(debug.contains(shown), "no {shown} in {debug}");
+        }
+        for model in catalog.models() {
+            assert!(!debug.contains(model.id.as_str()), "{} is listed", model.id);
+        }
+        assert!(!debug.contains(KEY));
+    }
 
     #[test]
     fn a_role_output_cap_must_fit_the_32_bit_api_fields() {
@@ -679,15 +879,23 @@ mod tests {
         let alpha = scripted("adapter-a");
         let beta = scripted("adapter-b");
         let mut providers = RoleProviders::new(Catalog::default());
-        providers.register("alpha", alpha.clone(), Credentials::None);
-        providers.register("beta", beta.clone(), Credentials::None);
+        providers.register(
+            "alpha",
+            Arc::<ScriptedProvider>::clone(&alpha),
+            Credentials::None,
+        );
+        providers.register(
+            "beta",
+            Arc::<ScriptedProvider>::clone(&beta),
+            Credentials::None,
+        );
         let session = Session::create(SessionEnv::new(
             Arc::new(SqliteJournal::open_in_memory().expect("journal")),
             Arc::new(MemoryObjectStore::new()),
         ))
         .expect("session");
         let setup = LoopSetup {
-            adapter: alpha.clone(),
+            adapter: Arc::<ScriptedProvider>::clone(&alpha),
             credentials: Credentials::None,
             preamble: RequestPreamble::default(),
             tools: Arc::new(ToolRegistry::new()),
@@ -795,9 +1003,11 @@ mod tests {
                     .dialect(dialect)
                     .turn(Turn::new().text("done")),
             ));
-            h.agent
-                .providers
-                .register("beta", adapter.clone(), Credentials::None);
+            h.agent.providers.register(
+                "beta",
+                Arc::<ScriptedProvider>::clone(&adapter),
+                Credentials::None,
+            );
             invoke(&mut h.agent).await;
             let request = &adapter.canonical_requests()[0];
             let ttls: Vec<_> = request
@@ -821,13 +1031,17 @@ mod tests {
         };
         let available = CredentialResolver::with_env(
             config.clone(),
-            BTreeMap::from([((*name).to_owned(), "test-only".to_owned())]),
+            BTreeMap::from([(name.to_string(), "test-only".to_owned())]),
             None,
         );
         let missing = CredentialResolver::with_env(config, BTreeMap::new(), None);
         assert!(
             providers
-                .register_api_key("anthropic", adapter.clone(), &available)
+                .register_api_key(
+                    "anthropic",
+                    Arc::<ScriptedProvider>::clone(&adapter),
+                    &available
+                )
                 .expect("available")
         );
         assert!(
@@ -838,7 +1052,121 @@ mod tests {
                 .register_api_key("anthropic", adapter, &missing)
                 .expect("unavailable")
         );
-        assert!(providers.get(&"anthropic".into()).is_none());
+        let id = ProviderId::from("anthropic");
+        assert!(providers.get(&id).is_none());
+        let reason = providers.unavailable(&id).expect("a reason");
+        assert!(reason.contains("no credentials for provider `anthropic`"));
+        let settings = resolver_settings(&["anthropic"]);
+        let error = providers
+            .candidates(&settings, &"main".into())
+            .expect_err("no provider is registered");
+        let RoleError::Resolve(error) = error else {
+            panic!("{error}")
+        };
+        assert!(error.trace().to_string().contains(reason));
+        providers.register(id.clone(), scripted("anthropic"), Credentials::None);
+        assert_eq!(providers.unavailable(&id), None);
+    }
+
+    fn resolver_settings(order: &[&str]) -> SessionSettings {
+        let mut settings = SessionSettings::default();
+        settings.ambient = configured(order).values().clone();
+        settings
+    }
+
+    /// The reason that the resolver gave for skipping `alpha`.
+    fn why_alpha(trace: &Trace) -> &SkipReason {
+        let mut skipped = trace.skipped();
+        let (_, provider, reason) = skipped.next().expect("a skipped provider");
+        assert_eq!(provider.as_str(), "alpha");
+        assert_eq!(skipped.next(), None);
+        reason
+    }
+
+    #[tokio::test]
+    async fn a_recorded_trace_gives_the_reason_of_the_host_without_its_advice() {
+        let mut h = harness(&configured(&["alpha", "beta"]));
+        let providers = &mut h.agent.providers;
+        providers.set_unavailable("alpha", "checked environment variable ALPHA_KEY");
+        providers.advise_unavailable("restart the host");
+        let invocation = invoke(&mut h.agent).await;
+        let record = recorded(h.agent.session(), invocation);
+        assert_eq!(record.provider.as_str(), "beta");
+        let trace: Trace = read_object(h.agent.session(), record.trace_ref).expect("trace");
+        assert_eq!(
+            why_alpha(&trace),
+            &SkipReason::Unavailable {
+                detail: "checked environment variable ALPHA_KEY".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_trace_recorded_before_the_host_gave_reasons_still_reads() {
+        let recorded = concat!(
+            r#"[{"step":"role","role":"main","kind":"llm","requirements":{"tools":false,"vision":false,"reasoning":false},"providers":["alpha","beta"],"priority":"global"},"#,
+            r#"{"step":"skip","role":"main","provider":"alpha","reason":{"reason":"unavailable","detail":"no callable transport and credentials registered"}},"#,
+            r#"{"step":"select","role":"main","provider":"beta","model":"two","source":"role","known_model":false}]"#,
+        );
+        let trace: Trace = serde_json::from_str(recorded).expect("trace");
+        assert_eq!(
+            why_alpha(&trace).to_string(),
+            "unavailable (no callable transport and credentials registered)"
+        );
+        assert_eq!(serde_json::to_string(&trace).expect("JSON"), recorded);
+    }
+
+    #[tokio::test]
+    async fn the_client_learns_why_each_provider_was_skipped_and_what_to_do_about_a_key() {
+        // Without a model for the role, a key for `gamma` would not help.
+        let config = configured(&["alpha", "gamma", "beta"]);
+        for (registered, expected) in [
+            (
+                false,
+                "no provider can serve role `main` or its fallbacks: alpha: unavailable \
+                 (checked ALPHA_KEY); gamma: no preference for this role; beta: unavailable \
+                 (no callable transport and credentials registered); restart the host",
+            ),
+            // No provider lacks a key that would help.
+            (
+                true,
+                "no provider can serve role `main` or its fallbacks: alpha: one is not in the \
+                 catalog, so requirements cannot be checked; gamma: no preference for this \
+                 role; beta: unavailable (no callable transport and credentials registered)",
+            ),
+        ] {
+            let config = Loader::new()
+                .defaults(config.values().clone())
+                .flag(format!("roles.main.requirements={{tools={registered}}}"))
+                .load()
+                .expect("config");
+            let mut h = harness(&config);
+            let mut events = h.agent.subscribe();
+            let providers = &mut h.agent.providers;
+            providers.providers.remove(&ProviderId::from("beta"));
+            if !registered {
+                providers.set_unavailable("alpha", "checked ALPHA_KEY");
+            }
+            providers.set_unavailable("gamma", "checked GAMMA_KEY");
+            providers.advise_unavailable("restart the host");
+            h.agent
+                .submit(&Item::text(Role::User, "go"))
+                .expect("submit");
+            assert!(matches!(
+                h.agent.run().await,
+                Err(LoopError::Role(RoleError::Resolve(
+                    ResolveError::Unresolved { .. }
+                )))
+            ));
+            let ClientEvent::Ephemeral(event) = events.try_recv().expect("error") else {
+                panic!("not an error")
+            };
+            let Ephemeral::Error { error } = &event.event else {
+                panic!("{event:?}")
+            };
+            assert_eq!(error.kind, ErrorKind::RoleResolution);
+            assert_eq!(error.message, expected);
+        }
     }
 
     #[tokio::test]
@@ -860,7 +1188,7 @@ mod tests {
         let id = ProviderId::from("alpha");
         run.agent.providers.register_resolved(
             id.clone(),
-            run.alpha.clone(),
+            Arc::<ScriptedProvider>::clone(&run.alpha),
             ResolvedKey {
                 key: Secret::new("synthetic-stale-token"),
                 source: KeySource::OAuth(account.clone()),
@@ -888,9 +1216,11 @@ mod tests {
         ));
         assert_eq!(run.alpha.remaining(), 4);
 
-        run.agent
-            .providers
-            .register(id.clone(), run.alpha.clone(), Credentials::None);
+        run.agent.providers.register(
+            id.clone(),
+            Arc::<ScriptedProvider>::clone(&run.alpha),
+            Credentials::None,
+        );
         assert_eq!(run.agent.providers.oauth_account(&id), None);
         invoke(&mut run.agent).await;
         assert_eq!(run.alpha.requests().len(), 1);

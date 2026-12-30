@@ -1,5 +1,5 @@
 //! Named child-agent profiles with a prompt, tool allow-list and model role (#209),
-//! and the validated agent name (#775).
+//! the validated agent name (#775) and the tools that a profile denies (#1328).
 
 use crate::command::{self, definition_name, frontmatter, is_name};
 use serde::{Deserialize, Serialize};
@@ -24,16 +24,37 @@ pub struct ModelPin {
     pub model: ModelId,
 }
 
+/// The model that an agent definition selects for its role (#1371).
+///
+/// A native file can only pin a model.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(from = "ModelPin")]
+pub enum AgentModel {
+    /// This model, whatever the session that starts the agent runs on.
+    Pin(ModelPin),
+    /// The model of the session that starts the agent, which is known only
+    /// then.
+    Parent,
+}
+
+impl From<ModelPin> for AgentModel {
+    fn from(pin: ModelPin) -> Self {
+        Self::Pin(pin)
+    }
+}
+
 /// Text that is not an [`AgentName`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-#[error("use an agent name that is not empty and has no '/', '\\' or whitespace")]
+#[error(
+    "use an agent name that is not empty and has no '/', '\\', whitespace or control characters"
+)]
 pub struct AgentNameError;
 
 verona_types::validated_string! {
-    /// The name that selects an agent profile: not empty, and no `/`, `\` or
-    /// whitespace. A native profile is named by its file's stem, and a
-    /// Claude-compatible profile by its declared name, which also has to be
-    /// lowercase letters, digits and hyphens.
+    /// The name that selects an agent profile: not empty, and no `/`, `\`,
+    /// whitespace or control characters. A native profile is named by its
+    /// file's stem, and a Claude-compatible profile by its declared name, which
+    /// also has to be lowercase letters, digits and hyphens.
     ///
     /// ```
     /// use verona_commands::agent::AgentName;
@@ -57,7 +78,7 @@ const fn inherit() -> bool {
 }
 
 /// Agent profile metadata from YAML frontmatter.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Metadata {
     /// Human-readable purpose shown in a list of agents.
@@ -65,8 +86,9 @@ pub struct Metadata {
     /// Requested role. Defaults to `child`.
     #[serde(default = "child_role")]
     pub role: RoleId,
-    /// Optional model pin for the requested role.
-    pub model: Option<ModelPin>,
+    /// Optional model for the requested role. Without one, the role's
+    /// preferences choose.
+    pub model: Option<AgentModel>,
     /// Allow inheritance of the parent's per-role pins. Defaults to true.
     #[serde(default = "inherit")]
     pub inherit_overrides: bool,
@@ -82,6 +104,11 @@ pub struct Agent {
     pub name: AgentName,
     /// Parsed metadata and role policy.
     pub metadata: Metadata,
+    /// The tools that a deny-list names. `metadata.tools` already leaves them
+    /// out. A host that adds a tool to that list, as the engine does with
+    /// `tool_search`, must not add one of these (#1328). A native profile has
+    /// no deny-list.
+    pub denied_tools: BTreeSet<String>,
     /// Original Markdown body following the closing delimiter.
     pub prompt: String,
     /// Identity of the complete source file used to create this profile.
@@ -122,7 +149,7 @@ impl Agent {
                 return Err(AgentError::Empty(field));
             }
         }
-        if let Some(pin) = &metadata.model
+        if let Some(AgentModel::Pin(pin)) = &metadata.model
             && (pin.provider.as_str().trim().is_empty() || pin.model.as_str().trim().is_empty())
         {
             return Err(AgentError::Empty("model pin"));
@@ -139,6 +166,7 @@ impl Agent {
             reference: command::definition_ref(format!("agents/{name}.md"), source)?,
             name,
             metadata,
+            denied_tools: BTreeSet::new(),
             prompt: prompt.to_owned(),
         })
     }
@@ -153,7 +181,10 @@ impl Agent {
     }
 
     /// Resolves the selected role using Verona's normal role resolver with
-    /// the agent's inheritance choice and optional pin. No provider call is made.
+    /// the agent's inheritance choice and optional model. No provider call is made.
+    ///
+    /// `parent` and `parent_model` are the settings and the model of the
+    /// session that starts the agent.
     ///
     /// # Errors
     ///
@@ -161,6 +192,7 @@ impl Agent {
     pub fn resolve(
         &self,
         parent: &ResolverInput,
+        parent_model: &ModelPin,
         available: &dyn ProviderAvailability,
         catalog: &dyn ModelCatalog,
     ) -> Result<Resolution, ResolveError> {
@@ -168,7 +200,11 @@ impl Agent {
         if !self.metadata.inherit_overrides {
             input.overrides.clear();
         }
-        if let Some(pin) = &self.metadata.model {
+        let pin = self.metadata.model.as_ref().map(|model| match model {
+            AgentModel::Pin(pin) => pin,
+            AgentModel::Parent => parent_model,
+        });
+        if let Some(pin) = pin {
             input.overrides.insert(
                 self.metadata.role.clone(),
                 SessionOverride::new(pin.provider.clone(), pin.model.clone()),

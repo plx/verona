@@ -72,6 +72,10 @@ impl ByteSize {
     pub const fn from_kib(kib: u64) -> Self {
         match kib.checked_mul(KIB) {
             Some(bytes) => Self(bytes),
+            #[expect(
+                clippy::panic,
+                reason = "a const function can refuse a value in no other way, and in a const item this is a compile error"
+            )]
             None => panic!("the byte size overflows u64"),
         }
     }
@@ -86,6 +90,10 @@ impl ByteSize {
     pub const fn from_mib(mib: u64) -> Self {
         match mib.checked_mul(MIB) {
             Some(bytes) => Self(bytes),
+            #[expect(
+                clippy::panic,
+                reason = "a const function can refuse a value in no other way, and in a const item this is a compile error"
+            )]
             None => panic!("the byte size overflows u64"),
         }
     }
@@ -247,12 +255,14 @@ mod tests {
     #[test]
     #[should_panic(expected = "the byte size overflows u64")]
     fn a_kib_count_that_overflows_panics() {
+        #[expect(clippy::let_underscore_must_use, reason = "the call panics")]
         let _ = ByteSize::from_kib(u64::MAX / 1024 + 1);
     }
 
     #[test]
     #[should_panic(expected = "the byte size overflows u64")]
     fn a_mib_count_that_overflows_panics() {
+        #[expect(clippy::let_underscore_must_use, reason = "the call panics")]
         let _ = ByteSize::from_mib(u64::MAX / (1024 * 1024) + 1);
     }
 

@@ -6,21 +6,28 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
 
 ## Terms
 
-- **Server name**: the key of a server declaration, a `String`. It is the
-  `{server}` in `mcp__{server}__{name}`. `Servers::discover`
-  (`crates/verona-mcp/src/config.rs`) checks it with `validate_namespace`
-  before any launch. #767 adds a validated `ToolNamespace`.
+- A **server name** is the key of a declaration and the `{server}` in
+  `mcp__{server}__{name}`. `Servers::discover`
+  (`crates/verona-mcp/src/config.rs`) constructs a `ToolNamespace`
+  before any launch.
 - **Declaration and discovery**: `Servers::discover` merges declarations,
   later ones winning: the Claude state file's `mcpServers`, the project's
   `.mcp.json` (only in a trusted workspace), then `[mcp.servers.<name>]` from
   the execution settings. `enabled = false` or `disabled = true` turns a
   server off. A non-boolean flag is an error. Native settings that change
-  only flags or filters keep the imported transport. `env` keys are not
-  checked. #769 adds `EnvVarName`.
+  only flags or filters keep the imported transport. If nothing declares the
+  server, they start nothing and are an *unmatched entry*, an `UnmatchedEntry`
+  in the inspection. An `env`
+  key is an `EnvVarName`, and an invalid one rejects the declaration, as a NUL
+  byte in an `env` value does.
 - **Server inspection** through `Servers::inspect` returns an `Inspection` with
   one `InspectedServer` per name and the manifest diagnostics. Each record
   identifies the transport's `ServerSource`, checkout approval and effective
-  enablement or error. `verona doctor` uses this view without connecting.
+  enablement or `InvalidServer`, the error that discovery returns. That names
+  the invalid key and where it is written, a `DeclaredAt`. A *pending error*,
+  in `Inspection::pending_errors`, is the one that the approval of the checkout
+  would bring for a server in use. `verona doctor` uses this view without
+  connecting.
 - **Tool filter**: `enabled_tools` and `disabled_tools` in a declaration,
   matched against the server's own tool names.
 - **Endpoint**: `Endpoint` (`crates/verona-mcp/src/lib.rs`): `Stdio`, a
