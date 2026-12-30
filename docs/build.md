@@ -121,3 +121,34 @@ Release archives still come from cargo-dist. In Bazel's build, third-party
 crates also have the features that only Verona's tests ask for, such as
 `tokio/test-util`, because `rules_rs` has no way to leave `[dev-dependencies]`
 out of its resolution.
+
+## In CI
+
+[The workflow](../.github/workflows/ci.yml) has four jobs:
+
+| Job | What it does |
+| --- | --- |
+| Bazel, on Linux and macOS | `bazel test --config=lint` on the chosen targets. Linux adds the Docker and micro-VM guests and, for a pull request, the comparisons with its base. |
+| Older and nightly Rust | `just msrv` and `just compile-fail` |
+| Cargo checks | `just cargo-checks`, when a manifest, `clippy.toml` or `verona-log` changes |
+| Repository | File hygiene, spelling, workflow lints and the dependency audit |
+
+**Choosing targets.** On a pull request, [bazel-diff](https://github.com/Tinder/bazel-diff)
+hashes the target graph of the change and of its base, and only targets whose
+hash differs are built and tested. A change to `.bazelrc`, to the workflow or
+to `bazel/ci` runs everything, and so does any failure to compare. A push to
+main and a merge group always name every target. To see what a change selects:
+
+```sh
+BASE=origin/main bash bazel/ci/select.sh targets.txt
+```
+
+**Caching.** Each push to main saves Bazel's disk cache in GitHub's cache,
+without the entries that the run did not use. Every other run restores the
+newest one and saves nothing, so a pull request cannot change what another
+run reads. A target whose inputs match an entry is not built, and a test that
+passed on them is not run again.
+
+A cached pass tries no new Proptest cases and does not notice a new version of
+Docker, the kernel or another host program. So once a week, a scheduled run
+of main repeats every test.

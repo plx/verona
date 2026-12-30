@@ -9,6 +9,10 @@ on:
   # it, so two changes that pass alone cannot break main together. GitHub
   # starts these runs only for the merge_group event.
   merge_group:
+  # Run every test again, cached or not: new Proptest cases, the runner's
+  # current Docker and kernel, and new advisories.
+  schedule:
+    - cron: '37 5 * * 1'
   workflow_dispatch:
     inputs:
       base:
@@ -26,6 +30,7 @@ env:
   # Main runs every target and saves what it used. Other runs only read, so a
   # pull request cannot change what another one restores.
   SAVE: ${{ github.event_name == 'push' }}
+  AGAIN: ${{ github.event_name == 'schedule' && '--nocache_test_results' || '' }}
 
 jobs:
   # Builds, tests, lints and documents every target. docs/build.md maps each
@@ -57,12 +62,12 @@ jobs:
       - name: Build, test, lint and document
         id: test
         if: steps.select.outputs.mode != 'none'
-        run: bazel test --config=lint --target_pattern_file="$RUNNER_TEMP/targets.txt"
+        run: bazel test $AGAIN --config=lint --target_pattern_file="$RUNNER_TEMP/targets.txt"
       # Both need the host: a Docker daemon and /dev/kvm. A cached pass is
       # kept until the tools, the tests or the guest image change.
       - name: Test the file and shell tools in Docker
         if: runner.os == 'Linux'
-        run: bazel test --config=docker //crates/verona-tools-fs:docker_test
+        run: bazel test $AGAIN --config=docker //crates/verona-tools-fs:docker_test
       - name: Test the file and shell tools in a micro-VM
         if: runner.os == 'Linux'
         run: |
@@ -71,7 +76,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           sudo udevadm settle
-          bazel test --config=kvm //crates/verona-tools-fs:microsandbox_test
+          bazel test $AGAIN --config=kvm //crates/verona-tools-fs:microsandbox_test
       - name: Compare conventions findings and copies across crates with the base
         if: runner.os == 'Linux' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
         run: |
