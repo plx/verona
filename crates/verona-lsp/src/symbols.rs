@@ -505,8 +505,8 @@ mod tests {
             "command": program,
             "args": [
                 "-c",
-                r#"exec python3 "$1" --exit=textDocument/didOpen"#,
-                "sh",
+                r#"exec "$0" "$1" --exit=textDocument/didOpen"#,
+                verona_testkit::checkout::python(),
                 verona_testkit::package_path!("tests/symbols.py"),
             ],
             "languages": {"example": ["sym"]},

@@ -376,6 +376,7 @@ async fn pinned_official_editor() {
         command
             .arg(verona_testkit::binary_path!("verona"))
             .arg(mcp_fixture())
+            .arg(verona_testkit::checkout::python())
             .output(),
     )
     .await

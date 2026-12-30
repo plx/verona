@@ -64,11 +64,12 @@ async fn configure(f: &Fixture, url: &str, allowed: &[&str]) {
         format!(
             r"
 [mcp.servers.notes]
-command='python3'
+command={}
 args=['{}','large']
 disabled_tools=['filtered']
 {rules}
 ",
+            json!(python()),
             script.display()
         ),
     )

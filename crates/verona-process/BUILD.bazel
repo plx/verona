@@ -5,8 +5,13 @@ verona_crate(
     name = "verona-process",
     cargo = crate_data(),
     tests = {
-        # Bazel's sandbox on Linux has its own process ids and starts no session
-        # in them, so a test cannot name the session that it runs in.
-        "run": {"tags": ["no-sandbox"]},
+        "run": {
+            # The crate cannot use `verona_testkit::checkout::python`, because
+            # it depends on nothing in the workspace.
+            "paths": {"//bazel/python": "VERONA_TEST_PYTHON"},
+            # Bazel's sandbox on Linux has its own process ids and starts no
+            # session in them, so a test cannot name the session that it runs in.
+            "tags": ["no-sandbox"],
+        },
     },
 )

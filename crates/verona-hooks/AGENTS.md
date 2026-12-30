@@ -51,7 +51,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 ## Tests
 
 - Unit tests sit in `src/` (`*/tests.rs`); the command tests run
-  `crates/verona-hooks/tests/fixtures/claude_command.py` with `python3`.
+  `crates/verona-hooks/tests/fixtures/claude_command.py` with
+  `verona_testkit::checkout::python`.
 - `bazel test //crates/verona-hooks/...`
 - `bazel build --config=lint //crates/verona-hooks/...`
 

@@ -170,7 +170,7 @@ mod tests {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
-        let result = std::process::Command::new("python3")
+        let result = std::process::Command::new(verona_testkit::checkout::python())
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env(CHILD, "1")

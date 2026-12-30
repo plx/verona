@@ -47,7 +47,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 ## Tests
 
 - `crates/verona-lsp/tests/` drives Python stub servers (`server.py`,
-  `symbols.py`) with `python3`; unit tests sit in `src/`.
+  `symbols.py`), started with `verona_testkit::checkout::python`; unit
+  tests sit in `src/`.
 - `bazel test //crates/verona-lsp/...`
 - `bazel build --config=lint //crates/verona-lsp/...`
 - After a client or protocol change, run

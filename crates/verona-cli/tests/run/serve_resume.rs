@@ -277,8 +277,9 @@ async fn one_server_resumes_sessions_and_refuses_new_ones_while_nothing_can_serv
     ));
     let counted = format!(
         "[mcp.servers.counted]\ncommand = 'sh'\n\
-         args = ['-c', 'echo launched >> launches; exec python3 \"$0\" legacy', '{}']\n",
-        script.display()
+         args = ['-c', 'echo launched >> launches; exec \"$1\" \"$0\" legacy', '{}', {}]\n",
+        script.display(),
+        json!(verona_testkit::checkout::python())
     );
     project.configure("['anthropic', 'google']", &counted);
     project.catalog(false);

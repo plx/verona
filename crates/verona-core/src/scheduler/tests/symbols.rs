@@ -113,20 +113,20 @@ fn a_failed_read_of_the_source_file_logs_its_category_without_the_cause() {
     check(&expected, &[TEXT, "no answer"]);
 }
 
-// `/bin/sh` finds `python3` on the inherited `PATH` and starts the scripted
-// server that the `verona-lsp` tests use.
+// `/bin/sh` starts the scripted server that the `verona-lsp` tests use.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_failed_query_is_logged_once_and_the_model_sees_the_fixed_text() {
     use verona_lsp::{registry::Registry, symbols::SymbolTool};
+    let python = verona_testkit::checkout::python();
     let peer = verona_testkit::package_path!("../verona-lsp/tests/symbols.py");
     for (server, failure) in [
         (
-            r#"exec python3 "$1" --exit=textDocument/documentSymbol"#,
+            r#"exec "$0" "$1" --exit=textDocument/documentSymbol"#,
             "server_disconnected",
         ),
         (
-            r#"exec python3 "$1" --reject=textDocument/documentSymbol"#,
+            r#"exec "$0" "$1" --reject=textDocument/documentSymbol"#,
             "request_rejected",
         ),
         ("exec sleep 60", "timeout"),
@@ -136,7 +136,7 @@ async fn a_failed_query_is_logged_once_and_the_model_sees_the_fixed_text() {
         std::fs::write(root.join("source.sym"), "🚩 def greet():\n").unwrap();
         let definitions = serde_json::from_value(json!({"fixture":{
             "command": "/bin/sh",
-            "args": ["-c", server, "sh", &peer],
+            "args": ["-c", server, &python, &peer],
             "languages": {"example": ["sym"]},
         }}))
         .unwrap();

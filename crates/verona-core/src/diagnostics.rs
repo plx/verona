@@ -670,11 +670,11 @@ pub(crate) mod tests {
         );
     }
 
-    // `/bin/sh` finds `python3` on the inherited `PATH` and starts the scripted
-    // server that the `verona-lsp` tests use.
+    // `/bin/sh` starts the scripted server that the `verona-lsp` tests use.
     #[cfg(unix)]
     #[tokio::test]
     async fn messages_that_do_not_decode_are_logged_without_their_uris() {
+        let python = verona_testkit::checkout::python();
         let peer = verona_testkit::package_path!("../verona-lsp/tests/server.py");
         for (target, expected) in [
             // The client says what it lost, and the edit why it has no report.
@@ -698,7 +698,7 @@ pub(crate) mod tests {
             let root = dir.path().canonicalize().expect("resolve workspace");
             let definitions = serde_json::from_value(json!({"test":{
                 "command":"/bin/sh",
-                "args":["-c", r#"exec python3 "$1" --edit-diagnostics --bad-uris"#, "sh", &peer],
+                "args":["-c", r#"exec "$0" "$1" --edit-diagnostics --bad-uris"#, &python, &peer],
                 "languages":{"fixture":["diag"]},
             }}))
             .expect("server definition");

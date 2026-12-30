@@ -76,6 +76,7 @@ verona_crate(
             "tags": ["any-host"],
         },
     },
+    unit_test = {"data": ["//bazel/python"]},
 )
 
 # The `#[ignore]` tests that need the isolated sandbox worker (#215).

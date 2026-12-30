@@ -100,13 +100,14 @@ fn assert_written(f: &Fixture, file: &str, expected: Option<&str>) {
     );
 }
 
-// A hook runs in a cleared environment, so `python3` resolves through the
-// default search path. On macOS that is the `/usr/bin/python3` shim, which can
-// take seconds to start on a busy runner and outlasted a 10-second timeout
-// there (#897). The run waits for every hook, so this bound only stops a hang.
+// A hook runs in a cleared environment, so under Cargo the name `python3`
+// resolves through the default search path. On macOS that is the
+// `/usr/bin/python3` shim, which can take seconds to start on a busy runner and
+// outlasted a 10-second timeout there (#897). The run waits for every hook, so
+// this bound only stops a hang.
 fn claude_command(label: &str) -> Value {
     json!({
-        "type": "command", "command": "python3",
+        "type": "command", "command": verona_testkit::checkout::python(),
         "args": ["-c", r#"
 import json, os, sys
 request = json.load(sys.stdin)
@@ -178,12 +179,14 @@ async fn project_hooks_wait_for_trust_and_cold_resume_rechecks_it_without_replay
 async fn host_hooks_survive_untrusted_disabling_and_honor_the_host_source_toggle() {
     let f = Fixture::new();
     let server = serve(2).await;
+    // A hook's environment is cleared, so `sh` resolves through the default
+    // search path.
     let native = r#"
         [[hooks.handlers]]
         name = "host"
         point = "user_message"
         type = "command"
-        command = "/bin/sh"
+        command = "sh"
         args = ["-c", "echo host >> events"]
         timeout_secs = 5
     "#;

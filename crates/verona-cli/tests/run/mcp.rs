@@ -1,6 +1,7 @@
 //! Checkout trust and filtered MCP tools through the actual CLI (#231).
 
 use super::*;
+use verona_testkit::checkout::python;
 
 #[path = "mcp_catalog.rs"]
 mod catalog;
@@ -22,7 +23,7 @@ async fn the_users_filter_for_a_project_server_survives_the_approval() {
     let script = PathBuf::from(verona_testkit::package_path!(
         "../verona-mcp/tests/fixtures/server.py"
     ));
-    let server = json!({"command":"python3", "args":[script,"legacy"]});
+    let server = json!({"command":python(), "args":[script,"legacy"]});
     let manifest = json!({"mcpServers":{"local":server}});
     std::fs::write(f.root.join(".mcp.json"), manifest.to_string()).unwrap();
     let config = f.root.join("home/config");
@@ -69,7 +70,8 @@ async fn an_unapproved_checkout_that_breaks_a_server_of_the_user_is_only_reporte
     let config = f.root.join("home/config");
     std::fs::create_dir_all(&config).unwrap();
     let server = format!(
-        "command='python3'\nargs=['{}','legacy']\n",
+        "command={}\nargs=['{}','legacy']\n",
+        json!(python()),
         script.display()
     );
     let settings = format!("[mcp.servers.local]\n{server}enabled_tools=['echo']\n");
@@ -162,7 +164,7 @@ async fn project_server_starts_only_in_the_approved_checkout() {
     std::fs::write(
         f.root.join(".mcp.json"),
         json!({"mcpServers":{
-            "local":{"command":"python3", "args":[script,"legacy"]},
+            "local":{"command":python(), "args":[script,"legacy"]},
             "off":{"command":"must-never-be-launched", "disabled":true}
         }})
         .to_string(),

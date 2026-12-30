@@ -33,7 +33,7 @@ async fn fixture() -> Client {
 
 async fn launch(args: &[&str]) -> Result<Client, ClientError> {
     let command = long_lived_command(
-        "python3",
+        verona_testkit::checkout::python(),
         |command| {
             command
                 .arg(verona_testkit::package_path!("tests/server.py"))

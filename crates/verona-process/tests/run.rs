@@ -2,10 +2,11 @@
 #![cfg(unix)]
 #![expect(
     clippy::disallowed_methods,
-    reason = "the tests build the std commands that verona_process::run takes, check for perl with a short run, and join the thread that runs a command; one test reads from its environment that it plays the host"
+    reason = "the tests build the std commands that verona_process::run takes, check for perl with a short run, and join the thread that runs a command; the tests read from their environment which Python to start and whether they play the host"
 )]
 
 use std::error::Error;
+use std::ffi::OsString;
 use std::io::{Read as _, Write as _};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
@@ -397,6 +398,20 @@ fn debug_output_does_not_show_what_the_command_wrote() {
 /// only because its launcher does. macOS does. Linux does not.
 const KEEPS_STATUS: bool = cfg!(target_vendor = "apple");
 
+/// The Python that a test starts: the pinned one that the Bazel target names,
+/// or the `python3` on `PATH` under Cargo. It must be the interpreter itself,
+/// since a wrapper could change what happens to `SIGCHLD`.
+fn python() -> OsString {
+    std::env::var_os("VERONA_TEST_PYTHON").unwrap_or_else(|| {
+        // Only Bazel compiles a relative directory in.
+        assert!(
+            Path::new(env!("CARGO_MANIFEST_DIR")).is_absolute(),
+            "the Bazel target sets VERONA_TEST_PYTHON"
+        );
+        "python3".into()
+    })
+}
+
 /// Whether this is a host whose launcher ignores `SIGCHLD`. If not, this runs
 /// the test `name` again as that host and checks that it passes. Python starts
 /// it, so that the other tests keep the signal's default.
@@ -405,7 +420,7 @@ fn plays_the_host(name: &str) -> Result<bool, Box<dyn Error>> {
     if std::env::var_os(HOST).is_some() {
         return Ok(true);
     }
-    let mut launcher = Command::new("python3");
+    let mut launcher = Command::new(python());
     launcher
         .arg("-c")
         .arg(
@@ -502,7 +517,7 @@ async fn a_host_that_handles_sigchld_gets_the_status_although_its_launcher_ignor
 
     let disposition = || {
         let script = "import signal; print(signal.getsignal(signal.SIGCHLD).name); exit(3)";
-        let mut command = Command::new("python3");
+        let mut command = Command::new(python());
         command
             .args(["-c", script])
             .stdin(Stdio::null())

@@ -7,7 +7,7 @@ use verona_hooks::command::CommandHook;
 
 fn fixture(case: &str) -> Registry {
     let command = CommandSpec::program(
-        "python3",
+        verona_testkit::checkout::python(),
         [
             verona_testkit::package_path!("../verona-hooks/tests/fixtures/claude_command.py"),
             case.to_owned(),

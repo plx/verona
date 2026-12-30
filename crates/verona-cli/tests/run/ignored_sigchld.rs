@@ -3,6 +3,7 @@
 //! also drops the exit status of each command that ends. macOS keeps it.
 
 use super::*;
+use verona_testkit::checkout::python;
 
 /// Sets `SIGCHLD` to be ignored and becomes the program in its arguments, as
 /// a shell does after `trap '' CHLD; exec verona`. Not every shell passes the
@@ -15,13 +16,15 @@ os.execvp(sys.argv[1], sys.argv[1:])";
 const DISPOSITION: &str = "import signal; print(signal.getsignal(signal.SIGCHLD).name)";
 
 /// Runs a prompt with a `verona` that a program which ignores `SIGCHLD`
-/// started.
+/// started. Its commands find Python in `FIXTURE_PYTHON`.
 async fn run_launched(fixture: &Fixture, url: &str, settings: &str) {
     let config = fixture.root.join("home/config");
     std::fs::create_dir_all(&config).expect("host configuration directory");
     std::fs::write(config.join("config.toml"), settings).expect("write host settings");
+    let python = python();
     let output = fixture
-        .process(url, std::ffi::OsStr::new("python3"))
+        .process(url, std::ffi::OsStr::new(&python))
+        .env("FIXTURE_PYTHON", &python)
         .args(["-c", LAUNCHER, &verona_testkit::binary_path!("verona")])
         .args(["run", "--permission-mode", "bypass", "Hello."])
         .output()
@@ -41,8 +44,10 @@ async fn a_credential_helper_works_if_the_launcher_ignores_sigchld() {
         .expect(1)
         .mount(&model)
         .await;
-    let settings =
-        format!("[credentials.anthropic]\nenv=[]\nhelper=['python3','-c','{DISPOSITION}']\n");
+    let settings = format!(
+        "[credentials.anthropic]\nenv=[]\nhelper=[{},'-c','{DISPOSITION}']\n",
+        json!(python())
+    );
     run_launched(&Fixture::new(), &model.uri(), &settings).await;
 }
 
@@ -51,7 +56,7 @@ async fn a_credential_helper_works_if_the_launcher_ignores_sigchld() {
 #[tokio::test]
 async fn the_first_shell_command_works_if_the_launcher_ignores_sigchld() {
     let model = MockServer::start().await;
-    let shell = json!({"command": format!("python3 -c '{DISPOSITION}'; exit 3")});
+    let shell = json!({"command": format!(r#""$FIXTURE_PYTHON" -c '{DISPOSITION}'; exit 3"#)});
     let call = response_with(
         &json!({"type":"tool_use","id":"call","name":"shell","input":{}}),
         &json!({"type":"input_json_delta","partial_json":shell.to_string()}),

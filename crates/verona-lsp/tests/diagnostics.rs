@@ -13,6 +13,7 @@ use spelling::{NAME, SPELLINGS};
 use tempfile::TempDir;
 use verona_lsp::diagnostics::{CollectionError, EditDiagnostics};
 use verona_lsp::registry::Registry;
+use verona_testkit::checkout::python;
 use verona_types::Millis;
 
 fn server() -> String {
@@ -136,7 +137,7 @@ async fn a_path_that_cannot_be_resolved_is_a_failure_and_not_a_file_without_a_se
 #[tokio::test]
 async fn a_new_file_at_the_limit_reaches_the_server_in_full() {
     let (_dir, root) = workspace();
-    let mut feedback = feedback(&root, "python3", &[&server(), "--edit-diagnostics"], 5000);
+    let mut feedback = feedback(&root, &python(), &[&server(), "--edit-diagnostics"], 5000);
     let file = root.join("created.diag");
     let baseline = feedback.before(file.clone()).await.unwrap().unwrap();
     let end = "\nbad_type";
@@ -174,7 +175,11 @@ async fn a_server_that_cannot_start_or_initialize_fails_to_synchronize() {
     let file = root.join("main.diag");
     fs::write(&file, "fine\n").unwrap();
     let exits = ["-c", "import sys; sys.exit(3)"];
-    for (command, args) in [(MISSING, &[][..]), ("python3", &exits[..])] {
+    let python = python();
+    for (case, command, args) in [
+        ("missing", MISSING, &[][..]),
+        ("exits", python.as_str(), &exits[..]),
+    ] {
         let mut feedback = feedback(&root, command, args, 5000);
         let error = feedback
             .before(file.clone())
@@ -186,7 +191,7 @@ async fn a_server_that_cannot_start_or_initialize_fails_to_synchronize() {
         );
         assert!(std::error::Error::source(&error).is_some(), "{error:?}");
 
-        let created = root.join(format!("created-{command}.diag"));
+        let created = root.join(format!("created-{case}.diag"));
         let baseline = feedback
             .before(created.clone())
             .await
@@ -216,7 +221,7 @@ async fn a_server_that_cannot_start_or_initialize_fails_to_synchronize() {
 #[tokio::test]
 async fn a_server_that_never_publishes_fails_instead_of_reporting_nothing() {
     let (_dir, root) = workspace();
-    let mut feedback = feedback(&root, "python3", &[&server(), "--never-publish"], 1000);
+    let mut feedback = feedback(&root, &python(), &[&server(), "--never-publish"], 1000);
     let file = root.join("main.diag");
     let baseline = feedback
         .before(file.clone())
@@ -251,7 +256,7 @@ async fn a_server_that_never_publishes_fails_instead_of_reporting_nothing() {
 #[tokio::test]
 async fn a_diagnostic_at_eof_displays_the_same_end_as_a_symbol_preview() {
     let (_dir, root) = workspace();
-    let mut feedback = feedback(&root, "python3", &[&server(), "--eof-diagnostic"], 5000);
+    let mut feedback = feedback(&root, &python(), &[&server(), "--eof-diagnostic"], 5000);
     for (name, text, end) in [
         ("mixed", "🚩 def greet\r\nbody\rheading\n🍵 target", "4:10"),
         ("crlf", "end\r\n", "2:1"),
@@ -271,7 +276,7 @@ async fn a_diagnostic_at_eof_displays_the_same_end_as_a_symbol_preview() {
 #[tokio::test]
 async fn the_same_fixture_reports_new_diagnostics_when_it_publishes() {
     let (_dir, root) = workspace();
-    let mut feedback = feedback(&root, "python3", &[&server(), "--edit-diagnostics"], 5000);
+    let mut feedback = feedback(&root, &python(), &[&server(), "--edit-diagnostics"], 5000);
     let file = root.join("main.diag");
     fs::write(&file, "fine\n").unwrap();
     let baseline = feedback
@@ -297,7 +302,7 @@ async fn a_path_with_special_characters_gets_its_diagnostics_in_every_spelling()
         let (_dir, root) = workspace();
         let server = server();
         let args = [&[server.as_str(), "--edit-diagnostics"], spelling].concat();
-        let mut feedback = feedback(&root, "python3", &args, 5000);
+        let mut feedback = feedback(&root, &python(), &args, 5000);
         let folder = root.join(NAME);
         fs::create_dir(&folder).unwrap();
         let file = folder.join(format!("{NAME}.diag"));

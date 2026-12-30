@@ -35,6 +35,7 @@ struct Withdraw {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let binary = std::env::args_os().nth(1).expect("Verona binary");
     let fixture = std::env::args().nth(2).expect("MCP fixture");
+    let python = std::env::args().nth(3).expect("Python interpreter");
     let cwd = std::env::current_dir()?.canonicalize()?;
     let mut child = tokio::process::Command::new(binary)
         .args(["serve", "--acp"])
@@ -94,7 +95,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             assert!(peer.send_request(relative).block_task().await.is_err());
             let server = acp::McpServerStdio::new("editor", "/usr/bin/env")
                 .args(vec![
-                    "python3".into(),
+                    python,
                     fixture,
                     "legacy".into(),
                     "literal argument with spaces".into(),

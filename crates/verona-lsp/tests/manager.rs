@@ -17,7 +17,7 @@ use verona_lsp::diagnostics::Mode;
 use verona_lsp::manager::{Manager, ManagerError};
 use verona_lsp::registry::{Definition, Registry, RegistryError};
 use verona_permissions::paths::PathViolation;
-use verona_testkit::checkout::config_root;
+use verona_testkit::checkout::{config_root, python};
 
 /// A temporary workspace, removed on drop. Its root is resolved, so it
 /// matches the resolved paths the manager records.
@@ -35,7 +35,7 @@ impl Workspace {
 
 fn definition() -> Definition {
     serde_json::from_value(json!({
-        "command":"python3", "args":[verona_testkit::package_path!("tests/server.py")],
+        "command":python(), "args":[verona_testkit::package_path!("tests/server.py")],
         "languages":{"plaintext":["txt"],"other":["alt"]}
     }))
     .expect("decode fixture server definition")
@@ -137,7 +137,7 @@ async fn missing_binary_uses_an_installer_only_when_the_host_opts_in() {
     let mut def = definition();
     def.command = executable.clone();
     def.install = vec![
-        "python3".into(),
+        python(),
         "-c".into(),
         "import os,sys; os.symlink(sys.executable,sys.argv[1])".into(),
         executable.to_str().unwrap().into(),
@@ -243,13 +243,25 @@ async fn a_server_learns_of_a_root_and_a_file_with_brackets_or_a_bar_and_reopens
 async fn a_program_named_without_a_path_is_found_only_on_the_search_path_the_host_supplies() {
     let space = Workspace::new();
     let input = space.root.join("text.txt");
-    let unsearched = Registry::new([("test".into(), definition())].into()).unwrap();
+    // The server is a shell, because `python` can be an absolute path, which
+    // needs no search.
+    let def = Definition {
+        command: "sh".into(),
+        args: vec![
+            "-c".into(),
+            r#"exec "$0" "$1""#.into(),
+            python(),
+            verona_testkit::package_path!("tests/server.py"),
+        ],
+        ..definition()
+    };
+    let unsearched = Registry::new([("test".into(), def.clone())].into()).unwrap();
     let mut manager = Manager::new(unsearched, [space.root.clone()]).unwrap();
     assert!(matches!(
         manager.client(&input).await,
-        Err(ManagerError::Registry(RegistryError::Missing(program))) if program == Path::new("python3")
+        Err(ManagerError::Registry(RegistryError::Missing(program))) if program == Path::new("sh")
     ));
-    let mut manager = Manager::new(registry(definition()), [space.root.clone()])
+    let mut manager = Manager::new(registry(def), [space.root.clone()])
         .unwrap()
         .with_timeout(Duration::from_secs(4));
     manager.open(&input, "found".into()).await.unwrap();
@@ -297,8 +309,9 @@ async fn dropping_the_manager_kills_the_servers_process_tree() {
         "command": "/bin/sh",
         "args": [
             "-c",
-            r#"(for _ in $(seq 600); do [ -e stopped ] && touch survived && break; sleep 0.05; done) </dev/null >/dev/null 2>&1 & echo $! > grandchild; exec python3 "$0""#,
+            r#"(for _ in $(seq 600); do [ -e stopped ] && touch survived && break; sleep 0.05; done) </dev/null >/dev/null 2>&1 & echo $! > grandchild; exec "$1" "$0""#,
             verona_testkit::package_path!("tests/server.py"),
+            python(),
         ],
         "languages": {"plaintext": ["txt"]}
     }))
@@ -557,7 +570,8 @@ async fn only_a_trusted_checkout_can_start_its_language_server() {
     fs::create_dir(&project).unwrap();
     let script = PathBuf::from(verona_testkit::package_path!("tests/server.py"));
     fs::write(project.join("config.toml"), format!(
-        "[lsp]\ntools=true\n[lsp.servers.peer]\ncommand='python3'\nargs=['{}']\nlanguages={{plaintext=['fixture']}}\n",
+        "[lsp]\ntools=true\n[lsp.servers.peer]\ncommand={}\nargs=['{}']\nlanguages={{plaintext=['fixture']}}\n",
+        json!(python()),
         script.display(),
     )).unwrap();
     let mut config = Loader::new()
