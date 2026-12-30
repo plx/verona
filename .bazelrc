@@ -8,6 +8,9 @@ common --incompatible_strict_action_env
 
 # Build ---------------------------------------------------------------------
 build --nolegacy_important_outputs
+# Compile build scripts and procedural macros without optimizing, as Cargo
+# does. A build from nothing takes a quarter less time, and an edit no more.
+build --host_compilation_mode=fastbuild
 
 # Lints. An aspect adds a cached Clippy and rustfmt action to each target.
 # `bazel build` with one of these runs only the lints and what they need.
