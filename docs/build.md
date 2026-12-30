@@ -169,6 +169,11 @@ newest one and saves nothing, so a pull request cannot change what another
 run reads. A target whose inputs match an entry is not built, and a test that
 passed on them is not run again.
 
+GitHub keeps 10 GB of caches for a repository, and beyond that drops what went
+unread the longest. One set of these is 4 to 5 GB. With more in it than two
+sets, GitHub can drop one that is still in use, and the next jobs build from
+nothing. So the workflow does not keep downloads.
+
 A cached pass tries no new Proptest cases and does not notice a new version of
 Docker, the kernel or another host program. So once a week, a scheduled run
 of main repeats every test, and on macOS includes the `any-host` targets.

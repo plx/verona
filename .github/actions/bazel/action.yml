@@ -1,6 +1,6 @@
 name: Set up Bazel
 description: >-
-  Restore Bazel's caches and point it at them. Only a push to main saves, with
+  Restore Bazel's cache and point it at it. Only a push to main saves, with
   the save-bazel action, so that no pull request can write what another reads.
 
 inputs:
@@ -12,12 +12,6 @@ outputs:
   disk-key:
     description: The key to save this run's disk cache under.
     value: ${{ steps.keys.outputs.disk }}
-  repository-key:
-    description: The key of the downloaded archives.
-    value: ${{ steps.keys.outputs.repository }}
-  repository-hit:
-    description: Whether the downloaded archives were already saved under that key.
-    value: ${{ steps.repository.outputs.cache-hit }}
 
 runs:
   using: composite
@@ -51,14 +45,13 @@ runs:
           echo "prefix=bazel-disk-v1-$RUNNER_OS-$RUNNER_ARCH-$FAMILY-"
           echo "disk=bazel-disk-v1-$RUNNER_OS-$RUNNER_ARCH-$FAMILY-$PINS-$GITHUB_SHA"
           echo "pins=bazel-disk-v1-$RUNNER_OS-$RUNNER_ARCH-$FAMILY-$PINS-"
-          echo "repository=bazel-repository-v1-$RUNNER_OS-$RUNNER_ARCH-$FAMILY-$PINS"
         } >> "$GITHUB_OUTPUT"
         {
           echo "common --config=ci"
+          # Downloads are not kept. GitHub drops the entry that went unread the
+          # longest once a repository has 10 GB. Two sets of these caches fit in
+          # that, but not with 2.7 GB of downloads: it then drops one in use.
           echo "common --disk_cache=$HOME/.cache/bazel-disk"
-          echo "common --repository_cache=$HOME/.cache/bazel-repository"
-          # Extracted copies of those archives. Never saved.
-          echo "common --repo_contents_cache=$HOME/.cache/bazel-repository-contents"
           if [[ $GITHUB_EVENT_NAME == schedule ]]; then
             echo "test --nocache_test_results"
             # rust_doc_test runs its examples in a build action.
@@ -76,13 +69,6 @@ runs:
         restore-keys: |
           ${{ steps.keys.outputs.pins }}
           ${{ steps.keys.outputs.prefix }}
-    - name: Restore the downloaded archives
-      id: repository
-      uses: actions/cache/restore@v6
-      with:
-        path: ~/.cache/bazel-repository
-        key: ${{ steps.keys.outputs.repository }}
-        restore-keys: bazel-repository-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.family }}-
     # The hashes of the commit that a pull request merges into.
     - name: Find the base commit
       id: base
@@ -98,6 +84,6 @@ runs:
     - name: Mark the start
       shell: bash
       run: |
-        mkdir -p ~/.cache/bazel-disk/ac ~/.cache/bazel-repository
+        mkdir -p ~/.cache/bazel-disk/ac
         find ~/.cache/bazel-disk/ac -type f | sort > "$RUNNER_TEMP/bazel-restored"
         touch "$RUNNER_TEMP/bazel-started"

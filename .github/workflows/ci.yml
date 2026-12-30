@@ -102,8 +102,6 @@ jobs:
         with:
           complete: ${{ job.status == 'success' }}
           disk-key: ${{ steps.bazel.outputs.disk-key }}
-          repository-key: ${{ steps.bazel.outputs.repository-key }}
-          repository-hit: ${{ steps.bazel.outputs.repository-hit }}
 
   # Two more compilers. Each keeps its own cache, which Bazel cannot share with
   # the main build.
@@ -131,8 +129,6 @@ jobs:
         with:
           complete: ${{ job.status == 'success' }}
           disk-key: ${{ steps.bazel.outputs.disk-key }}
-          repository-key: ${{ steps.bazel.outputs.repository-key }}
-          repository-hit: ${{ steps.bazel.outputs.repository-hit }}
 
   # How Cargo resolves the workspace, which Bazel cannot show.
   cargo:

@@ -9,12 +9,6 @@ inputs:
   disk-key:
     description: The output of the bazel action.
     required: true
-  repository-key:
-    description: The output of the bazel action.
-    required: true
-  repository-hit:
-    description: The output of the bazel action.
-    required: true
 
 runs:
   using: composite
@@ -26,7 +20,7 @@ runs:
         COMPLETE: ${{ inputs.complete }}
       run: |
         bazel shutdown
-        du -sh ~/.cache/bazel-disk ~/.cache/bazel-repository
+        du -sh ~/.cache/bazel-disk
         if [[ $COMPLETE == true ]]; then
           find ~/.cache/bazel-disk -type f ! -newer "$RUNNER_TEMP/bazel-started" -delete
           du -sh ~/.cache/bazel-disk
@@ -48,12 +42,6 @@ runs:
       with:
         path: ~/.cache/bazel-disk
         key: ${{ inputs.disk-key }}
-    # The key never changes for these pins, so save it only when it is whole.
-    - if: inputs.complete == 'true' && inputs.repository-hit != 'true'
-      uses: actions/cache/save@v6
-      with:
-        path: ~/.cache/bazel-repository
-        key: ${{ inputs.repository-key }}
     # Hashes that bazel-diff made of this commit, for pull requests on it.
     - if: steps.entries.outputs.hashed == 'true'
       uses: actions/cache/save@v6
