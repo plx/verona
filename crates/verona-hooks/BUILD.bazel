@@ -4,6 +4,7 @@ load("//bazel/rust:defs.bzl", "verona_crate")
 verona_crate(
     name = "verona-hooks",
     cargo = crate_data(),
+    unit_test = {"data": ["//bazel/python"]},
 )
 
 exports_files(["tests/fixtures/claude_command.py"])

@@ -1968,8 +1968,9 @@ async fn ordered_attachments_reach_the_headless_adapter_and_the_client_receipt()
 fn configure_diagnostic_fixture(fixture: &Fixture, mode: &str, deny_read: bool, patch: bool) {
     let dir = fixture.root.join("home/config");
     std::fs::create_dir_all(&dir).expect("host configuration directory");
+    let python = json!(verona_testkit::checkout::python());
     let script = verona_testkit::package_path!("../verona-lsp/tests/server.py");
-    std::fs::write(dir.join("config.toml"), format!("[lsp.diagnostics]\nmode='{mode}'\nlimit=1\nquiet_ms=10\n[lsp.servers.fixture]\ncommand='python3'\nargs=['{script}','--edit-diagnostics']\nlanguages={{fixture=['diag']}}\n")).expect("host diagnostic config");
+    std::fs::write(dir.join("config.toml"), format!("[lsp.diagnostics]\nmode='{mode}'\nlimit=1\nquiet_ms=10\n[lsp.servers.fixture]\ncommand={python}\nargs=['{script}','--edit-diagnostics']\nlanguages={{fixture=['diag']}}\n")).expect("host diagnostic config");
     if patch {
         use std::io::Write;
         let mut config = std::fs::OpenOptions::new()

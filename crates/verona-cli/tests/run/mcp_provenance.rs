@@ -43,11 +43,12 @@ async fn fixture(rules: &str, steps: &'static [usize]) -> (Fixture, MockServer) 
         format!(
             r"
 [mcp.servers.notes]
-command='python3'
+command={}
 args=['{}','provenance']
 enabled_tools=['change']
 {rules}
 ",
+            json!(verona_testkit::checkout::python()),
             script.display()
         ),
     )

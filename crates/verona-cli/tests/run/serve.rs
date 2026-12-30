@@ -552,7 +552,8 @@ async fn sigterm_stops_the_server_while_the_first_open_waits_for_an_mcp_handshak
     std::fs::write(
         config.join("config.toml"),
         format!(
-            "[mcp.servers.silent]\ncommand='python3'\nargs=['-c','{silent}','{}']\n",
+            "[mcp.servers.silent]\ncommand={}\nargs=['-c','{silent}','{}']\n",
+            json!(verona_testkit::checkout::python()),
             started.display()
         ),
     )
@@ -923,12 +924,13 @@ async fn opens_during_one_engine_build_share_its_result_and_a_failed_build_is_re
         "../verona-mcp/tests/fixtures/server.py"
     ));
     let gate = "echo launched >> launches; while [ ! -e release ]; do sleep 0.02; done; \
-        rm release; if [ -e fail ]; then exit 3; fi; exec python3 \"$0\" legacy";
+        rm release; if [ -e fail ]; then exit 3; fi; exec \"$1\" \"$0\" legacy";
     std::fs::write(
         config.join("config.toml"),
         format!(
-            "[mcp.servers.gated]\ncommand='sh'\nargs=['-c','{gate}','{}']\n",
-            server.display()
+            "[mcp.servers.gated]\ncommand='sh'\nargs=['-c','{gate}','{}',{}]\n",
+            server.display(),
+            json!(verona_testkit::checkout::python())
         ),
     )
     .expect("configure a gated MCP server");

@@ -86,14 +86,15 @@ package.
   opens itself.
 - Start Python with `verona_testkit::checkout::python()` and add
   `//bazel/python` to the target's `data`. Under Bazel that is the pinned
-  interpreter, and under Cargo the `python3` on `PATH`.
+  interpreter, and under Cargo the `python3` on `PATH`. verona-process depends
+  on nothing in the workspace, so its target passes the path in a variable.
 - Declare a file from another crate in `test_data`, or in
   `test_compile_data` for an `include_str!`.
 - A test that resolves or refuses links sets `copy` in its overrides and gets
   real files.
-- Host programs come from `/bin` and `/usr/bin`: a shell, Git, `python3`,
-  `ps`, coreutils and, for the sandbox tests, `curl`. Bazel does not notice
-  when one of them changes.
+- Host programs come from `/bin` and `/usr/bin`: a shell, Git, `ps`, coreutils
+  and, for the sandbox tests, `curl`. Bazel does not notice when one of them
+  changes.
 - An `#[ignore]` test that needs a worker or a service gets a `rerun_test`,
   which starts the same binary with that dependency.
 

@@ -27,6 +27,7 @@ use tokio::{
     process::{Child, Command},
     time::{sleep, timeout},
 };
+use verona_testkit::checkout::python;
 
 const SIGINT: i32 = 2;
 /// A provider that a test never reaches.
@@ -196,17 +197,13 @@ async fn ctrl_c_during_startup_kills_the_mcp_servers_already_started() {
     let (ready, silent) = (fixture.root.join("ready"), fixture.root.join("silent"));
     // Neither shell exits when its input closes. The servers start in the
     // order of their names, each after the one before it has answered.
-    let answers = format!(
-        "{}; python3 '{}' legacy; sleep 60",
-        record_pid(&ready),
-        server.display()
-    );
+    let answers = format!("{}; \"$1\" \"$0\" legacy; sleep 60", record_pid(&ready));
     let never_answers = format!("{}; sleep 60", record_pid(&silent));
     configure(
         &fixture,
         &format!(
             "[mcp.servers.a]\ncommand='sh'\nargs={}\n[mcp.servers.b]\ncommand='sh'\nargs={}\n",
-            json!(["-c", answers]),
+            json!(["-c", answers, server, python()]),
             json!(["-c", never_answers]),
         ),
     );
@@ -359,7 +356,7 @@ os.execv(sys.argv[1], sys.argv[1:])
 "#;
     let fixture = Fixture::new();
     let mut child = fixture
-        .process(NOWHERE, std::ffi::OsStr::new("python3"))
+        .process(NOWHERE, std::ffi::OsStr::new(&python()))
         .args([
             "-c",
             FOREGROUND,
@@ -407,7 +404,7 @@ sys.exit(os.WTERMSIG(status) if os.WIFSIGNALED(status) else 100)
     let fixture = Fixture::new();
     fs::write(fixture.root.join(".mcp.json"), "{}").expect("project MCP manifest");
     let child = fixture
-        .process(NOWHERE, std::ffi::OsStr::new("python3"))
+        .process(NOWHERE, std::ffi::OsStr::new(&python()))
         .args([
             "-c",
             TERMINAL,

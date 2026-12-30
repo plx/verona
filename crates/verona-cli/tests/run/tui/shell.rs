@@ -29,7 +29,7 @@ mod sessions;
 /// Each "see" waits for new bytes, never an earlier occurrence. The Python
 /// driver checks the direct child's exit status and terminal modes.
 fn terminal(project: &Path, home: &Path, plan: &Value) -> Command {
-    let mut command = Command::new("python3");
+    let mut command = Command::new(verona_testkit::checkout::python());
     command
         .env_clear()
         .env("PATH", "/usr/bin:/bin")

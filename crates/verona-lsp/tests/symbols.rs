@@ -75,7 +75,7 @@ impl Fixture {
         let script = verona_testkit::package_path!("tests/symbols.py");
         let args = [&[script.as_str()], args].concat();
         let defs = serde_json::from_value(json!({"fixture":{
-            "command":"python3","args":args,
+            "command":verona_testkit::checkout::python(),"args":args,
             "languages":{"example":["sym"]}
         }}))
         .expect("fixture");

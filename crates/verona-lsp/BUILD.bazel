@@ -5,6 +5,7 @@ load("//bazel/rust:defs.bzl", "verona_crate")
 verona_crate(
     name = "verona-lsp",
     cargo = crate_data(),
+    test_data = ["//bazel/python"],
 )
 
 exports_files([

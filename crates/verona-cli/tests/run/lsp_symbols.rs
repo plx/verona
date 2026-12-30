@@ -18,9 +18,12 @@ async fn symbol_tools_obey_host_enablement_and_file_read_rules() {
         let f = Fixture::new();
         let config = f.root.join("home/config");
         fs::create_dir_all(&config).unwrap();
+        // The server is a shell, because `python` can be an absolute path, and the
+        // CLI has to look a bare name up on its own `PATH`.
+        let python = json!(verona_testkit::checkout::python());
         let script = verona_testkit::package_path!("../verona-lsp/tests/symbols.py");
         fs::write(config.join("config.toml"),format!(
-            "[lsp]\ntools={enabled}\n[lsp.servers.fixture]\ncommand='python3'\nargs=['{script}','--record']\nlanguages={{fixture=['sym']}}\n[[permissions.rules]]\neffect='deny'\ntool={{name='read'}}\nargs=[{{path={{anchor='workspace',glob='{denied}'}}}}]\n"
+            "[lsp]\ntools={enabled}\n[lsp.servers.fixture]\ncommand='sh'\nargs=['-c','exec \"$1\" \"$0\" --record','{script}',{python}]\nlanguages={{fixture=['sym']}}\n[[permissions.rules]]\neffect='deny'\ntool={{name='read'}}\nargs=[{{path={{anchor='workspace',glob='{denied}'}}}}]\n"
         )).unwrap();
         fs::write(f.root.join("source.sym"), "🚩 def greet():\ngreet()\n").unwrap();
         fs::write(f.root.join("other.sym"), "\n\ngreet()\n").unwrap();

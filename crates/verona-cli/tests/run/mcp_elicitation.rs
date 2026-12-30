@@ -56,13 +56,14 @@ async fn fixture(denied: bool) -> (Fixture, MockServer) {
         format!(
             r"
 [mcp.servers.travel]
-command='python3'
+command={}
 args=['{}','modern']
 [[permissions.rules]]
 effect='allow'
 tool={{name='mcp__travel__confirm'}}
 {deny}
 ",
+            json!(verona_testkit::checkout::python()),
             script.display()
         ),
     )

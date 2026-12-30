@@ -43,6 +43,18 @@ py_test(
     tags = ["any-host"],
 )
 
+# A test that starts the machine's python3 depends on something undeclared.
+py_test(
+    name = "pinned_python_test",
+    size = "small",
+    srcs = ["pinned_python_test.py"],
+    data = _SOURCES + [
+        "//crates/verona-acp/tests/sdk-client:sources",
+        "//crates/verona-sandbox/nono:sources",
+    ],
+    tags = ["any-host"],
+)
+
 # What the shipped binary may contain and disclose (#1075) --------------------
 
 _FORBIDDEN = {

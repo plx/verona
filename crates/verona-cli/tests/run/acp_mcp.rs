@@ -1,6 +1,7 @@
 //! Client-provided MCP through the stdio ACP launcher (#296).
 use super::*;
 use std::path::PathBuf;
+use verona_testkit::checkout::python;
 
 pub(super) fn mcp_fixture() -> PathBuf {
     PathBuf::from(verona_testkit::package_path!(
@@ -11,7 +12,7 @@ pub(super) fn mcp_fixture() -> PathBuf {
 fn server() -> Value {
     json!({
         "name":"editor", "command":"/usr/bin/env",
-        "args":["python3",mcp_fixture(),"legacy","literal argument with spaces"],
+        "args":[python(),mcp_fixture(),"legacy","literal argument with spaces"],
         "env":[
             {"name":"EDITOR_FIXTURE","value":"editor-only-value"},
             {"name":"OPENAI_API_KEY","value":"child-override"},
@@ -306,7 +307,7 @@ async fn a_changed_deferred_tool_also_requires_a_new_editor_session() {
     ));
     let servers = json!([{
         "name":"editor","command":"/usr/bin/env",
-        "args":["python3",script,"large"],"env":[]
+        "args":[python(),script,"large"],"env":[]
     }]);
     let mut editor = Editor::start(&fixture, &provider.uri());
     editor.init().await;
@@ -397,7 +398,7 @@ async fn an_editor_is_told_which_server_fails_without_a_value_of_its_environment
     ] {
         let server = json!({
             "name":"editor","command":"/usr/bin/env",
-            "args":["python3","-c",REPEATS,mode],"env":env
+            "args":[python(),"-c",REPEATS,mode],"env":env
         });
         let open = json!({"cwd":cwd,"mcpServers":[server]});
         let refused = editor.rejected(id, "session/new", open).await;

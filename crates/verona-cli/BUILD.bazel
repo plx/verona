@@ -5,7 +5,7 @@ load("//bazel/rust:defs.bzl", "verona_crate")
 verona_crate(
     name = "verona-cli",
     srcs = ["//crates/verona-testkit:decision_import_srcs"],
-    bins = {"verona": {}},
+    bins = {"verona": {"data": ["//bazel/python"]}},
     cargo = crate_data(),
     compile_data = [
         "tests/run/tui/pty.py",
@@ -38,10 +38,16 @@ verona_crate(
     ],
     tests = {
         "decision_eval": {"srcs": ["//crates/verona-testkit:decision_evaluation_srcs"]},
-        "run": {"srcs": [
-            "//crates/verona-mcp:tests/fixtures/http.rs",
-            "//crates/verona-testkit:prompt_regressions_srcs",
-        ]},
+        "run": {
+            "data": ["//bazel/python"],
+            # Over 400 tests, which take three minutes on a macOS runner. A
+            # slow one took longer than the five that a medium test has.
+            "size": "large",
+            "srcs": [
+                "//crates/verona-mcp:tests/fixtures/http.rs",
+                "//crates/verona-testkit:prompt_regressions_srcs",
+            ],
+        },
     },
 )
 

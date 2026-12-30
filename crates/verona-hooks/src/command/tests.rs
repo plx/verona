@@ -228,7 +228,7 @@ fn exit_2_without_a_script_keeps_its_meaning_at_the_other_events() {
 
 fn spec(case: &str) -> CommandSpec {
     CommandSpec::program(
-        "python3",
+        verona_testkit::checkout::python(),
         [
             verona_testkit::package_path!("tests/fixtures/claude_command.py"),
             case.to_owned(),

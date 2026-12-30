@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf};
 use tokio::process::Command;
 use verona_core::api::Engine;
+use verona_testkit::checkout::python;
 
 /// The prompt that has a parent start a child and wait for it.
 pub(super) const DELEGATE: &str = "Delegate the task.";
@@ -459,7 +460,7 @@ fn add_mcp_fixture(project: &Project, script: &str, mode: &str) {
     let fixtures = PathBuf::from(verona_testkit::package_path!(
         "../verona-mcp/tests/fixtures"
     ));
-    let server = json!({"command":"python3","args":[fixtures.join(script),mode]});
+    let server = json!({"command":python(),"args":[fixtures.join(script),mode]});
     project.write(
         ".mcp.json",
         json!({"mcpServers":{"local":server}}).to_string(),
@@ -587,7 +588,7 @@ async fn a_missing_stop_script_costs_neither_a_session_nor_its_child_a_turn() {
     ] {
         let project = Project::new(json!({"task":TASK}), vec![]).await;
         configure(&project.fixture, CURRENT);
-        let hook = json!({"type":"command","command":"python3","args":arguments});
+        let hook = json!({"type":"command","command":python(),"args":arguments});
         project.write(
             "user/.claude/settings.json",
             json!({"hooks":{"Stop":[{"hooks":[hook]}]}}).to_string(),

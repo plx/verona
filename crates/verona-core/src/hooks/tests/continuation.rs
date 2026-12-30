@@ -7,6 +7,7 @@ use verona_exec::process::CommandSpec;
 use verona_hooks::{SetupError, VerifyUntilGreen, command::CommandHook};
 use verona_model::refs::SourceRef;
 use verona_provider::event::StopReason;
+use verona_testkit::checkout;
 
 use super::*;
 
@@ -21,7 +22,7 @@ sys.exit(int(attempt <= int(sys.argv[1])))
 ";
 
 fn check(root: &Path, failures: usize, maximum: u32) -> Registry {
-    let command = CommandSpec::program("python3", ["-c", CHECK, &failures.to_string()])
+    let command = CommandSpec::program(checkout::python(), ["-c", CHECK, &failures.to_string()])
         .cwd(root)
         .timeout(Duration::from_secs(10));
     let mut hooks = Registry::default().with_max_continuations(maximum);
@@ -133,7 +134,8 @@ if not event["stop_hook_active"]:
     print(json.dumps({"decision":"block","reason":"Include remaining steps."}))
 "#;
     let mut hooks = Registry::default().with_max_continuations(3);
-    let command = CommandSpec::program("python3", ["-c", program]).timeout(Duration::from_secs(10));
+    let command =
+        CommandSpec::program(checkout::python(), ["-c", program]).timeout(Duration::from_secs(10));
     hooks
         .register(
             Point::Stop,
@@ -194,7 +196,7 @@ async fn assert_turns<H: Handler + 'static>(
 async fn a_missing_stop_script_ends_the_turn_and_a_refusal_with_exit_2_does_not() {
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("missing.py");
-    let python = |arguments: &[&str]| CommandSpec::program("python3", arguments);
+    let python = |arguments: &[&str]| CommandSpec::program(checkout::python(), arguments);
     let missing = python(&[missing.to_str().unwrap()]);
     assert_turns(CommandHook::new, missing, None).await;
 
@@ -271,7 +273,7 @@ async fn a_check_that_could_not_run_does_not_hide_a_later_check() {
 #[tokio::test]
 async fn a_timeout_fails_the_check_without_consuming_another_turn() {
     let mut hooks = Registry::default();
-    let command = CommandSpec::program("python3", ["-c", "import time; time.sleep(15)"]);
+    let command = CommandSpec::program(checkout::python(), ["-c", "import time; time.sleep(15)"]);
     assert!(VerifyUntilGreen::new(command.clone()).is_err());
     let verifier = VerifyUntilGreen::new(command.timeout(Duration::from_millis(100))).unwrap();
     hooks

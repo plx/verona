@@ -1,6 +1,7 @@
 //! Local committed spans, OTLP/HTTP flush, MCP propagation and CLI warnings (#631, #263, #1066, #1071, #1234, #1275, #1333).
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use verona_testkit::checkout::python;
 
 #[path = "telemetry/retry.rs"]
 mod retry;
@@ -33,7 +34,7 @@ except OSError as error:
         raise
 sys.exit(child.wait())
 ";
-    let mut command = fixture.process(url, std::ffi::OsStr::new("python3"));
+    let mut command = fixture.process(url, std::ffi::OsStr::new(&python()));
     command.args([
         "-c",
         WRAPPER,
@@ -743,7 +744,8 @@ async fn run_with_mcp(collector: &MockServer, enabled: bool) -> Vec<String> {
     std::fs::write(
         dir.join("config.toml"),
         format!(
-            "[mcp.servers.notes]\ncommand='python3'\nargs=['{}','trace']\n",
+            "[mcp.servers.notes]\ncommand={}\nargs=['{}','trace']\n",
+            json!(python()),
             script.display()
         ),
     )
