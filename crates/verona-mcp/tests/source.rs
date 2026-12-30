@@ -103,7 +103,8 @@ async fn wait_file(path: &Path) -> String {
 
 /// A stdio server that starts a background job before it serves. The shell
 /// writes the job's process ID to `grandchild`, and the job creates
-/// `survived` if it is still running two seconds later.
+/// `survived` if it is still running when `stopped` appears. A job that slept
+/// for a fixed time would do so before a slow server has even started.
 #[cfg(unix)]
 fn stdio_with_grandchild(dir: &Path) -> Endpoint {
     let script = PathBuf::from(verona_testkit::package_path!("tests/fixtures/server.py"));
@@ -112,7 +113,7 @@ fn stdio_with_grandchild(dir: &Path) -> Endpoint {
         // `exec` replaces the shell, so the job becomes a child of the server.
         args: vec![
             "-c".into(),
-            r#"(sleep 2; touch survived) </dev/null >/dev/null 2>&1 & echo $! > grandchild; exec python3 "$0" modern"#.into(),
+            r#"(for _ in $(seq 600); do [ -e stopped ] && touch survived && break; sleep 0.05; done) </dev/null >/dev/null 2>&1 & echo $! > grandchild; exec python3 "$0" modern"#.into(),
             script.into(),
         ],
         cwd: dir.into(),
@@ -137,7 +138,8 @@ async fn assert_stopping_kills_the_server_tree<F: Future<Output = ()>>(
     let pid = wait_file(&dir.path().join("grandchild")).await;
     assert!(pid.trim().parse::<u32>().is_ok(), "{pid:?}");
     stop(source).await;
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    std::fs::write(dir.path().join("stopped"), "").expect("signal the job");
+    tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(
         !dir.path().join("survived").exists(),
         "the server's background job outlived the source"
