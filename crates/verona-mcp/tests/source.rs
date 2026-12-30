@@ -20,7 +20,7 @@ use std::{
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use verona_mcp::{Endpoint, Health, Lifecycle, McpSource};
-use verona_testkit::checkout::config_root;
+use verona_testkit::checkout::{config_root, python};
 use verona_tools::{
     context::{ToolContext, test_operation_id},
     registry::{ToolOrigin, ToolRegistry},
@@ -79,7 +79,7 @@ fn stdio(dir: &Path, era: &str) -> Endpoint {
 fn stdio_fixture(dir: &Path, file: &str, mode: &str) -> Endpoint {
     let script = PathBuf::from(verona_testkit::package_path!("tests/fixtures")).join(file);
     Endpoint::Stdio {
-        program: "python3".into(),
+        program: python().into(),
         args: vec![script.into(), OsString::from(mode)],
         cwd: dir.into(),
         secrets: verona_credentials::environment::SecretEnvironment::default(),
@@ -113,8 +113,9 @@ fn stdio_with_grandchild(dir: &Path) -> Endpoint {
         // `exec` replaces the shell, so the job becomes a child of the server.
         args: vec![
             "-c".into(),
-            r#"(for _ in $(seq 600); do [ -e stopped ] && touch survived && break; sleep 0.05; done) </dev/null >/dev/null 2>&1 & echo $! > grandchild; exec python3 "$0" modern"#.into(),
+            r#"(for _ in $(seq 600); do [ -e stopped ] && touch survived && break; sleep 0.05; done) </dev/null >/dev/null 2>&1 & echo $! > grandchild; exec "$1" "$0" modern"#.into(),
             script.into(),
+            python().into(),
         ],
         cwd: dir.into(),
         secrets: verona_credentials::environment::SecretEnvironment::default(),

@@ -53,8 +53,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 ## Tests
 
 - `crates/verona-mcp/tests/` runs real servers from
-  `crates/verona-mcp/tests/fixtures/`, so it needs the system's
-  `python3`; unit tests sit in `src/`.
+  `crates/verona-mcp/tests/fixtures/`, started with
+  `verona_testkit::checkout::python`; unit tests sit in `src/`.
 - `bazel test //crates/verona-mcp/...`
 - `bazel build --config=lint //crates/verona-mcp/...`
 

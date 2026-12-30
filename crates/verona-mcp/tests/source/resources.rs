@@ -41,11 +41,12 @@ async fn configured_resource_tools_obey_the_same_local_allow_and_deny_lists() {
         &user,
         format!(
             r#"[mcp.servers.docs]
-command = "python3"
+command = {}
 args = [{}, "mixed"]
 enabled_tools = ["verona_list_resources", "verona_read_resource"]
 disabled_tools = ["verona_read_resource"]
 "#,
+            json!(python()),
             json!(script)
         ),
     )

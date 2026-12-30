@@ -24,7 +24,7 @@ const LIMIT: Duration = Duration::from_secs(10);
 async fn connect(dir: &Path, mode: &str) -> Arc<McpSource> {
     let script = PathBuf::from(verona_testkit::package_path!("tests/fixtures/catalog.py"));
     let endpoint = Endpoint::Stdio {
-        program: "python3".into(),
+        program: verona_testkit::checkout::python().into(),
         args: vec![script.into(), mode.into()],
         cwd: dir.to_owned(),
         secrets: verona_credentials::environment::SecretEnvironment::default(),

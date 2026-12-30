@@ -35,7 +35,7 @@ const LIMIT: Duration = Duration::from_secs(10);
 fn endpoint(dir: &Path) -> Endpoint {
     let script = PathBuf::from(verona_testkit::package_path!("tests/fixtures/legacy.py"));
     Endpoint::Stdio {
-        program: "python3".into(),
+        program: verona_testkit::checkout::python().into(),
         args: vec![script.into()],
         cwd: dir.to_owned(),
         secrets: verona_credentials::environment::SecretEnvironment::default(),
