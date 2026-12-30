@@ -1,4 +1,5 @@
 """A standalone Claude Code PreToolUse hook and command contract fixtures (#276)."""
+
 import json
 import os
 import sys

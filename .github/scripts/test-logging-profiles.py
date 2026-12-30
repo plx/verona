@@ -49,8 +49,10 @@ def executable(profile, messages, *, feature=False):
             raise ValueError(f"{profile}: {manifest}: expected dev-disclosure={expect}")
         flags = event["profile"]
         if flags["test"] or flags["debug_assertions"] != development:
-            raise ValueError(f"{profile}: {manifest}: check debug-assertions and test settings in "
-                             f"Cargo.toml and Cargo overrides. Got {flags}")
+            raise ValueError(
+                f"{profile}: {manifest}: check debug-assertions and test settings in "
+                f"Cargo.toml and Cargo overrides. Got {flags}"
+            )
         if package == "verona-cli" and event["target"]["name"] == "verona":
             binary = event["executable"]
     if seen != REQUIRED or not binary:
@@ -61,8 +63,7 @@ def executable(profile, messages, *, feature=False):
 def check_bad_settings(messages):
     # Mutate one real release artifact at a time. A missing dependency or
     # an unrelated Cargo error is not evidence that the gate still works.
-    cli = next(e for e in messages
-               if e.get("target", {}).get("name") == "verona" and e.get("executable"))
+    cli = next(e for e in messages if e.get("target", {}).get("name") == "verona" and e.get("executable"))
     for reason, bad in [
         ("debug-assertions", dict(cli, profile=dict(cli["profile"], debug_assertions=True))),
         ("test-support", dict(cli, features=[*cli["features"], "test-support"])),
@@ -79,8 +80,18 @@ def check_bad_settings(messages):
 
 def build(profile, *, feature=False):
     print(f"Checking {profile}, dev-disclosure={feature}", flush=True)
-    args = [os.environ.get("CARGO", "cargo"), "build", "--frozen", "-p", "verona-cli",
-            "--bin", "verona", "--profile", profile, "--message-format=json,json-render-diagnostics"]
+    args = [
+        os.environ.get("CARGO", "cargo"),
+        "build",
+        "--frozen",
+        "-p",
+        "verona-cli",
+        "--bin",
+        "verona",
+        "--profile",
+        profile,
+        "--message-format=json,json-render-diagnostics",
+    ]
     if feature:
         args.extend(["--features", "dev-disclosure"])
     output = subprocess.check_output(args, cwd=ROOT)

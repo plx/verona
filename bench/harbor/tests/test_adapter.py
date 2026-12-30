@@ -57,9 +57,7 @@ class Trial:
                 "output_tokens": 5,
                 "cost_usd": self.cost_usd,
             }
-            return ExecResult(
-                return_code=self.usage_status, stdout=json.dumps({"total": data})
-            )
+            return ExecResult(return_code=self.usage_status, stdout=json.dumps({"total": data}))
         return ExecResult(return_code=0)
 
 
@@ -91,9 +89,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             command, env = self.environment.runs[-1]
             self.assertNotIn(prompt, command)
             self.assertNotIn("dummy", command)
-            self.assertIn(
-                "providers.priority.roles.main=['openai']", shlex.split(command)
-            )
+            self.assertIn("providers.priority.roles.main=['openai']", shlex.split(command))
             self.assertIn("--permission-mode default", command)
             self.assertEqual(set(env), {"OPENAI_API_KEY", "VERONA_HOME"})
             self.assertEqual(env["OPENAI_API_KEY"], "dummy")

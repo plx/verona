@@ -10,11 +10,15 @@ from pathlib import Path
 ISSUE = re.compile(r"(?:(?<!\w)#|github\.com/plx/verona/issues/)([1-9][0-9]*)\b", re.IGNORECASE)
 CLOSING = re.compile(
     r"\b(?:close[sd]?|fix(?:ed|es)?|resolve[sd]?):?\s+"
-    r"(?:(?P<repo>[\w.-]+/[\w.-]+))?#(?P<number>[1-9][0-9]*)\b", re.IGNORECASE)
+    r"(?:(?P<repo>[\w.-]+/[\w.-]+))?#(?P<number>[1-9][0-9]*)\b",
+    re.IGNORECASE,
+)
 EXAMPLES = re.compile(
     r"^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}(?P=fence)[`~]*[ \t]*$|\Z)"
     r"|<!--.*?(?:-->|\Z)|<(?P<tag>code|pre)\b[^>]*>.*?</(?P=tag)>"
-    r"|^(?: {4}|\t| {0,3}>)[^\n]*|(?P<span>`+).*?(?P=span)", re.DOTALL | re.MULTILINE | re.IGNORECASE)
+    r"|^(?: {4}|\t| {0,3}>)[^\n]*|(?P<span>`+).*?(?P=span)",
+    re.DOTALL | re.MULTILINE | re.IGNORECASE,
+)
 PROMISE = re.compile(r"\b(?:today|until|still|remaining|todo|fixme|planned|will|removes?)\b", re.IGNORECASE)
 ATTRIBUTE = re.compile(r"^\s*#!?\[\s*(?:expect|deprecated)\b")
 
@@ -26,15 +30,17 @@ def closing_issues(event):
     # Consume examples in document order. A literal <!-- inside a fenced
     # example must not hide a real closing keyword after the fence.
     body = EXAMPLES.sub(" ", "\n".join(body.splitlines()))
-    return list(dict.fromkeys(m["number"] for m in CLOSING.finditer(body)
-                              if not m["repo"] or m["repo"].lower() == repo))
+    return list(
+        dict.fromkeys(m["number"] for m in CLOSING.finditer(body) if not m["repo"] or m["repo"].lower() == repo)
+    )
 
 
 def sources():
     names = ["AGENTS.md", "CLAUDE.md", "REVIEW.md", "GLOSSARY.md"]
     paths = names + [f":(glob)crates/*/{name}" for name in names] + ["crates/*.rs"]
-    result = subprocess.check_output(["git", "ls-files", "-z", "--cached", "--others",
-                                      "--exclude-standard", "--", *paths])
+    result = subprocess.check_output(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *paths]
+    )
     for name in sorted(set(result.decode().split("\0"))):
         path = Path(name)
         if path.is_file() and not path.is_symlink():
@@ -46,8 +52,7 @@ def context(path, lines, row, number):
     line = lines[row]
     if line.startswith("|"):
         last_cell = line.rstrip().rstrip("|").rsplit("|", 1)[-1]
-        planned = path.name == "GLOSSARY.md" and any(
-            m[1] == number for m in ISSUE.finditer(last_cell))
+        planned = path.name == "GLOSSARY.md" and any(m[1] == number for m in ISSUE.finditer(last_cell))
         return planned, line
     first, last = row, row
     if path.suffix == ".rs":
@@ -56,13 +61,13 @@ def context(path, lines, row, number):
                 break
             first -= 1
         if ATTRIBUTE.match(lines[first]):
-            return True, " ".join(s.strip() for s in lines[first:row + 1])
+            return True, " ".join(s.strip() for s in lines[first : row + 1])
         return "jscpd:ignore-start" in line or bool(PROMISE.search(line)), line.strip()
     while first and lines[first - 1].strip() and lines[first].startswith(" ") and row - first < 6:
         first -= 1
     while last + 1 < len(lines) and lines[last + 1].startswith(" ") and last - row < 3:
         last += 1
-    text = " ".join(s.strip() for s in lines[first:last + 1])
+    text = " ".join(s.strip() for s in lines[first : last + 1])
     future = rf"#{number}\s+(?:adds|types|renames|moves|replaces|fixes|unifies|makes|checks)\b"
     return bool(PROMISE.search(text) or re.search(future, text)), text
 

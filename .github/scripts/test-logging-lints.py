@@ -72,13 +72,24 @@ pub fn reexports(dispatch: &tr::Dispatch, subscriber: &dyn tr::Subscriber,
 
 
 def consumer(root):
-    metadata = json.loads(subprocess.check_output([
-        CARGO, "metadata", "--offline", "--locked", "--no-deps", "--format-version=1",
-    ], cwd=ROOT))
+    metadata = json.loads(
+        subprocess.check_output(
+            [
+                CARGO,
+                "metadata",
+                "--offline",
+                "--locked",
+                "--no-deps",
+                "--format-version=1",
+            ],
+            cwd=ROOT,
+        )
+    )
     facade = next(p for p in metadata["packages"] if p["name"] == "verona-log")
     versions = {d["name"]: d["req"] for d in facade["dependencies"]}
     path = json.dumps(str(Path(facade["manifest_path"]).parent), ensure_ascii=False)
-    (root / "Cargo.toml").write_text(f"""
+    (root / "Cargo.toml").write_text(
+        f"""
 [workspace]
 [package]
 name = "logging-lint-probe"
@@ -88,19 +99,19 @@ edition = "2024"
 path = "probe.rs"
 [dependencies]
 vl = {{ package = "verona-log", path = {path} }}
-tr = {{ package = "tracing", version = "{versions['tracing']}" }}
-legacy = {{ package = "log", version = "{versions['log']}" }}
+tr = {{ package = "tracing", version = "{versions["tracing"]}" }}
+legacy = {{ package = "log", version = "{versions["log"]}" }}
 [features]
 blocked = []
 stale = []
-""", encoding="utf-8")
+""",
+        encoding="utf-8",
+    )
     (root / "probe.rs").write_text(SOURCE, encoding="utf-8")
     shutil.copyfile(ROOT / "Cargo.lock", root / "Cargo.lock")
-    args = ["--offline", "--manifest-path", root / "Cargo.toml",
-            "--target-dir", metadata["target_directory"]]
+    args = ["--offline", "--manifest-path", root / "Cargo.toml", "--target-dir", metadata["target_directory"]]
     # Prune only the scratch lock and prove all rejected examples are valid Rust.
-    subprocess.run([CARGO, "check", *args, "--quiet", "--features", "blocked"],
-                   cwd=ROOT, check=True)
+    subprocess.run([CARGO, "check", *args, "--quiet", "--features", "blocked"], cwd=ROOT, check=True)
     return args
 
 
@@ -108,8 +119,14 @@ def clippy(args, config, feature, expected):
     cmd = [CARGO, "clippy", *args, "--locked", "--no-deps", "--message-format=json"]
     if feature:
         cmd.extend(["--features", feature])
-    run = subprocess.run([*cmd, "--", "-D", "warnings"], cwd=ROOT, text=True,
-                         env=dict(os.environ, CLIPPY_CONF_DIR=str(config)), capture_output=True, check=False)
+    run = subprocess.run(
+        [*cmd, "--", "-D", "warnings"],
+        cwd=ROOT,
+        text=True,
+        env=dict(os.environ, CLIPPY_CONF_DIR=str(config)),
+        capture_output=True,
+        check=False,
+    )
     found = set()
     diagnostics = []
     for line in run.stdout.splitlines():
@@ -134,24 +151,33 @@ def clippy(args, config, feature, expected):
             text = SOURCE if file == "probe.rs" else (config / file).read_text(encoding="utf-8")
             line = text.splitlines()[n - 1].strip()
             missing.append(f"{file}:{n}: missing {code or level} for {line}\n")
-        raise SystemExit(f"Unexpected Clippy result for {feature or 'protected'} (exit {run.returncode}).\n"
-                         + "".join(missing + diagnostics) + run.stderr)
+        raise SystemExit(
+            f"Unexpected Clippy result for {feature or 'protected'} (exit {run.returncode}).\n"
+            + "".join(missing + diagnostics)
+            + run.stderr
+        )
 
 
 def exercise(root):
     args = consumer(root)
-    codes = {"macro": "clippy::disallowed_macros", "method": "clippy::disallowed_methods",
-             "unused": "unfulfilled_lint_expectations"}
-    blocked = {("probe.rs", n, "error", codes[marker])
-               for n, line in enumerate(SOURCE.splitlines(), 1)
-               for marker in line.partition("//~")[2].split()}
+    codes = {
+        "macro": "clippy::disallowed_macros",
+        "method": "clippy::disallowed_methods",
+        "unused": "unfulfilled_lint_expectations",
+    }
+    blocked = {
+        ("probe.rs", n, "error", codes[marker])
+        for n, line in enumerate(SOURCE.splitlines(), 1)
+        for marker in line.partition("//~")[2].split()
+    }
     clippy(args, ROOT, None, set())
     clippy(args, ROOT, "blocked", blocked)
     # Unresolved paths warn on clippy.toml even under -D warnings. Use a
     # distinct Cargo feature so the probe runs again with the bad config.
     (root / "clippy.toml").write_text(
-        'disallowed-macros = ["tracing::stale_1075"]\n'
-        'disallowed-methods = ["tracing::Span::stale_1075"]\n', encoding="utf-8")
+        'disallowed-macros = ["tracing::stale_1075"]\ndisallowed-methods = ["tracing::Span::stale_1075"]\n',
+        encoding="utf-8",
+    )
     clippy(args, root, "stale", {("clippy.toml", n, "warning", None) for n in (1, 2)})
 
 

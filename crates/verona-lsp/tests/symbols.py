@@ -36,10 +36,13 @@ def send(result):
 
 
 def diagnostic(label, line, start, end):
-    return {"message": label, "range": {
-        "start": {"line": line, "character": start},
-        "end": {"line": line, "character": end},
-    }}
+    return {
+        "message": label,
+        "range": {
+            "start": {"line": line, "character": start},
+            "end": {"line": line, "character": end},
+        },
+    }
 
 
 def span(line, column):
@@ -83,33 +86,57 @@ while (msg := receive()) is not None:
                 expected = [diagnostic("inside", 3, 5, 8)]
                 published = expected + [diagnostic("point at EOF", 3, 9, 9)]
             else:
-                expected = [diagnostic("point at start", 0, 7, 7),
-                            diagnostic("interior", 0, 8, 10),
-                            diagnostic("point inside", 0, 10, 10),
-                            diagnostic("overlap", 0, 11, 13)]
-                published = [diagnostic("left", 0, 2, 7), *expected,
-                             diagnostic("right", 0, 12, 13), diagnostic("point at end", 0, 12, 12)]
+                expected = [
+                    diagnostic("point at start", 0, 7, 7),
+                    diagnostic("interior", 0, 8, 10),
+                    diagnostic("point inside", 0, 10, 10),
+                    diagnostic("overlap", 0, 11, 13),
+                ]
+                published = [
+                    diagnostic("left", 0, 2, 7),
+                    *expected,
+                    diagnostic("right", 0, 12, 13),
+                    diagnostic("point at end", 0, 12, 12),
+                ]
             # Publish before answering the outline request so the client has
             # the diagnostics when it builds the code-action context.
-            write(method="textDocument/publishDiagnostics",
-                  params={"uri": uri, "version": doc["version"], "diagnostics": published})
+            write(
+                method="textDocument/publishDiagnostics",
+                params={"uri": uri, "version": doc["version"], "diagnostics": published},
+            )
         if "--flat" in sys.argv:
-            send([{"name": "greet", "kind": 12, "location": location(uri, 0, 7)},
-                  {"name": "elsewhere", "kind": 12, "location": location(other, 2)}])
+            send(
+                [
+                    {"name": "greet", "kind": 12, "location": location(uri, 0, 7)},
+                    {"name": "elsewhere", "kind": 12, "location": location(other, 2)},
+                ]
+            )
             continue
         send([] if "--eof" in sys.argv else [{**symbol, "name": "outer", "children": [symbol]}])
     elif method == "workspace/symbol":
         assert params["query"] == "greet"
-        send([{"name": "greet", "kind": 12, "location": location(uri, 0, 7)},
-              {"name": "hidden", "kind": 12, "location": location(blocked, 0)}])
+        send(
+            [
+                {"name": "greet", "kind": 12, "location": location(uri, 0, 7)},
+                {"name": "hidden", "kind": 12, "location": location(blocked, 0)},
+            ]
+        )
     elif method == "textDocument/definition":
         assert params["position"] == selection["start"]
         send([{"targetUri": uri, "targetRange": selection, "targetSelectionRange": selection}])
     elif method == "textDocument/references":
         assert params["position"] == selection["start"]
         assert params["context"]["includeDeclaration"] is True
-        send([location(uri, 0, 7), location(uri, 1), location(other, 2), location(blocked, 3),
-              location("file:///outside.sym", 4), location("https://example.org/invalid", 5)])
+        send(
+            [
+                location(uri, 0, 7),
+                location(uri, 1),
+                location(other, 2),
+                location(blocked, 3),
+                location("file:///outside.sym", 4),
+                location("https://example.org/invalid", 5),
+            ]
+        )
     elif method == "textDocument/hover":
         if params["position"]["line"] == 1:
             send({"contents": "second occurrence"})
@@ -125,20 +152,43 @@ while (msg := receive()) is not None:
         edge = "from" if method.endswith("incomingCalls") else "to"
         site = span(2 if edge == "from" else 1, 0)
         sites = [site] * (201 if "--many-sites" in sys.argv else 1)
-        send([{edge: {**item, "name": edge, "uri": other}, "fromRanges": sites},
-              {edge: {**item, "name": "hidden", "uri": blocked}, "fromRanges": [site]}])
+        send(
+            [
+                {edge: {**item, "name": edge, "uri": other}, "fromRanges": sites},
+                {edge: {**item, "name": "hidden", "uri": blocked}, "fromRanges": [site]},
+            ]
+        )
     elif method == "textDocument/rename":
         target = blocked if params["newName"] == "forbidden" else other
-        send({"changes": {uri: [{"range": selection, "newText": params["newName"]}],
-                           target: [{"range": span(2, 0), "newText": params["newName"]}]}})
+        send(
+            {
+                "changes": {
+                    uri: [{"range": selection, "newText": params["newName"]}],
+                    target: [{"range": span(2, 0), "newText": params["newName"]}],
+                }
+            }
+        )
     elif method == "textDocument/codeAction":
         assert params["range"] == selection
         if "--diagnostics" in sys.argv or "--eof" in sys.argv:
             assert params["context"] == {"diagnostics": expected, "triggerKind": 1}, params["context"]
-        send([{"title": "Rename", "kind": "refactor", "edit": {"documentChanges": [
-            {"textDocument": {"uri": uri, "version": None},
-             "edits": [{"range": selection, "newText": "welcome"}]}]}},
-              {"title": "Run a command", "command": "never.execute", "arguments": ["hidden-argument"]}])
+        send(
+            [
+                {
+                    "title": "Rename",
+                    "kind": "refactor",
+                    "edit": {
+                        "documentChanges": [
+                            {
+                                "textDocument": {"uri": uri, "version": None},
+                                "edits": [{"range": selection, "newText": "welcome"}],
+                            }
+                        ]
+                    },
+                },
+                {"title": "Run a command", "command": "never.execute", "arguments": ["hidden-argument"]},
+            ]
+        )
     elif method == "textDocument/formatting":
         send([{"range": span(1, 0), "newText": "    greet"}])
     elif method == "$/cancelRequest":

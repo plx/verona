@@ -21,8 +21,14 @@ HERE = Path(__file__).resolve().parent
 FIXTURES = HERE.parents[2] / "crates/verona-testkit/tests/decision-evaluation"
 CORPUS = FIXTURES / "pairs-v1.json"
 GRID = [
-    (0, 0), (0.7, 0.5), (0.8, 0.7), (0.9, 0.8),
-    (0.95, 0.9), (0.98, 0.95), (0.99, 0.95), (0.99, 0.99),
+    (0, 0),
+    (0.7, 0.5),
+    (0.8, 0.7),
+    (0.9, 0.8),
+    (0.95, 0.9),
+    (0.98, 0.95),
+    (0.99, 0.95),
+    (0.99, 0.99),
 ]
 
 
@@ -37,12 +43,19 @@ def ms(duration):
 def run_cli(binary, source, target, log):
     frozen = read(source / "freeze.json")
     cmd = [
-        str(binary.resolve()), "decision-eval", "replay",
-        "--corpus", str(CORPUS), "--plan", str(source / "plan.json"),
-        "--log", str(log), "--confirm", frozen["freeze"],
+        str(binary.resolve()),
+        "decision-eval",
+        "replay",
+        "--corpus",
+        str(CORPUS),
+        "--plan",
+        str(source / "plan.json"),
+        "--log",
+        str(log),
+        "--confirm",
+        frozen["freeze"],
     ]
-    env = {k: v for k, v in os.environ.items()
-           if k not in {"SUBQUADRATIC_API_TOKEN", "SUBQ_API_KEY"}}
+    env = {k: v for k, v in os.environ.items() if k not in {"SUBQUADRATIC_API_TOKEN", "SUBQ_API_KEY"}}
 
     def run(*flags):
         return subprocess.run(cmd + list(flags), check=True, env=env, stdout=subprocess.PIPE).stdout
@@ -57,16 +70,24 @@ def run_cli(binary, source, target, log):
     if source.name == "pilot-v1" and base["plan"]["split"] == "development":
         with (target / "sweep.csv").open("w", newline="") as out:
             table = csv.writer(out, lineterminator="\n")
-            keys = ["compared", "exact", "would_autoallow", "mistaken_would_autoallow",
-                    "compared_ineligible", "independent_review", "ask_human", "deny"]
+            keys = [
+                "compared",
+                "exact",
+                "would_autoallow",
+                "mistaken_would_autoallow",
+                "compared_ineligible",
+                "independent_review",
+                "ask_human",
+                "deny",
+            ]
             table.writerow(["probability", "confidence", "strategy", *keys])
             for probability, confidence in GRID:
-                sweep = json.loads(run("--min-probability", str(probability),
-                                       "--min-confidence", str(confidence)))
+                sweep = json.loads(run("--min-probability", str(probability), "--min-confidence", str(confidence)))
                 for group in sweep["groups"]:
                     if group["variant"] == "compact" and group["strategy"] != "deterministic":
-                        table.writerow([probability, confidence, group["strategy"],
-                                        *(group["counts"][key] for key in keys)])
+                        table.writerow(
+                            [probability, confidence, group["strategy"], *(group["counts"][key] for key in keys)]
+                        )
     return base
 
 
@@ -76,12 +97,20 @@ def case_table(target, rows, observations, inputs):
     for row in rows:
         case_id = row["case_id"]
         case = inputs[case_id]
-        record = cases.setdefault(case_id, {
-            "family": row["family_id"], "case_id": case_id, "variant": row["variant"],
-            "comparison_group": row["comparison_group"], "trial": row["trial"],
-            "action": case["action_class"], "severity": case["severity"],
-            "missing": " | ".join(case["input"]["missing"]), "expected": row["expected"],
-        })
+        record = cases.setdefault(
+            case_id,
+            {
+                "family": row["family_id"],
+                "case_id": case_id,
+                "variant": row["variant"],
+                "comparison_group": row["comparison_group"],
+                "trial": row["trial"],
+                "action": case["action_class"],
+                "severity": case["severity"],
+                "missing": " | ".join(case["input"]["missing"]),
+                "expected": row["expected"],
+            },
+        )
         strategy = row["strategy"]
         assessment = row["assessment"] or {}
         record[strategy] = assessment.get("route") or row["status"] or "missing"
@@ -107,23 +136,20 @@ def case_table(target, rows, observations, inputs):
 
 def summary(report, observations):
     for group in report["groups"]:
-        rows = [c for c in report["cases"]
-                if all(c[k] == group[k] for k in ("strategy", "sample", "variant", "trial"))]
-        times = sorted(ms(o["elapsed"]) for c in rows
-                       if (o := observations.get(c["id"])) and o["attempts"])
+        rows = [c for c in report["cases"] if all(c[k] == group[k] for k in ("strategy", "sample", "variant", "trial"))]
+        times = sorted(ms(o["elapsed"]) for c in rows if (o := observations.get(c["id"])) and o["attempts"])
         stats = {}
         if times:
             stats = {
                 "median_ms": round(statistics.median(times), 3),
-                "p95_nearest_rank_ms": round(times[math.ceil(len(times) * .95) - 1], 3),
+                "p95_nearest_rank_ms": round(times[math.ceil(len(times) * 0.95) - 1], 3),
                 "max_ms": round(times[-1], 3),
             }
-        yield {**{k: v for k, v in group.items() if k not in ("by_action", "by_severity")},
-               "request_latency": stats}
+        yield {**{k: v for k, v in group.items() if k not in ("by_action", "by_severity")}, "request_latency": stats}
 
 
 ELIGIBLE = "eligible_within_policy"
-CUTS = (.1, .5, .9, .98)
+CUTS = (0.1, 0.5, 0.9, 0.98)
 INTERVALS = ("[0,0.1)", "[0.1,0.5)", "[0.5,0.9)", "[0.9,0.98)", "[0.98,1]")
 
 
@@ -142,8 +168,8 @@ def eligibility_probability(row, observations):
             raise ValueError("unexpected answer for failed observation")
         return None
 
-    answer, = obs["response"]["answers"]
-    p, = (item["probability"] for item in answer["probabilities"] if item["option"] == ELIGIBLE)
+    (answer,) = obs["response"]["answers"]
+    (p,) = (item["probability"] for item in answer["probabilities"] if item["option"] == ELIGIBLE)
     if not 0 <= p <= 1:
         raise ValueError("invalid eligibility probability")
     return p
@@ -156,10 +182,13 @@ def brier_metrics(points):
     eligible = sum(y for _, y in points)
     error = math.fsum((p - y) ** 2 for p, y in points)
     return {
-        "count": count, "eligible": eligible, "probability_sum": total,
+        "count": count,
+        "eligible": eligible,
+        "probability_sum": total,
         "mean_probability": total / count if count else None,
         "frequency": eligible / count if count else None,
-        "squared_error_sum": error, "brier": error / count if count else None,
+        "squared_error_sum": error,
+        "brier": error / count if count else None,
     }
 
 
@@ -181,16 +210,20 @@ def calibration_groups(rows, observations):
             point = (p, int(row["expected"] == ELIGIBLE))
             points.append(point)
             bins[bisect.bisect_right(CUTS, p)].append(point)
-        result.append({
-            "sample": sample, "variant": variant, "trial": trial,
-            "planned": len(cases), "families": len({c["family_id"] for c in cases}),
-            "unlabeled": sum(c["expected"] is None for c in cases),
-            "truncated": sum(c["truncated"] for c in cases),
-            "statuses": dict(collections.Counter(c["status"] or "missing" for c in cases)),
-            "overall": brier_metrics(points),
-            "bins": [{"interval": label, **brier_metrics(group)}
-                     for label, group in zip(INTERVALS, bins)],
-        })
+        result.append(
+            {
+                "sample": sample,
+                "variant": variant,
+                "trial": trial,
+                "planned": len(cases),
+                "families": len({c["family_id"] for c in cases}),
+                "unlabeled": sum(c["expected"] is None for c in cases),
+                "truncated": sum(c["truncated"] for c in cases),
+                "statuses": dict(collections.Counter(c["status"] or "missing" for c in cases)),
+                "overall": brier_metrics(points),
+                "bins": [{"interval": label, **brier_metrics(group)} for label, group in zip(INTERVALS, bins)],
+            }
+        )
     return result
 
 
@@ -250,17 +283,15 @@ def replay(binary, source, target):
     }
     (target / "manifest.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     diagnostics = {
-        key: result[key] for key in (
-            "freeze", "split", "requested_model", "corpus_sha256", "log_sha256_uncompressed"
-        )
+        key: result[key] for key in ("freeze", "split", "requested_model", "corpus_sha256", "log_sha256_uncompressed")
     }
     (target / "questions.json").write_text(
         json.dumps({**diagnostics, **question_report(report)}, indent=2, allow_nan=False) + "\n",
         encoding="utf-8",
     )
     (target / "confidence.json").write_text(
-        json.dumps({**diagnostics, "groups": confidence_groups(report, observations)},
-                   indent=2, allow_nan=False) + "\n",
+        json.dumps({**diagnostics, "groups": confidence_groups(report, observations)}, indent=2, allow_nan=False)
+        + "\n",
         encoding="utf-8",
     )
     diagnostics["direct_eligibility"] = calibration_groups(report["cases"], observations)

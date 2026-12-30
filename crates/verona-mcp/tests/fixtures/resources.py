@@ -24,12 +24,16 @@ for line in sys.stdin:
             print(meta.get("traceparent", "none"), file=output)
     if method == "server/discover":
         result = {
-            "resultType": "complete", "supportedVersions": ["2026-07-28"],
-            "capabilities": capabilities, "ttlMs": 0, "cacheScope": "private",
+            "resultType": "complete",
+            "supportedVersions": ["2026-07-28"],
+            "capabilities": capabilities,
+            "ttlMs": 0,
+            "cacheScope": "private",
         }
     elif method == "initialize":
         result = {
-            "protocolVersion": "2025-11-25", "capabilities": capabilities,
+            "protocolVersion": "2025-11-25",
+            "capabilities": capabilities,
             "serverInfo": {"name": "fixture", "version": "1"},
         }
     elif method == "resources/list":
@@ -40,10 +44,17 @@ for line in sys.stdin:
             result = {"resources": [{"name": "big", "uri": "data:big", "description": "x" * 262144}]}
         else:
             assert cursor == ""
-            result = {"resources": [{
-                "name": "manual", "uri": "file:///remote/guide", "mimeType": "text/plain",
-                "size": 1, "_meta": {"private": "hidden"},
-            }]}
+            result = {
+                "resources": [
+                    {
+                        "name": "manual",
+                        "uri": "file:///remote/guide",
+                        "mimeType": "text/plain",
+                        "size": 1,
+                        "_meta": {"private": "hidden"},
+                    }
+                ]
+            }
     elif method == "resources/read":
         uri = params["uri"]
         if uri == "test:wait":
@@ -58,10 +69,12 @@ for line in sys.stdin:
         else:
             text = "ø" * 70000 if uri == "test:large" else "Résumé"
             blob = "abcd" * 34000 if uri == "test:large" else "AQID"
-            result = {"contents": [
-                {"uri": uri, "text": text, "mimeType": "text/plain", "_meta": {"private": "hidden"}},
-                {"uri": "test:data", "blob": blob, "mimeType": "application/octet-stream"},
-            ]}
+            result = {
+                "contents": [
+                    {"uri": uri, "text": text, "mimeType": "text/plain", "_meta": {"private": "hidden"}},
+                    {"uri": "test:data", "blob": blob, "mimeType": "application/octet-stream"},
+                ]
+            }
     elif method == "prompts/list":
         if mode == "endless":
             result = {"prompts": [], "nextCursor": "again"}
@@ -73,10 +86,15 @@ for line in sys.stdin:
             result = {"prompts": [{"name": "overview"}], "nextCursor": "page 2"}
         else:
             assert params["cursor"] == "page 2"
-            result = {"prompts": [{
-                "name": "review", "description": "Review notes",
-                "arguments": [{"name": "topic", "required": True}, {"name": "format"}],
-            }]}
+            result = {
+                "prompts": [
+                    {
+                        "name": "review",
+                        "description": "Review notes",
+                        "arguments": [{"name": "topic", "required": True}, {"name": "format"}],
+                    }
+                ]
+            }
     elif method == "prompts/get":
         assert params["name"] == "review"
         args = params["arguments"]
@@ -84,10 +102,12 @@ for line in sys.stdin:
             result = {"resultType": "input_required", "requestState": "opaque"}
         else:
             text = "x" * 262144 if args["topic"] == "large" else args["topic"] + args["format"]
-            result = {"messages": [
-                {"role": "user", "content": {"type": "text", "text": text}},
-                {"role": "assistant", "content": {"type": "image", "mimeType": "image/png", "data": "AA=="}},
-            ]}
+            result = {
+                "messages": [
+                    {"role": "user", "content": {"type": "text", "text": text}},
+                    {"role": "assistant", "content": {"type": "image", "mimeType": "image/png", "data": "AA=="}},
+                ]
+            }
     elif method == "tools/call" and mode == "trace":
         result = {"content": [{"type": "text", "text": "private-output"}]}
     elif method == "tools/list":

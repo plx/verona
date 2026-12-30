@@ -22,11 +22,12 @@ CALLS = {
 def prepare(root, case, workspace, tracing):
     # Use the workspace's exact tracing version and features in the native control.
     native = (
-        f'version = {json.dumps(tracing["req"])}, features = {json.dumps(tracing["features"])}, '
-        f'default-features = {json.dumps(tracing["uses_default_features"])}'
+        f"version = {json.dumps(tracing['req'])}, features = {json.dumps(tracing['features'])}, "
+        f"default-features = {json.dumps(tracing['uses_default_features'])}"
     )
     facade = f'package = "verona-log", path = {json.dumps(str(HERE), ensure_ascii=False)}'
-    (root / "Cargo.toml").write_text(f"""
+    (root / "Cargo.toml").write_text(
+        f"""
 [workspace]
 [package]
 name = "compile-consumer"
@@ -34,12 +35,14 @@ version = "0.0.0"
 edition = "2024"
 
 [dependencies]
-{case} = {{ {native if case == 'tracing' else facade} }}
+{case} = {{ {native if case == "tracing" else facade} }}
 
 [profile.dev]
 debug = false
 incremental = false
-""", encoding="utf-8")
+""",
+        encoding="utf-8",
+    )
     bins = root / "src" / "bin"
     bins.mkdir(parents=True)
     for name, count in SITES.items():
@@ -60,14 +63,26 @@ def measure(case, workspace, tracing):
         subprocess.run([CARGO, "tree", *args], check=True, stdout=subprocess.DEVNULL, cwd=HERE)
         sample = []
         for name in SITES:
-            cmd = [CARGO, "build", *args, "--quiet", "--locked", "--jobs", "4",
-                   "--target-dir", root / "target", "--bin", name,
-                   "--message-format=json-render-diagnostics"]
+            cmd = [
+                CARGO,
+                "build",
+                *args,
+                "--quiet",
+                "--locked",
+                "--jobs",
+                "4",
+                "--target-dir",
+                root / "target",
+                "--bin",
+                name,
+                "--message-format=json-render-diagnostics",
+            ]
             start = perf_counter()
             build = subprocess.run(cmd, check=True, cwd=HERE, stdout=subprocess.PIPE, text=True)
             sample.append(perf_counter() - start)
             compiled = [
-                item["target"]["name"] for item in map(json.loads, build.stdout.splitlines())
+                item["target"]["name"]
+                for item in map(json.loads, build.stdout.splitlines())
                 if item["reason"] == "compiler-artifact" and not item["fresh"]
             ]
             if name not in compiled or (name == "cold") != (len(compiled) > 1):
@@ -81,16 +96,18 @@ def main():
     args = parser.parse_args()
     if args.samples < 1:
         parser.error("--samples must be positive")
-    metadata = json.loads(subprocess.check_output(
-        [CARGO, "metadata", "--locked", "--offline", "--format-version=1", "--no-deps"], cwd=HERE
-    ))
+    metadata = json.loads(
+        subprocess.check_output(
+            [CARGO, "metadata", "--locked", "--offline", "--format-version=1", "--no-deps"], cwd=HERE
+        )
+    )
     log = next(p for p in metadata["packages"] if p["name"] == "verona-log")
     tracing = next(d for d in log["dependencies"] if d["name"] == "tracing")
     workspace = Path(metadata["workspace_root"])
     samples = {case: [] for case in CALLS}
     print("Build seconds", SITES)
     for trial in range(args.samples):
-        for case in (reversed(CALLS) if trial % 2 else CALLS):
+        for case in reversed(CALLS) if trial % 2 else CALLS:
             times = measure(case, workspace, tracing)
             samples[case].append(times)
             print(trial + 1, case, *times, flush=True)

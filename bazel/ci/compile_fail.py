@@ -32,9 +32,17 @@ def main():
         sys.exit("Found no compile_fail example under crates/*/src")
     crates = sorted({path.split("/")[1] for path, _ in fences})
     run = subprocess.run(
-        ["bazel", "test", "--config=nightly", "--test_output=all",
-         *(f"//crates/{crate}:doc_tests" for crate in crates)],
-        stdout=subprocess.PIPE, text=True, check=False)
+        [
+            "bazel",
+            "test",
+            "--config=nightly",
+            "--test_output=all",
+            *(f"//crates/{crate}:doc_tests" for crate in crates),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
     sys.stdout.write(run.stdout)
     if run.returncode:
         sys.exit(run.returncode)

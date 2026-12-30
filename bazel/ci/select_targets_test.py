@@ -47,8 +47,10 @@ class SelectTargets(unittest.TestCase):
             "PATH": f"{programs}:{os.environ['PATH']}",
             "GIT_CONFIG_GLOBAL": os.devnull,
             "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_AUTHOR_NAME": "a", "GIT_AUTHOR_EMAIL": "a@example.invalid",
-            "GIT_COMMITTER_NAME": "a", "GIT_COMMITTER_EMAIL": "a@example.invalid",
+            "GIT_AUTHOR_NAME": "a",
+            "GIT_AUTHOR_EMAIL": "a@example.invalid",
+            "GIT_COMMITTER_NAME": "a",
+            "GIT_COMMITTER_EMAIL": "a@example.invalid",
         }
         self.git("init", "--quiet", "--initial-branch=topic")
         self.base = self.commit("README.md")
@@ -68,9 +70,25 @@ class SelectTargets(unittest.TestCase):
         """The mode, the chosen targets and the calls of the stand-in."""
         self.log.write_text("")
         run = subprocess.run(
-            [sys.executable, "-B", SCRIPT, "--base", base, "--bazel-diff", self.tool,
-             "--cache", self.cache, "--output", self.output],
-            cwd=self.repo, env=self.env, text=True, stdout=subprocess.PIPE, check=True)
+            [
+                sys.executable,
+                "-B",
+                SCRIPT,
+                "--base",
+                base,
+                "--bazel-diff",
+                self.tool,
+                "--cache",
+                self.cache,
+                "--output",
+                self.output,
+            ],
+            cwd=self.repo,
+            env=self.env,
+            text=True,
+            stdout=subprocess.PIPE,
+            check=True,
+        )
         targets = self.output.read_text().split() if self.output.exists() else []
         return run.stdout.strip(), targets, [json.loads(line) for line in self.log.read_text().splitlines()]
 
@@ -97,8 +115,16 @@ class SelectTargets(unittest.TestCase):
             self.assertIn("--partialGraphRebuildPattern=Cargo.toml", call)
 
     def test_what_no_target_describes_selects_everything(self):
-        for path in [".bazelrc", "MODULE.bazel", "rustfmt.toml", "clippy.toml", "pyproject.toml",
-                     "uv.lock", "bazel/ci/select.sh", ".github/workflows/ci.yml"]:
+        for path in [
+            ".bazelrc",
+            "MODULE.bazel",
+            "rustfmt.toml",
+            "clippy.toml",
+            "pyproject.toml",
+            "uv.lock",
+            "bazel/ci/select.sh",
+            ".github/workflows/ci.yml",
+        ]:
             with self.subTest(path):
                 self.commit(path)
                 self.assertEqual(self.select(), ("mode=all", ["//..."], []))

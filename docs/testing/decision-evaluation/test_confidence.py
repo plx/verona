@@ -23,10 +23,7 @@ def example(key, p=0.75, c=0.5, flags=(), axes=("direct",)):
                 "confidence": c,
                 "probabilities": [
                     {"option": "first", "probability": p},
-                    *(
-                        {"option": str(j), "probability": (1 - p) / others}
-                        for j in range(others)
-                    ),
+                    *({"option": str(j), "probability": (1 - p) / others} for j in range(others)),
                 ],
             }
         )
@@ -50,8 +47,7 @@ def inputs(*pairs):
         "thresholds": None,
         "plan": {
             "policies": [
-                {"strategy": s, "min_probability": "0.75", "min_confidence": "0.5"}
-                for s in ("decomposed", "direct")
+                {"strategy": s, "min_probability": "0.75", "min_confidence": "0.5"} for s in ("decomposed", "direct")
             ]
         },
         "cases": [row for row, _ in pairs],
@@ -67,9 +63,7 @@ def bucket(*pairs):
 class Confidence(unittest.TestCase):
     def test_inclusive_cutoffs_and_all_four_outcomes(self):
         pairs = []
-        for p, c in product(
-            [math.nextafter(0.75, 0), 0.75, 1], [math.nextafter(0.5, 0), 0.5, 1]
-        ):
+        for p, c in product([math.nextafter(0.75, 0), 0.75, 1], [math.nextafter(0.5, 0), 0.5, 1]):
             flags = []
             if p < 0.75:
                 flags.append("low_probability")
@@ -79,19 +73,14 @@ class Confidence(unittest.TestCase):
         report, observations = inputs(*pairs)
         result = bucket(*pairs)
         self.assertEqual(
-            [
-                result[k]
-                for k in ("neither", "probability_only", "confidence_only", "both")
-            ],
+            [result[k] for k in ("neither", "probability_only", "confidence_only", "both")],
             [4, 2, 2, 1],
         )
         self.assertEqual(result["answers"], 9)
         self.assertEqual(result["wire_answers"], 0)
         self.assertIsNone(result["max_wire_gap"])
         # The largest gap pairs confidence 1 with the draw just below 0.75.
-        self.assertEqual(
-            result["max_normalized_gap"], 2 * (1 - math.nextafter(0.75, 0))
-        )
+        self.assertEqual(result["max_normalized_gap"], 2 * (1 - math.nextafter(0.75, 0)))
         self.assertEqual(
             confidence_groups(report, observations),
             confidence_groups(report, dict(reversed(list(observations.items())))),
@@ -99,9 +88,7 @@ class Confidence(unittest.TestCase):
 
     def test_ties_count_separately_and_keep_the_providers_selected_option(self):
         delta = 2e-10
-        row, obs = example(
-            "a", 0.5 - delta, 0.25, ["tie", "low_probability", "low_confidence"]
-        )
+        row, obs = example("a", 0.5 - delta, 0.25, ["tie", "low_probability", "low_confidence"])
         obs["wire"] = {
             "answers": {
                 "q0": {
@@ -140,10 +127,7 @@ class Confidence(unittest.TestCase):
         row, obs = example("boundary", flags=["low_probability"])
         answer = obs["response"]["answers"][0]
         values = {"c": 0.20001, "b": 0.7, "a": 0.1}
-        answer["probabilities"] = [
-            {"option": label, "probability": value / 1.00001}
-            for label, value in values.items()
-        ]
+        answer["probabilities"] = [{"option": label, "probability": value / 1.00001} for label, value in values.items()]
         answer["top"] = "b"
         row["assessment"]["reasons"][0]["detail"][1] = "b"
         obs["wire"] = {
@@ -178,11 +162,7 @@ class Confidence(unittest.TestCase):
             records, _, statuses = checkpoints(prefix)
             self.assertEqual(statuses["skipped"], 1)
             self.assertEqual(statuses["answered"], int(final == "answered"))
-            current = (
-                row
-                if final == "answered"
-                else row | {"status": final, "assessment": None}
-            )
+            current = row if final == "answered" else row | {"status": final, "assessment": None}
             report, _ = inputs((current, None))
             (group,) = confidence_groups(report, records)
             self.assertEqual(group["statuses"], {final: 1})
@@ -205,14 +185,8 @@ class Confidence(unittest.TestCase):
         self.assertEqual(len(groups), 16)
         for g in groups:
             self.assertEqual(g["planned"], 1)
-            expected = (
-                [(2, 4), (3, 4)]
-                if g["policy"]["strategy"] == "decomposed"
-                else [(2, 1)]
-            )
-            self.assertEqual(
-                [(b["options"], b["answers"]) for b in g["by_option_count"]], expected
-            )
+            expected = [(2, 4), (3, 4)] if g["policy"]["strategy"] == "decomposed" else [(2, 1)]
+            self.assertEqual([(b["options"], b["answers"]) for b in g["by_option_count"]], expected)
 
     def test_non_assessments_stay_out_of_the_score_counts(self):
         pairs = []
@@ -227,9 +201,7 @@ class Confidence(unittest.TestCase):
             group["statuses"],
             {"missing": 1, "uncertain": 1, "timeout": 1, "skipped": 1, "answered": 1},
         )
-        self.assertEqual(
-            (group["planned"], group["assessed"], group["truncated"]), (5, 0, 1)
-        )
+        self.assertEqual((group["planned"], group["assessed"], group["truncated"]), (5, 0, 1))
         self.assertEqual(group["by_option_count"], [])
 
     def test_wrong_joins_flags_and_wire_values_are_rejected(self):

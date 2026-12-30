@@ -35,9 +35,7 @@ timeout_sec = 30
 """
     )
     # Keep the disposable service on loopback without a proxy sidecar.
-    (environment / "docker-compose.yaml").write_text(
-        "services:\n  main:\n    network_mode: none\n"
-    )
+    (environment / "docker-compose.yaml").write_text("services:\n  main:\n    network_mode: none\n")
     shutil.copyfile(Path(__file__).with_name("fixture.py"), environment / "fixture.py")
     (environment / "Dockerfile").write_text(
         f"""FROM python:3.13.18-slim-bookworm
@@ -78,11 +76,7 @@ def verify(path: Path) -> str:
     assert journal.stat().st_mode & 0o077 == 0
     # Inspect only our synthetic fixture's database. Never unpack task paths.
     with tarfile.open(journal) as archive:
-        (member,) = [
-            m
-            for m in archive
-            if m.isfile() and m.name.endswith(f"/sessions/{session}.db")
-        ]
+        (member,) = [m for m in archive if m.isfile() and m.name.endswith(f"/sessions/{session}.db")]
         with TemporaryDirectory() as tmp:
             db = Path(tmp) / "trial.db"
             db.write_bytes(archive.extractfile(member).read())
@@ -94,9 +88,7 @@ def verify(path: Path) -> str:
             connection.close()
     assert events.count(("invocation.completed",)) == steps + 1, events
     assert events.count(("operation.completed",)) == steps, events
-    print(
-        f"{name} passed with {steps} completed tools and {len(events)} journal events"
-    )
+    print(f"{name} passed with {steps} completed tools and {len(events)} journal events")
     return name
 
 
@@ -104,9 +96,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument(
-        "--docker-plugins", type=Path, default=Path.home() / ".docker/cli-plugins"
-    )
+    parser.add_argument("--docker-plugins", type=Path, default=Path.home() / ".docker/cli-plugins")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     root = args.output.resolve()

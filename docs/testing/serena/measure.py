@@ -23,12 +23,20 @@ NAMES = ("get_symbols_overview", "find_symbol", "find_referencing_symbols")
 PREFIX = "mcp__serena__"
 TASKS = (
     ("outline", "List the functions in pricing.cpp.", "read", {}, {"depth": 1}),
-    ("body", "Show the body of shipping::cents in pricing.cpp.", "grep",
-     {"pattern": r"^int cents\(", "output_mode": "content"},
-     {"name_path_pattern": "shipping/cents", "include_body": True}),
-    ("refs", "Find callers of shipping::cents in pricing.cpp.", "grep",
-     {"pattern": r"\bcents\b", "output_mode": "content"},
-     {"name_path": "shipping/cents"}),
+    (
+        "body",
+        "Show the body of shipping::cents in pricing.cpp.",
+        "grep",
+        {"pattern": r"^int cents\(", "output_mode": "content"},
+        {"name_path_pattern": "shipping/cents", "include_body": True},
+    ),
+    (
+        "refs",
+        "Find callers of shipping::cents in pricing.cpp.",
+        "grep",
+        {"pattern": r"\bcents\b", "output_mode": "content"},
+        {"name_path": "shipping/cents"},
+    ),
 )
 
 
@@ -48,10 +56,7 @@ def config(serena, project):
     if server["command"] != str(serena) or str(project) not in server["args"]:
         raise RuntimeError("the recipe must point only to the private sample")
     # These grants belong only to the temporary host and synthetic checkout.
-    rules = "".join(
-        f'[[permissions.rules]]\neffect="allow"\ntool={{name="{PREFIX}{name}"}}\n'
-        for name in NAMES
-    )
+    rules = "".join(f'[[permissions.rules]]\neffect="allow"\ntool={{name="{PREFIX}{name}"}}\n' for name in NAMES)
     return sample + "\n" + rules
 
 
@@ -65,16 +70,24 @@ def response(call, model):
         delta = {"type": "text_delta", "text": "Complete."}
     # Synthetic usage fields satisfy the wire contract. They are never scored.
     events = [
-        {"type": "message_start", "message": {
-            "id": "call" if call else "done", "model": model,
-            "role": "assistant", "content": [],
-            "usage": {"input_tokens": 8, "output_tokens": 1}}},
+        {
+            "type": "message_start",
+            "message": {
+                "id": "call" if call else "done",
+                "model": model,
+                "role": "assistant",
+                "content": [],
+                "usage": {"input_tokens": 8, "output_tokens": 1},
+            },
+        },
         {"type": "content_block_start", "index": 0, "content_block": block},
         {"type": "content_block_delta", "index": 0, "delta": delta},
         {"type": "content_block_stop", "index": 0},
-        {"type": "message_delta", "delta": {
-            "stop_reason": "tool_use" if call else "end_turn",
-            "stop_sequence": None}, "usage": {"output_tokens": 2}},
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": "tool_use" if call else "end_turn", "stop_sequence": None},
+            "usage": {"output_tokens": 2},
+        },
         {"type": "message_stop"},
     ]
     return "".join(f"event: {e['type']}\ndata: {compact(e)}\n\n" for e in events).encode()
@@ -129,10 +142,16 @@ def trial(binary, project, env, index, enabled):
         try:
             start = time.monotonic()
             result = subprocess.run(
-                [binary, "run", "-o", "json", prompt], cwd=project,
-                env=dict(env, ANTHROPIC_API_KEY="local-fixture-only",
-                         ANTHROPIC_BASE_URL=f"http://127.0.0.1:{endpoint.server_port}"),
-                stdout=subprocess.PIPE, check=True, timeout=180,
+                [binary, "run", "-o", "json", prompt],
+                cwd=project,
+                env=dict(
+                    env,
+                    ANTHROPIC_API_KEY="local-fixture-only",
+                    ANTHROPIC_BASE_URL=f"http://127.0.0.1:{endpoint.server_port}",
+                ),
+                stdout=subprocess.PIPE,
+                check=True,
+                timeout=180,
             )
             elapsed = time.monotonic() - start
         finally:
@@ -148,8 +167,7 @@ def trial(binary, project, env, index, enabled):
     if names != expected:
         raise RuntimeError(f"unexpected MCP declarations {names}")
     receipt = requests[1]["messages"][-1]["content"][0]
-    if (receipt.get("type") != "tool_result"
-            or receipt.get("tool_use_id") != "sample" or receipt.get("is_error")):
+    if receipt.get("type") != "tool_result" or receipt.get("tool_use_id") != "sample" or receipt.get("is_error"):
         raise RuntimeError(f"tool failed for {task}")
     content = receipt["content"]
     if "Untrusted tool output" not in content[0]["text"]:
@@ -158,8 +176,7 @@ def trial(binary, project, env, index, enabled):
     if enabled and notice not in content[1]["text"]:
         raise RuntimeError("missing MCP provenance")
     check_evidence(task, enabled, content[-1]["text"])
-    return {"declarations": byte_count(tools), "content": byte_count(content),
-            "seconds": round(elapsed, 3)}
+    return {"declarations": byte_count(tools), "content": byte_count(content), "seconds": round(elapsed, 3)}
 
 
 def measure(binary, serena, repeats, root):
@@ -172,13 +189,21 @@ def measure(binary, serena, repeats, root):
     cfg.parent.mkdir(parents=True)
     env = {
         "PATH": os.pathsep.join([str(serena.parent), "/usr/bin", "/bin", "/usr/local/bin"]),
-        "HOME": str(home), "SERENA_HOME": str(home / ".serena"),
-        "VERONA_HOME": str(cfg.parents[1]), "TMPDIR": str(root),
-        "LANG": "en_US.UTF-8", "NO_PROXY": "127.0.0.1,localhost",
+        "HOME": str(home),
+        "SERENA_HOME": str(home / ".serena"),
+        "VERONA_HOME": str(cfg.parents[1]),
+        "TMPDIR": str(root),
+        "LANG": "en_US.UTF-8",
+        "NO_PROXY": "127.0.0.1,localhost",
     }
-    subprocess.run([serena, "project", "create", "--language", "cpp",
-                    "--name", "verona-sample", project], cwd=project, env=env,
-                   check=True, timeout=120, stdout=subprocess.DEVNULL)
+    subprocess.run(
+        [serena, "project", "create", "--language", "cpp", "--name", "verona-sample", project],
+        cwd=project,
+        env=env,
+        check=True,
+        timeout=120,
+        stdout=subprocess.DEVNULL,
+    )
     settings = project / ".serena" / "project.yml"
     original = settings.read_text()
     if original.count("\nread_only: false") != 1:
@@ -187,7 +212,7 @@ def measure(binary, serena, repeats, root):
     samples = {}
     for run in range(repeats):
         for index, (task, *_) in enumerate(TASKS):
-            for enabled in ([True, False] if run % 2 else [False, True]):
+            for enabled in [True, False] if run % 2 else [False, True]:
                 cfg.write_text(config(serena, project) if enabled else "")
                 key = f"{task}/{'serena' if enabled else 'builtin'}"
                 point = trial(binary, project, env, index, enabled)
@@ -199,9 +224,7 @@ def measure(binary, serena, repeats, root):
         for field in ("declarations", "content"):
             if len({v[field] for v in values}) != 1:
                 raise RuntimeError(f"unstable {field} in {key}")
-        print("median", key, compact({
-            field: statistics.median(v[field] for v in values) for field in values[0]
-        }))
+        print("median", key, compact({field: statistics.median(v[field] for v in values) for field in values[0]}))
 
 
 if __name__ == "__main__":
@@ -213,5 +236,9 @@ if __name__ == "__main__":
     if options.repeats < 1:
         parser.error("--repeats must be positive")
     with tempfile.TemporaryDirectory(prefix="verona-serena-") as directory:
-        measure(options.verona.resolve(strict=True), options.serena.resolve(strict=True),
-                options.repeats, Path(directory).resolve())
+        measure(
+            options.verona.resolve(strict=True),
+            options.serena.resolve(strict=True),
+            options.repeats,
+            Path(directory).resolve(),
+        )

@@ -7,18 +7,10 @@ import dupes
 
 
 def main():
-    paths = [
-        path
-        for path in sorted(Path("crates").glob("*/**/*.rs"))
-        if path.parts[2] in ("src", "tests")
-    ]
+    paths = [path for path in sorted(Path("crates").glob("*/**/*.rs")) if path.parts[2] in ("src", "tests")]
     if not paths:
         sys.exit("Found no Rust source under crates")
-    errors = [
-        error
-        for path in paths
-        for error in dupes.marker_errors(path, path.read_text(encoding="utf-8"))
-    ]
+    errors = [error for path in paths for error in dupes.marker_errors(path, path.read_text(encoding="utf-8"))]
     if errors:
         sys.exit("\n".join(errors))
 

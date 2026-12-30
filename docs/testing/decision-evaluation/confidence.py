@@ -46,11 +46,7 @@ def observations_for(row, observations, policy):
             raise ValueError("missing final observation")
         return
     response = observed["response"]
-    if (
-        observed["id"] != row["id"]
-        or observed["status"] != status
-        or (status == "answered") != (response is not None)
-    ):
+    if observed["id"] != row["id"] or observed["status"] != status or (status == "answered") != (response is not None):
         raise ValueError("observation differs from verified replay")
     if assessment is None:
         return
@@ -69,9 +65,7 @@ def observations_for(row, observations, policy):
     expected = Counter()
     for i, (axis, answer) in enumerate(zip(axes, response["answers"], strict=True)):
         top, confidence = answer["top"], answer["confidence"]
-        scores = {
-            item["option"]: item["probability"] for item in answer["probabilities"]
-        }
+        scores = {item["option"]: item["probability"] for item in answer["probabilities"]}
         k = len(scores)
         if (
             k < 2
@@ -92,11 +86,7 @@ def observations_for(row, observations, policy):
             expected["low_probability", axis] += 1
         if low_c:
             expected["low_confidence", axis] += 1
-        raw_gap = (
-            None
-            if wire is None
-            else wire_gap(wire["answers"][f"q{i}"], scores, confidence)
-        )
+        raw_gap = None if wire is None else wire_gap(wire["answers"][f"q{i}"], scores, confidence)
         yield k, low_p, low_c, tie, gap(p, confidence, k), raw_gap
     if assessment["strategy"] != row["strategy"] or evidence != expected:
         raise ValueError("choice or flags differ from verified replay")
@@ -148,11 +138,7 @@ def confidence_groups(report, observations):
         strategy = row["strategy"]
         if strategy == "deterministic":
             continue
-        if (
-            strategy not in ("direct", "decomposed")
-            or len(policies[strategy]) != 1
-            or row["id"] in seen
-        ):
+        if strategy not in ("direct", "decomposed") or len(policies[strategy]) != 1 or row["id"] in seen:
             raise ValueError("duplicate experiment or ambiguous strategy")
         seen.add(row["id"])
         groups[strategy, row["sample"], row["variant"], row["trial"]].append(row)

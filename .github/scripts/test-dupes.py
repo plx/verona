@@ -14,7 +14,7 @@ START = "// jscpd:ignore-start independent mirror, #123\n"
 END = "// jscpd:ignore-end\n"
 
 # Keep an example of the repeated layered-config helpers even after #1041.
-HELPERS = '''fn scratch() -> TempDir {
+HELPERS = """fn scratch() -> TempDir {
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     fs::create_dir(dir.path().join(".verona")).unwrap();
     dir
@@ -23,7 +23,7 @@ HELPERS = '''fn scratch() -> TempDir {
 fn write(path: &Path, text: &str) {
     fs::write(path, text).expect("write config file");
 }
-'''
+"""
 
 
 def body(name):
@@ -39,8 +39,14 @@ def put(root, name, source):
 
 
 def run(root, *args, success=True):
-    result = subprocess.run([sys.executable, SCRIPT, *args], cwd=root,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
+    result = subprocess.run(
+        [sys.executable, SCRIPT, *args],
+        cwd=root,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        check=False,
+    )
     if (result.returncode == 0) != success:
         raise AssertionError(f"{args} exited {result.returncode}\n{result.stdout}")
     return result.stdout
@@ -48,20 +54,33 @@ def run(root, *args, success=True):
 
 def commit(root):
     subprocess.run(["git", "add", "crates"], cwd=root, check=True)
-    subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
-                    "commit", "-qm", "fixture", "--no-gpg-sign"], cwd=root, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "fixture",
+            "--no-gpg-sign",
+        ],
+        cwd=root,
+        check=True,
+    )
     return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
 
 
 def markers(root):
-    strings = r'''const A: &str = "escaped \" // jscpd:ignore-start";
+    strings = r"""const A: &str = "escaped \" // jscpd:ignore-start";
 const B: &str = r##" "#
     // jscpd:ignore-end
 "##;
 const C: &[u8] = br#"/* jscpd:ignore-start */"#;
 fn borrow<'a>(s: &'a str) -> &'a str { s }
 const QUOTE: char = '"';
-'''
+"""
     put(root, "a/src/messages.rs", strings + START + "fn f() {}\n" + END)
     put(root, "a/tests/other.rs", "/* nested /* ok */ jscpd:ignore-start mirrored (#12). */\n" + END)
     run(root, "markers")
