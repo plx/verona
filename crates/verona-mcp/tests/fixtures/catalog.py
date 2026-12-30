@@ -1,8 +1,8 @@
 """Paginated server that changes its inventory without changing the epoch (#232)."""
 
 import json
-from pathlib import Path
 import sys
+from pathlib import Path
 
 mode = sys.argv[1]
 changed = Path("catalog-changed")

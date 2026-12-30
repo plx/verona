@@ -9,12 +9,11 @@ import errno
 import http.server
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import threading
-
+from pathlib import Path
 
 MODEL = "gpt-4.1"
 QUESTION = "fixture-question"
@@ -31,16 +30,16 @@ class Provider(http.server.BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         authorized = self.headers.get("Authorization") == f"Bearer {KEY}"
         self.server.requests.append((self.path, authorized, QUESTION in json.dumps(request["input"])))
-        response = dict(id="resp_fixture", object="response", model=MODEL)
-        message = dict(type="message", id="msg_fixture", role="assistant", status="completed",
-                       content=[dict(type="output_text", text=ANSWER, annotations=[])])
+        response = {"id": "resp_fixture", "object": "response", "model": MODEL}
+        message = {"type": "message", "id": "msg_fixture", "role": "assistant", "status": "completed",
+                       "content": [{"type": "output_text", "text": ANSWER, "annotations": []}]}
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         for index, (state, output) in enumerate([("created", []), ("completed", [message])]):
             status = "in_progress" if index == 0 else "completed"
-            event = dict(type=f"response.{state}", sequence_number=index,
-                         response=dict(response, status=status, output=output))
+            event = {"type": f"response.{state}", "sequence_number": index,
+                         "response": dict(response, status=status, output=output)}
             self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
 
 
@@ -67,7 +66,7 @@ def run_cli(binary, project, env):
         result = subprocess.run(
             [binary, "run", "--model", MODEL, QUESTION, "--log-format", "json", "--log-level", "warn"],
             env=env, cwd=project, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=writer,
-            timeout=60,
+            timeout=60, check=False,
         )
     finally:
         os.close(writer)
@@ -110,9 +109,9 @@ def probe(binary, *, opt_in, disclose):
         path = project / ".verona/agents/private-path-canary.md"
         path.parent.mkdir(parents=True)
         path.write_text("---\ndescription: ' '\n---\nRead the greeting.")
-        env = dict(PATH=os.defpath, HOME=str(project / "user"), VERONA_HOME=str(project / "home"),
-                   OPENAI_API_KEY=KEY, OPENAI_BASE_URL=f"http://127.0.0.1:{server.server_port}/v1",
-                   NO_PROXY="127.0.0.1")
+        env = {"PATH": os.defpath, "HOME": str(project / "user"), "VERONA_HOME": str(project / "home"),
+                   "OPENAI_API_KEY": KEY, "OPENAI_BASE_URL": f"http://127.0.0.1:{server.server_port}/v1",
+                   "NO_PROXY": "127.0.0.1"}
         if opt_in:
             env["VERONA_LOG_PRIVATE"] = "1"
         server.requests = []

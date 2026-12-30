@@ -5,7 +5,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-
 TOOL = Path(sys.argv[1]).absolute()
 BASELINE = "crates/verona-core/tests/conventions/conventions.baseline"
 RULES = Path(BASELINE).with_name("conventions.rules")
@@ -25,7 +24,7 @@ def commit(root, text):
 
 def check(root, base, text, success, *messages):
     (root / BASELINE).write_text(text, encoding="utf-8")
-    result = subprocess.run([TOOL, base], cwd=root, capture_output=True, text=True)
+    result = subprocess.run([TOOL, base], cwd=root, capture_output=True, text=True, check=False)
     output = result.stdout + result.stderr
     if (result.returncode == 0) != success or any(m not in output for m in messages):
         raise AssertionError(f"{base} gave {result.returncode} for {text!r}\n{output}")

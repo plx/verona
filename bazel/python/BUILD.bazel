@@ -1,4 +1,4 @@
-"""The pinned Python, for tests in other languages that start it themselves."""
+"""The pinned Python and ruff, for whatever is not a Python target."""
 
 load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
 load("@bazel_skylib//rules:select_file.bzl", "select_file")
@@ -25,4 +25,13 @@ filegroup(
     srcs = [":interpreter"],
     data = ["@rules_python//python:current_py_toolchain"],
     visibility = ["//visibility:public"],
+)
+
+# `bazel run --run_in_cwd //bazel/python:ruff -- check` lints the Python code.
+copy_file(
+    name = "ruff",
+    src = "@verona_pypi//ruff:data",
+    out = "bin/ruff",
+    allow_symlink = True,
+    is_executable = True,
 )

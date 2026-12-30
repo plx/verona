@@ -6,7 +6,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-
 SCRIPT = Path(__file__).with_name("review-issue.py").absolute()
 
 

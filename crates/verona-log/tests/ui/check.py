@@ -6,14 +6,14 @@ Use --features http,model-ids,uuid on the outer test for the isolation matrix.
 Use --all-features to include development rendering in a debug build.
 """
 import hashlib
-from itertools import combinations
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+from itertools import combinations
+from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CRATE = HERE.parents[1]
@@ -91,7 +91,7 @@ def compile_cases(root, target, action, positive, negative, features):
             if "//~" in text:
                 expected[source.name, line] = text.split("//~")[1].strip().split(" ", 1)
 
-    result = subprocess.run(cmd, cwd=CRATE, capture_output=True, text=True)
+    result = subprocess.run(cmd, cwd=CRATE, capture_output=True, text=True, check=False)
     errors = []
     direct = set()
     expanded = set()

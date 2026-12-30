@@ -10,14 +10,13 @@ union or a hard-coded target directory could select a different binary.
 import argparse
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
-
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "bazel/tests"))
-from logging_profiles_test import probe  # noqa: E402
+from logging_profiles_test import probe
 
 POLICY = {"verona-cli", "verona-telemetry", "verona-log"}
 REQUIRED = POLICY | {"verona-log-macros", "tracing"}

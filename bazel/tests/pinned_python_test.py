@@ -5,7 +5,6 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-
 COMMENT = re.compile(r"^\s*//")
 
 # Lines that name it on purpose, for each file.

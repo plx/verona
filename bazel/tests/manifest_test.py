@@ -1,9 +1,10 @@
 """Versions that Bazel, Cargo and the workflows each spell out must agree."""
 
 import re
-import tomllib
 import unittest
 from pathlib import Path
+
+import tomllib
 
 
 def read(path):

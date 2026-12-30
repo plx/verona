@@ -72,6 +72,11 @@ jobs:
           # Exit code 4 means that all is built and no chosen target is a test
           # for this host.
           bazel test --config=lint --target_pattern_file="$RUNNER_TEMP/targets.txt" || [[ $? == 4 ]]
+      - name: Lint and check the format of Python code
+        if: runner.os == 'Linux'
+        run: |
+          bazel run --run_in_cwd //bazel/python:ruff -- check
+          bazel run --run_in_cwd //bazel/python:ruff -- format --check
       # Both need the host: a Docker daemon and /dev/kvm. A cached pass is
       # kept until the tools, the tests or the guest image change.
       - name: Test the file and shell tools in Docker
@@ -186,9 +191,9 @@ jobs:
         run: |
           go install "github.com/rhysd/actionlint/cmd/actionlint@v${ACTIONLINT_VERSION}"
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-      # The Bazel jobs run these two.
+      # The Bazel jobs run these three.
       - name: Check files, spelling, workflows and BUILD files
-        run: hk check --all --skip-step rustfmt --skip-step clippy
+        run: hk check --all --skip-step rustfmt --skip-step clippy --skip-step ruff
       - name: Audit the dependencies of the workspace
         run: cargo deny --locked check advisories bans licenses
       - name: Audit the isolated ACP conformance client

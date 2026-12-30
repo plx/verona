@@ -44,11 +44,13 @@ ci:
     bazel test --config=lint //...
     hk check --all
 
-# Format the Rust code and the BUILD files.
+# Format the Rust and Python code and the BUILD files.
 [group("build")]
 fmt:
     bash bazel/buildifier.sh -lint=fix -r "$PWD"
     bazel run @rules_rust//tools/upstream_wrapper:rustfmt -- --edition 2024 --config-path "$PWD/rustfmt.toml" $(git ls-files --deduplicate --cached --others --exclude-standard '*.rs' | while read -r file; do [[ ! -f $file ]] || echo "$PWD/$file"; done)
+    bazel run --run_in_cwd //bazel/python:ruff -- check --fix
+    bazel run --run_in_cwd //bazel/python:ruff -- format
 
 # Apply Clippy's automatic fixes. Bazel has no equivalent, so this uses Cargo.
 [group("build")]

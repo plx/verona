@@ -4,7 +4,6 @@ import re
 import sys
 from pathlib import Path
 
-
 FENCE = re.compile(r"^\s*//[/!]\s*```[^`]*compile_fail")
 CODE = re.compile(r"```[^`]*\bE\d{4}\b")
 

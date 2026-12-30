@@ -4,7 +4,6 @@ import os
 import sys
 import time
 
-
 event = json.load(sys.stdin)
 assert event["session_id"] and os.path.samefile(event["cwd"], os.getcwd())
 case = sys.argv[1]

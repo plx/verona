@@ -96,7 +96,7 @@ def main():
     try:
         before = termios.tcgetattr(slave)
         resize(slave, *plan.get("size", [96, 28]))
-        streams = dict(stdin=slave, stdout=slave, stderr=slave)
+        streams = {"stdin": slave, "stdout": slave, "stderr": slave}
         if plan.get("pipe"):
             streams[plan["pipe"]] = subprocess.DEVNULL
         # No controlling terminal inherited from the test runner. The child

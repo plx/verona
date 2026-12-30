@@ -4,14 +4,14 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import tarfile
 import tempfile
-import tomllib
+from pathlib import Path
 
+import tomllib
 
 PACKAGE = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]
 DIST = tomllib.loads(Path("dist-workspace.toml").read_text())["dist"]

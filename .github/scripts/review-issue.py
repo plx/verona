@@ -7,16 +7,15 @@ import subprocess
 import sys
 from pathlib import Path
 
-
-ISSUE = re.compile(r"(?:(?<!\w)#|github\.com/plx/verona/issues/)([1-9][0-9]*)\b", re.I)
+ISSUE = re.compile(r"(?:(?<!\w)#|github\.com/plx/verona/issues/)([1-9][0-9]*)\b", re.IGNORECASE)
 CLOSING = re.compile(
     r"\b(?:close[sd]?|fix(?:ed|es)?|resolve[sd]?):?\s+"
-    r"(?:(?P<repo>[\w.-]+/[\w.-]+))?#(?P<number>[1-9][0-9]*)\b", re.I)
+    r"(?:(?P<repo>[\w.-]+/[\w.-]+))?#(?P<number>[1-9][0-9]*)\b", re.IGNORECASE)
 EXAMPLES = re.compile(
     r"^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}(?P=fence)[`~]*[ \t]*$|\Z)"
     r"|<!--.*?(?:-->|\Z)|<(?P<tag>code|pre)\b[^>]*>.*?</(?P=tag)>"
-    r"|^(?: {4}|\t| {0,3}>)[^\n]*|(?P<span>`+).*?(?P=span)", re.S | re.M | re.I)
-PROMISE = re.compile(r"\b(?:today|until|still|remaining|todo|fixme|planned|will|removes?)\b", re.I)
+    r"|^(?: {4}|\t| {0,3}>)[^\n]*|(?P<span>`+).*?(?P=span)", re.DOTALL | re.MULTILINE | re.IGNORECASE)
+PROMISE = re.compile(r"\b(?:today|until|still|remaining|todo|fixme|planned|will|removes?)\b", re.IGNORECASE)
 ATTRIBUTE = re.compile(r"^\s*#!?\[\s*(?:expect|deprecated)\b")
 
 

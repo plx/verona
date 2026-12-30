@@ -6,11 +6,10 @@ handwritten uses of the primitives needed by checked macro expansions.
 
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CARGO = os.environ.get("CARGO", "cargo")
@@ -110,7 +109,7 @@ def clippy(args, config, feature, expected):
     if feature:
         cmd.extend(["--features", feature])
     run = subprocess.run([*cmd, "--", "-D", "warnings"], cwd=ROOT, text=True,
-                         env=dict(os.environ, CLIPPY_CONF_DIR=str(config)), capture_output=True)
+                         env=dict(os.environ, CLIPPY_CONF_DIR=str(config)), capture_output=True, check=False)
     found = set()
     diagnostics = []
     for line in run.stdout.splitlines():

@@ -51,7 +51,7 @@ Common commands (run `just` for the full list):
 | `just test`         | Test every target, without repeating unchanged tests   |
 | `just test-one verona-core:unit_tests children::` | Run the tests of one target whose path contains the text |
 | `just lint`         | Check formatting and Clippy on every target            |
-| `just fmt`          | Format all Rust code                                   |
+| `just fmt`          | Format the Rust and Python code and the BUILD files    |
 | `just clippy-fix`   | Apply Clippy's automatic fixes with Cargo              |
 | `just ci`           | Build, test, lint and document every target, then run every hk check |
 | `just run doctor`   | Run Verona from the checkout                           |

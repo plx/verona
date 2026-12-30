@@ -1,9 +1,9 @@
 """Check ACP launch arguments and environment before serving the MCP fixture (#296)."""
 
 import os
-from pathlib import Path
 import runpy
 import sys
+from pathlib import Path
 
 assert sys.argv[2:] == ["literal argument with spaces"]
 assert os.environ["EDITOR_FIXTURE"] == "editor-only-value"

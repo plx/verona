@@ -8,7 +8,6 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-
 # Bazel names the pinned binary. `just dupes` runs this through Bazel.
 JSCPD = [os.path.abspath(os.environ.get("JSCPD", "jscpd"))]
 CONFIG = Path(".jscpd.json")
@@ -93,7 +92,7 @@ def check_markers():
 def check(base):
     revision = subprocess.run(
         ["git", "rev-parse", "--verify", "--quiet", "--end-of-options", base + "^{commit}"],
-        stdout=subprocess.PIPE, text=True,
+        stdout=subprocess.PIPE, text=True, check=False,
     )
     if revision.returncode:
         sys.exit(f"Cannot resolve base {base!r}. Fetch its history first.")

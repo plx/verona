@@ -8,7 +8,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-
 SCRIPT = Path(__file__).with_name("dupes.py").absolute()
 os.environ["JSCPD"] = os.path.abspath(os.environ["JSCPD"])
 START = "// jscpd:ignore-start independent mirror, #123\n"
@@ -41,7 +40,7 @@ def put(root, name, source):
 
 def run(root, *args, success=True):
     result = subprocess.run([sys.executable, SCRIPT, *args], cwd=root,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
     if (result.returncode == 0) != success:
         raise AssertionError(f"{args} exited {result.returncode}\n{result.stdout}")
     return result.stdout

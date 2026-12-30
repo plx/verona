@@ -7,16 +7,16 @@ endpoint is a loopback script, with one tool call per fresh CLI session.
 import argparse
 import json
 import os
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 import re
 import statistics
 import subprocess
 import tempfile
 import threading
 import time
-import tomllib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
+import tomllib
 
 SOURCE = Path(__file__).with_name("pricing.cpp")
 NAMES = ("get_symbols_overview", "find_symbol", "find_referencing_symbols")

@@ -3,10 +3,10 @@
 import json
 import subprocess
 import tempfile
-import tomllib
 from collections import defaultdict
 from pathlib import Path
 
+import tomllib
 
 OUTPUT = Path("target/release-notices/THIRD-PARTY-NOTICES.txt")
 

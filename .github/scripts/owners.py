@@ -5,7 +5,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-
 DECLARATION = re.compile(
     r"^(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|const)\s+)?"
     r"(?:struct|enum|trait|type|fn|const|static|mod)\s+(\w+)"
@@ -18,7 +17,7 @@ def matches(term):
     result = subprocess.run(
         ["git", "-c", "grep.column=false", "grep", "--untracked", "-n", "-I", "--no-color", "-F", "-z",
          "-e", term, "--", "GLOSSARY.md", "crates/*/GLOSSARY.md", "crates/*/*.rs"],
-        stdout=subprocess.PIPE,
+        stdout=subprocess.PIPE, check=False,
     )
     if result.returncode not in (0, 1):
         result.check_returncode()

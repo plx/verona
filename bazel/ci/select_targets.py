@@ -9,14 +9,13 @@ fills it, and a pull request then hashes only its own tree.
 """
 
 import argparse
-from contextlib import contextmanager
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
 import time
-
+from contextlib import contextmanager
+from pathlib import Path
 
 # These choose how Bazel runs, how it lints or what the hashes mean. No target
 # names them, and the hashes leave out the Python packages that uv.lock pins.

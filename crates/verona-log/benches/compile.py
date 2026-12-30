@@ -3,11 +3,11 @@
 import argparse
 import json
 import os
-from pathlib import Path
 import shutil
-from statistics import median
 import subprocess
 import tempfile
+from pathlib import Path
+from statistics import median
 from time import perf_counter
 
 HERE = Path(__file__).resolve().parents[1]

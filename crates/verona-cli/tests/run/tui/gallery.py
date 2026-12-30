@@ -7,12 +7,11 @@ trial's docs/ratatui/tools/capture.py at 1c9e9fa7. No snapshot updates.
 
 import argparse
 import json
-from pathlib import Path
 import secrets
 import shutil
 import subprocess
 import tempfile
-
+from pathlib import Path
 
 PROFILE = Path(__file__).with_name("gallery.toml").resolve()
 SIZES = [(60, 18), (96, 28), (140, 42)]
@@ -27,14 +26,14 @@ def check(condition, message):
 def tour(cli, program, out, root, theme, cols, rows):
     project = root / "meeting-notes"
     project.mkdir()
-    env = dict(HOME=str(root), VERONA_HOME=str(root / "verona"),
-               PATH="/usr/bin:/bin", TERM="xterm-256color", COLORTERM="truecolor")
+    env = {"HOME": str(root), "VERONA_HOME": str(root / "verona"),
+               "PATH": "/usr/bin:/bin", "TERM": "xterm-256color", "COLORTERM": "truecolor"}
     session = "vt-" + secrets.token_hex(6)
     grid = f"{cols}x{rows}-{theme}"
 
     def run(*args):
         result = subprocess.run([cli, "--session", session, *args], cwd=project,
-                                env=env, capture_output=True, timeout=25)
+                                env=env, capture_output=True, timeout=25, check=False)
         check(result.returncode == 0, f"{grid} failed during {args[0]}")
         return result.stdout
 

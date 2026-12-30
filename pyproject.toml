@@ -6,6 +6,8 @@ version = "0"
 requires-python = "==3.13.*"
 
 [dependency-groups]
+# `just fmt`, the hooks and CI run it through Bazel.
+dev = ["ruff==0.17.8"]
 # What the pinned skills-ref archive needs (MODULE.bazel). The versions match
 # skills-ref/uv.lock in that revision.
 skills-ref = [
@@ -17,3 +19,13 @@ skills-ref = [
 
 [tool.uv]
 package = false
+
+[tool.ruff]
+line-length = 120
+# Cargo runs the test fixtures, and people run some scripts, with the machine's
+# Python, which can be older than the pinned one.
+target-version = "py39"
+include = ["*.py"]
+# A fixture whose layout the outline test expects. The hook names each file.
+extend-exclude = ["crates/verona-syntax/tests/fixtures/outline.py"]
+force-exclude = true
