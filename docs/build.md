@@ -4,8 +4,8 @@ Bazel builds, tests, lints and packages this repository: the crates, the
 separate worker and conformance clients, the container images, the
 documentation and the tests of the scripts that CI uses.
 [Cargo's part](#cargos-part) lists what stays outside. Its tools and fixtures are
-pinned in [`MODULE.bazel`](../MODULE.bazel), so a build needs Bazel, a shell,
-Git and Python 3 and nothing else.
+pinned in [`MODULE.bazel`](../MODULE.bazel), so a build needs Bazel, a shell and
+Git and nothing else.
 
 ```sh
 just bootstrap                               # install Bazelisk, hk and the linters
@@ -72,6 +72,29 @@ the network, and `bench/harbor` needs Harbor and Docker.
 
 Edit a BUILD file when a test opens a file outside its own `src` and `tests`,
 when a crate gains a feature that only tests turn on, or when a crate is new.
+
+## Python
+
+Bazel pins the Python that it runs. A `py_test` or `py_binary` gets it without
+asking, and [a Rust test](#writing-a-test-that-works-in-both) through a helper.
+To start any other script with it:
+
+```sh
+bazel run --run_in_cwd //bazel/python:interpreter -- <script> <arguments>
+```
+
+In CI and the justfile, a script uses the machine's `python3` only where Bazel
+cannot be counted on, and then only with the standard library. These do:
+
+- `just owners`, which would otherwise wait for a running build.
+- The checks of Cargo itself: `cargo-checks.sh` with the scripts that it
+  starts, and `test-dependency-audit.py`.
+- `release/`, `test-logging-profiles.py` and the provider smoke workflow, whose
+  jobs have no Bazel.
+- Setup, and tools that examine a build that is slow or fails. Today's setup
+  scripts are all shell.
+
+`bench/harbor` is a project of its own and brings its Python packages itself.
 
 ## Writing a test that works in both
 

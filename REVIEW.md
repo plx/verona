@@ -27,8 +27,8 @@ before they ask for review.
   ([AGENTS.md](AGENTS.md#working-agreement))
 - Run [`just review-issue N`](.github/scripts/review-issue.py) to check
   planned changes, deprecations, lint expectations and
-  clone suppressions. It needs Git and Python 3.8 or later. Read historical
-  references in context. The same advisory report appears in the CI
+  clone suppressions. It needs Git and Bazel. Read historical references in
+  context. The same advisory report appears in the CI
   summary for closing keywords in PR prose. A clean report alone does
   not establish completion.
 - The PR lists each mechanical move of an existing definition to its
