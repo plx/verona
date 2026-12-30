@@ -31,6 +31,15 @@ runs:
         if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
         fi
+    # /usr/bin/python3 and git are launchers for Xcode's. The first launch on a
+    # machine takes seconds, and over ten on a busy one, which is longer than
+    # some tests wait for the program that they start.
+    - name: Wake Xcode's launchers
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        env -i PATH=/usr/bin:/bin python3 -c pass
+        env -i PATH=/usr/bin:/bin git --version
     - name: Name the caches
       id: keys
       shell: bash
