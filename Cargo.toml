@@ -304,11 +304,11 @@ aws-smithy-types = "=1.10.0"
 monty-pool = "=1.7.0"
 monty-proto = "=1.7.0"
 monty-types = "=1.7.0"
-rmcp = { version = "=3.13.0", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
+rmcp = { version = "=3.16.0", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 # Application Default Credentials for Vertex AI (#223).
-google-cloud-auth = { version = "=1.19.0", default-features = false, features = ["default-rustls-provider"] }
+google-cloud-auth = { version = "=1.20.0", default-features = false, features = ["default-rustls-provider"] }
 # Parsing and grammar bindings.
-ast-grep-core = "=0.51.3"
+ast-grep-core = "=0.51.4"
 tree-sitter = "0.27.2"
 tree-sitter-bash = "0.25.1"
 tree-sitter-python = "0.25.0"
@@ -431,7 +431,7 @@ zbus-secret-service-keyring-store = { version = "2.0.0", features = ["crypto-rus
 # Linux downcasts the store's errors to distinguish a missing Secret
 # Service from a failed one (#791). Keep both versions aligned with it.
 secret-service = { version = "6.0.0", default-features = false }
-zbus = { version = "6.9.0", default-features = false }
+zbus = { version = "6.10.0", default-features = false }
 rpassword = "7.5.5"
 rustix = { version = "1.1.6", features = ["fs", "process"] }
 
