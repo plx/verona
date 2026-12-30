@@ -48,5 +48,6 @@ if ! has actionlint; then
     fi
 fi
 
+bash bazel/buildifier.sh -version
 bash bazel/limits.sh
 bazel --version

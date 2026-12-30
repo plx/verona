@@ -47,7 +47,7 @@ ci:
 # Format the Rust code and the BUILD files.
 [group("build")]
 fmt:
-    bazel run @buildifier_prebuilt//:buildifier -- -r "$PWD"
+    bash bazel/buildifier.sh -lint=fix -r "$PWD"
     bazel run @rules_rust//tools/upstream_wrapper:rustfmt -- --edition 2024 --config-path "$PWD/rustfmt.toml" $(git ls-files --deduplicate --cached --others --exclude-standard '*.rs' | while read -r file; do [[ ! -f $file ]] || echo "$PWD/$file"; done)
 
 # Apply Clippy's automatic fixes. Bazel has no equivalent, so this uses Cargo.
