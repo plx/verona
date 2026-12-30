@@ -1,0 +1,27 @@
+load("@crates//verona-telemetry:data.bzl", "crate_data")
+load("//bazel/rust:configured.bzl", "rerun_test")
+load("//bazel/rust:defs.bzl", "verona_crate")
+
+verona_crate(
+    name = "verona-telemetry",
+    cargo = crate_data(),
+    disclosure = True,
+)
+
+# Every test again with `dev-disclosure` compiled in (#1075).
+[
+    rerun_test(
+        name = name + "_disclosure_test",
+        size = "medium",
+        dev_disclosure = True,
+        tags = ["any-host"],
+        test = test,
+    )
+    for name, test in [
+        ("committed_spans", ":committed_spans_test"),
+        ("finish", ":finish_test"),
+        ("global_init", ":global_init_test"),
+        ("scoped_dispatch", ":scoped_dispatch_test"),
+        ("unit", ":unit_tests"),
+    ]
+]

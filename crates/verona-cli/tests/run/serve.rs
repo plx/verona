@@ -919,8 +919,9 @@ async fn opens_during_one_engine_build_share_its_result_and_a_failed_build_is_re
     // Each engine build launches this MCP server once. It records the
     // launch, waits for a release file, then exits if `fail` exists or else
     // serves the fixture.
-    let server = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../verona-mcp/tests/fixtures/server.py");
+    let server = std::path::PathBuf::from(verona_testkit::package_path!(
+        "../verona-mcp/tests/fixtures/server.py"
+    ));
     let gate = "echo launched >> launches; while [ ! -e release ]; do sleep 0.02; done; \
         rm release; if [ -e fail ]; then exit 3; fi; exec python3 \"$0\" legacy";
     std::fs::write(

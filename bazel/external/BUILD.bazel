@@ -1,0 +1,25 @@
+"""BUILD files for archives that MODULE.bazel downloads."""
+
+exports_files(glob(["*.BUILD.bazel"]))
+
+alias(
+    name = "monty",
+    actual = select({
+        "@rules_rs//rs/platforms/config:aarch64-apple-darwin": "@monty_macos_aarch64//:monty",
+        "@rules_rs//rs/platforms/config:aarch64-unknown-linux-gnu": "@monty_linux_aarch64//:monty",
+        "@rules_rs//rs/platforms/config:x86_64-apple-darwin": "@monty_macos_x86_64//:monty",
+        "@rules_rs//rs/platforms/config:x86_64-unknown-linux-gnu": "@monty_linux_x86_64//:monty",
+    }),
+    visibility = ["//crates:__subpackages__"],
+)
+
+alias(
+    name = "jscpd",
+    actual = select({
+        "@rules_rs//rs/platforms/config:aarch64-apple-darwin": "@jscpd_macos_aarch64//:jscpd",
+        "@rules_rs//rs/platforms/config:aarch64-unknown-linux-gnu": "@jscpd_linux_aarch64//:jscpd",
+        "@rules_rs//rs/platforms/config:x86_64-apple-darwin": "@jscpd_macos_x86_64//:jscpd",
+        "@rules_rs//rs/platforms/config:x86_64-unknown-linux-gnu": "@jscpd_linux_x86_64//:jscpd",
+    }),
+    visibility = ["//.github/scripts:__pkg__"],
+)

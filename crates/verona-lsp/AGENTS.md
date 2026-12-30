@@ -48,10 +48,11 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - `crates/verona-lsp/tests/` drives Python stub servers (`server.py`,
   `symbols.py`) with `python3`; unit tests sit in `src/`.
-- `cargo test -p verona-lsp`
-- `cargo clippy -p verona-lsp --all-targets -- -D warnings`
-- After a client or protocol change, with `clangd` on `PATH` as CI has:
-  `cargo test -p verona-lsp --locked --test client -- --ignored`
+- `bazel test //crates/verona-lsp/...`
+- `bazel build --config=lint //crates/verona-lsp/...`
+- After a client or protocol change, run
+  `bazel test //crates/verona-lsp:clangd_test`, which tests the client
+  against a pinned `clangd`.
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md),
 [README.md](README.md).

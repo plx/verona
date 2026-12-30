@@ -10,7 +10,7 @@ use std::process::{Command, Output};
 use tempfile::TempDir;
 
 fn command(home: &TempDir) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_verona"));
+    let mut cmd = Command::new(verona_testkit::binary_path!("verona"));
     cmd.env_clear()
         .env("VERONA_HOME", home.path())
         .env("HOME", home.path())

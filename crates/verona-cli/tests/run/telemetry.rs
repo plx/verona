@@ -34,7 +34,12 @@ except OSError as error:
 sys.exit(child.wait())
 ";
     let mut command = fixture.process(url, std::ffi::OsStr::new("python3"));
-    command.args(["-c", WRAPPER, stream, env!("CARGO_BIN_EXE_verona")]);
+    command.args([
+        "-c",
+        WRAPPER,
+        stream,
+        &verona_testkit::binary_path!("verona"),
+    ]);
     command
 }
 
@@ -730,8 +735,9 @@ async fn provider() -> MockServer {
 async fn run_with_mcp(collector: &MockServer, enabled: bool) -> Vec<String> {
     let model = provider().await;
     let f = Fixture::new();
-    let script =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verona-mcp/tests/fixtures/resources.py");
+    let script = PathBuf::from(verona_testkit::package_path!(
+        "../verona-mcp/tests/fixtures/resources.py"
+    ));
     let dir = f.root.join("home/config");
     std::fs::create_dir_all(&dir).expect("make host configuration directory");
     std::fs::write(

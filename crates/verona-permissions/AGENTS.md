@@ -52,7 +52,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Unit and property tests sit in `src/`;
   `crates/verona-permissions/tests/claude.rs` covers Claude rule import.
-- `cargo test -p verona-permissions`
-- `cargo clippy -p verona-permissions --all-targets -- -D warnings`
+- `bazel test //crates/verona-permissions/...`
+- `bazel build --config=lint //crates/verona-permissions/...`
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

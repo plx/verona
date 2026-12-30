@@ -1,7 +1,20 @@
 name: Parser fuzzing
 
 on:
+  # The parsers, what they parse with, and how they are fuzzed. A push to main
+  # fuzzes after every change.
   pull_request:
+    paths:
+      - .github/workflows/parser-fuzz.yml
+      - Cargo.lock
+      - crates/verona-provider/**
+      - crates/verona-skills/**
+      - crates/verona-syntax/**
+      - crates/verona-testkit/tests/fuzz-parsers.sh
+      - crates/verona-testkit/tests/parser*/**
+      - crates/verona-testkit/tests/parser_fuzz_*
+      - crates/verona-tools-patch/**
+      - crates/verona-types/**
   # Runs on merge-queue groups too, like ci.yml.
   merge_group:
   push:
@@ -29,7 +42,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # This pin, the one in crates/verona-testkit/tests/fuzz-parsers.sh and
-      # the compile_fail job's (.github/workflows/ci.yml) move together.
+      # MODULE.bazel's nightly toolchain move together, or
+      # //bazel/tests:manifest_test fails.
       - run: rustup toolchain install nightly-2026-12-09 --profile minimal
       - uses: Swatinem/rust-cache@v2
       - run: cargo install cargo-bolero --version 0.13.5 --locked --no-default-features --features libfuzzer

@@ -22,23 +22,18 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: rustup toolchain install
+      - uses: ./.github/actions/bazel
+        with:
+          family: main
       - name: Compile the drift test before providing credentials
-        id: build
-        run: |
-          set -euo pipefail
-          binary="$(cargo test --locked -p verona-tokens --test token_drift --no-run --message-format=json |
-            jq -er 'select(.reason == "compiler-artifact" and .target.name == "token_drift" and .profile.test) | .executable | strings')"
-          test -x "$binary"
-          echo "binary=$binary" >> "$GITHUB_OUTPUT"
+        run: bazel build --remote_download_outputs=toplevel //crates/verona-tokens:token_drift_test
       - name: Compare the bundled Claude models with the count endpoint
         id: count
         env:
-          DRIFT_TEST: ${{ steps.build.outputs.binary }}
           VERONA_TOKEN_DRIFT_LIVE: '1'
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
-          "$DRIFT_TEST" --ignored --exact scheduled_token_drift --nocapture
+          bazel-bin/crates/verona-tokens/token_drift_test --ignored --exact scheduled_token_drift --nocapture
       - name: Require an explicit passing result
         if: steps.count.outputs.drift != 'false'
         run: exit 1

@@ -65,6 +65,6 @@ to `verona-lsp`.
   `verona-core` logs only a category for each, never server text, a path or
   the operating system's error. A diagnostics failure leaves the edit result
   intact.
-- A change to the client or the server protocol runs the clangd test,
-  which is `#[ignore]`d and runs only in CI:
-  `cargo test -p verona-lsp --locked --test client -- --ignored`.
+- A change to the client or the server protocol passes
+  `bazel test //crates/verona-lsp:clangd_test`. It runs the `#[ignore]`d
+  tests of `tests/client.rs` against a pinned clangd.

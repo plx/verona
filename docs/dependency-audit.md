@@ -23,23 +23,24 @@ A dependency must offer a license expression satisfied by the allowlist or a nam
 | ICU data, `unicode-ident` and related crates | Unicode-3.0 covers Unicode data and software. Some crates combine it with additional licenses. [Unicode license](https://spdx.org/licenses/Unicode-3.0.html) |
 | `aws-lc-sys`, `ring` and `encoding_rs` | The package metadata lists multiple required licenses. Check the package notices for the native or generated material when preparing a distribution. |
 | `winx` 0.36.5 | The Windows dependency of `cap-primitives` via `monty-fs` carries Apache-2.0 with the LLVM exception. The exception covers this locked version only. [LLVM exception](https://spdx.org/licenses/LLVM-exception.html) |
-| Monty 1.7.0 | Verona links the MIT-licensed pool, protocol and type crates. The [separate worker wheel](https://pypi.org/project/pydantic-monty-runtime/1.7.0/) supplies its own notices for MIT, [Python-2.0.1](https://spdx.org/licenses/Python-2.0.1.html) and Apache-2.0, including the changes to bundled CPython modules. Keep the full wheel notices with any redistributed worker. Verona's tests install it temporarily. [Project license decision](https://github.com/plx/verona/issues/121) |
+| Monty 1.7.0 | Verona links the MIT-licensed pool, protocol and type crates. The [separate worker wheel](https://pypi.org/project/pydantic-monty-runtime/1.7.0/) supplies its own notices for MIT, [Python-2.0.1](https://spdx.org/licenses/Python-2.0.1.html) and Apache-2.0, including the changes to bundled CPython modules. Keep the full wheel notices with any redistributed worker. Bazel downloads it for Verona's tests. [Project license decision](https://github.com/plx/verona/issues/121) |
 
 The [isolated shell worker](../crates/verona-sandbox/nono/Cargo.toml)
 links [nono 0.83.0](https://docs.rs/nono/0.83.0/nono/) and has its own
 lockfile. Its build-time schema generator uses `version-ranges` 0.1.3.
 The [MPL-2.0 exception](../crates/verona-sandbox/nono/deny.exceptions.toml)
 covers that exact version only in this workspace. The worker is installed
-separately and is absent from the Verona CLI packages. Run its audit with
-`(cd crates/verona-sandbox/nono && cargo deny --config ../../../deny.toml --locked check advisories bans licenses)`.
+separately and is absent from the Verona CLI packages. `just audit` checks
+its lockfile too, and that of the
+[ACP conformance client](../crates/verona-acp/tests/sdk-client/Cargo.toml).
 
 Run `cargo deny --locked list` to inspect the current inventory. Keep each new license exception scoped to the package that needs it.
 
 ## Tools fetched from npm
 
-CI fetches two pinned tools from npm with `npm exec`. They are not in the Cargo dependency graph, so cargo-deny does not check them. A version bump checks the license again.
+Bazel downloads two pinned tools from the npm registry. [`MODULE.bazel`](../MODULE.bazel) names each version and checksum. They are not in the Cargo dependency graph, so cargo-deny does not check them. A version bump checks the license again.
 
 | Tool | Where it runs | License |
 | --- | --- | --- |
-| [`typescript` 6.0.3](https://www.npmjs.com/package/typescript/v/6.0.3) | The Docs job type-checks a client against the generated protocol bindings. | Apache-2.0 |
-| [`jscpd` 5.4.3](https://www.npmjs.com/package/jscpd/v/5.4.3) | The duplicate-code job and `just dupes` look for new copies of code across crates. The package installs a prebuilt binary from a per-platform package of the same version, such as `jscpd-linux-x64-gnu`. | MIT, as is every per-platform binary package |
+| [`typescript` 6.0.3](https://www.npmjs.com/package/typescript/v/6.0.3) | `//crates/verona-protocol:typescript_test` type-checks a client against the generated protocol bindings. | Apache-2.0 |
+| [`jscpd` 5.4.3](https://www.npmjs.com/package/jscpd/v/5.4.3) | CI and `just dupes` look for new copies of code across crates. Bazel downloads only the prebuilt binary, from a per-platform package of the same version, such as `jscpd-linux-x64-gnu`. | MIT, as is every per-platform binary package |

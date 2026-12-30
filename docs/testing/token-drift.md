@@ -15,7 +15,7 @@ comparison says nothing about output generation or final billed usage.
 ## Run locally
 
 Ordinary CI uses a loopback fixture. To run just the drift tests offline,
-use `cargo test --locked -p verona-tokens --test token_drift`.
+use `bazel test //crates/verona-tokens:token_drift_test`.
 
 For an authorized live check, first supply `ANTHROPIC_API_KEY` in the
 environment. Then run the following from the workspace root.

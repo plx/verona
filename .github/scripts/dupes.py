@@ -1,6 +1,7 @@
 """Check Rust suppression comments and run Verona's clone scans (#1040)."""
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -8,7 +9,8 @@ from collections import defaultdict
 from pathlib import Path
 
 
-JSCPD = ["npm", "exec", "--yes", "--package=jscpd@5.4.3", "--", "jscpd"]
+# Bazel names the pinned binary. `just dupes` runs this through Bazel.
+JSCPD = [os.path.abspath(os.environ.get("JSCPD", "jscpd"))]
 CONFIG = Path(".jscpd.json")
 OUTPUT = Path("target/jscpd")
 
@@ -158,6 +160,8 @@ def report():
 
 
 if __name__ == "__main__":
+    # `bazel run` starts in its own directory and names the checkout here.
+    os.chdir(os.environ.get("BUILD_WORKSPACE_DIRECTORY", "."))
     try:
         if sys.argv[1:] == ["report"]:
             report()

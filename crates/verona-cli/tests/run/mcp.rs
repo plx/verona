@@ -19,8 +19,9 @@ async fn the_users_filter_for_a_project_server_survives_the_approval() {
         .mount(&model)
         .await;
     let f = Fixture::new();
-    let script =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verona-mcp/tests/fixtures/server.py");
+    let script = PathBuf::from(verona_testkit::package_path!(
+        "../verona-mcp/tests/fixtures/server.py"
+    ));
     let server = json!({"command":"python3", "args":[script,"legacy"]});
     let manifest = json!({"mcpServers":{"local":server}});
     std::fs::write(f.root.join(".mcp.json"), manifest.to_string()).unwrap();
@@ -62,8 +63,9 @@ async fn an_unapproved_checkout_that_breaks_a_server_of_the_user_is_only_reporte
         .mount(&model)
         .await;
     let f = Fixture::new();
-    let script =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verona-mcp/tests/fixtures/server.py");
+    let script = PathBuf::from(verona_testkit::package_path!(
+        "../verona-mcp/tests/fixtures/server.py"
+    ));
     let config = f.root.join("home/config");
     std::fs::create_dir_all(&config).unwrap();
     let server = format!(
@@ -154,8 +156,9 @@ async fn project_server_starts_only_in_the_approved_checkout() {
         .mount(&model)
         .await;
     let f = Fixture::new();
-    let script =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verona-mcp/tests/fixtures/server.py");
+    let script = PathBuf::from(verona_testkit::package_path!(
+        "../verona-mcp/tests/fixtures/server.py"
+    ));
     std::fs::write(
         f.root.join(".mcp.json"),
         json!({"mcpServers":{

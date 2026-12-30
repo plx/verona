@@ -7,7 +7,7 @@ separate.
 ## Replay locally
 
 ```sh
-cargo test --locked -p verona-provider-cloud --features azure
+bazel test //crates/verona-provider-cloud/...
 ```
 
 The [synthetic exchange](../../crates/verona-provider-cloud/tests/azure/exchange.json)

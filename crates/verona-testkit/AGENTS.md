@@ -7,8 +7,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Owns shared test tooling: cassettes and replay, golden snapshots and
   `Fixtures`, the scripted provider, simulation, `write_executable`, the
   check that a client follows no redirect, a SOCKS proxy (`socks`), and
-  `checkout`: `config_root` takes a test's directory for the config root, and
-  `dir_without_git_lookup` makes one where looking for `.git` fails.
+  `checkout`: `config_root` makes a config root, `dir_without_git_lookup` a
+  directory where looking for `.git` fails, and `package_path!` and
+  `binary_path!` absolute paths for a child process.
   A test helper that several crates need lives here, or behind a
   `test-support` feature in a lower crate this one cannot reach, never in
   a copy per crate (#756).
@@ -48,13 +49,13 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Tests
 
-- `cargo test -p verona-testkit`. Borrowed sources run with the crate that
-  compiles them: `cargo test -p verona-core --test e2e` or
-  `--test engine_api`, and `cargo test -p verona-cli --test run`,
-  `--test decision_eval` or `--test decision_import`. The layered config
-  fixture runs with `cargo test -p verona-config --test loader --test profiles`
-  and `cargo test -p verona-roles --test config`.
-- `cargo clippy -p verona-testkit --all-targets -- -D warnings`
+- `bazel test //crates/verona-testkit/...`. Borrowed sources run with the
+  crate that compiles them: `//crates/verona-core:e2e_test` or
+  `:engine_api_test`, and `//crates/verona-cli:run_test`,
+  `:decision_eval_test` or `:decision_import_test`. The layered config
+  fixture runs with `//crates/verona-config:loader_test` and
+  `:profiles_test`, and `//crates/verona-roles:config_test`.
+- `bazel build --config=lint //crates/verona-testkit/...`
 - Long fuzzing and live provider smoke run only in
   `.github/workflows/parser-fuzz.yml` and `provider-smoke.yml`.
 

@@ -362,7 +362,7 @@ async fn editor_cancel_settles_the_prompt_while_the_permission_dialog_is_open() 
 }
 
 #[tokio::test]
-#[ignore = "just acp-conformance builds the pinned SDK in its own Cargo workspace"]
+#[ignore = ":acp_conformance_test supplies the pinned SDK client"]
 async fn pinned_official_editor() {
     // An approved turn, then a cancelled turn whose dialog Verona withdraws.
     let provider = write_provider(3).await;
@@ -374,7 +374,7 @@ async fn pinned_official_editor() {
     let output = timeout(
         Duration::from_secs(30),
         command
-            .arg(env!("CARGO_BIN_EXE_verona"))
+            .arg(verona_testkit::binary_path!("verona"))
             .arg(mcp_fixture())
             .output(),
     )

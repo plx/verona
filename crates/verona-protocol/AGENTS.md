@@ -26,7 +26,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - After a wire type changes, run `just protocol-bindings`, update the
   insta snapshots in `crates/verona-protocol/src/snapshots/` and
   `crates/verona-protocol/tests/typescript/client.ts`, and read the diffs.
-  Only CI's Docs job type-checks `client.ts`; `just ci` does not.
+  `:typescript_test` type-checks `client.ts`.
 - Give a `verona-model` type on the wire a schema marker from
   `event::model_schema`, and a new id type an `id_schema!` marker.
 - Never wait inside `Connection::frame`, and never block inside the futures
@@ -55,8 +55,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 
 - Unit and snapshot tests sit in `crates/verona-protocol/src/`; wire tests
   in `crates/verona-protocol/tests/wire.rs`.
-- `cargo test -p verona-protocol`
-- `cargo clippy -p verona-protocol --all-targets -- -D warnings`
+- `bazel test //crates/verona-protocol/...`
+- `bazel build --config=lint //crates/verona-protocol/...`
 - `just protocol-bindings` after a wire type changes.
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

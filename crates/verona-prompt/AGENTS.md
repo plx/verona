@@ -50,10 +50,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - `crates/verona-prompt/tests/` (attachments, notices, system prompt);
   unit tests sit in `src/`.
-- `cargo test -p verona-prompt`
-- `cargo clippy -p verona-prompt --all-targets -- -D warnings`
+- `bazel test //crates/verona-prompt/...`
+- `bazel build --config=lint //crates/verona-prompt/...`
 - After a template edit, run
-  `VERONA_UPDATE_SNAPSHOTS=1 cargo test -p verona-prompt` to rewrite the
+  `VERONA_UPDATE_SNAPSHOTS=1 bazel run //crates/verona-prompt:system_prompt_test` to rewrite the
   system prompt snapshots, edit
   `crates/verona-prompt/tests/snapshots/harness_notices.txt` by hand, and
   review the diff.

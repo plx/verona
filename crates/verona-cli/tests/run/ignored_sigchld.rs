@@ -22,7 +22,7 @@ async fn run_launched(fixture: &Fixture, url: &str, settings: &str) {
     std::fs::write(config.join("config.toml"), settings).expect("write host settings");
     let output = fixture
         .process(url, std::ffi::OsStr::new("python3"))
-        .args(["-c", LAUNCHER, env!("CARGO_BIN_EXE_verona")])
+        .args(["-c", LAUNCHER, &verona_testkit::binary_path!("verona")])
         .args(["run", "--permission-mode", "bypass", "Hello."])
         .output()
         .await

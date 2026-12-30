@@ -71,7 +71,7 @@ confidence = 1.0
 }
 
 pub(crate) fn cli(root: &Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_verona"));
+    let mut cmd = Command::new(verona_testkit::binary_path!("verona"));
     cmd.env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", root.join("home"))

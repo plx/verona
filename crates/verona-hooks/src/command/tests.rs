@@ -230,14 +230,11 @@ fn spec(case: &str) -> CommandSpec {
     CommandSpec::program(
         "python3",
         [
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/tests/fixtures/claude_command.py"
-            ),
-            case,
+            verona_testkit::package_path!("tests/fixtures/claude_command.py"),
+            case.to_owned(),
         ],
     )
-    .cwd(env!("CARGO_MANIFEST_DIR"))
+    .cwd(verona_testkit::package_path!("."))
 }
 
 #[tokio::test]

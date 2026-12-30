@@ -171,9 +171,9 @@ fn classifies_the_offline_corpus() {
 }
 
 #[test]
-#[ignore = "run just skill-conformance to install the pinned reference validator"]
+#[ignore = ":reference_test supplies the pinned reference validator"]
 fn matches_pinned_reference() {
-    let executable = std::env::var_os("VERONA_SKILLS_REF").expect("run just skill-conformance");
+    let executable = std::env::var_os("VERONA_SKILLS_REF").expect("run :reference_test");
     let temp = tempdir().expect("fixture directory");
     let mut mismatches = Vec::new();
     for case in corpus() {

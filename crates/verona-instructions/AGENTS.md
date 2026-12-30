@@ -49,8 +49,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - `crates/verona-instructions/tests/load.rs`; unit and property tests sit
   in `crates/verona-instructions/src/`, and proptest keeps failing cases
-  in `crates/verona-instructions/proptest-regressions/`.
-- `cargo test -p verona-instructions`
-- `cargo clippy -p verona-instructions --all-targets -- -D warnings`
+  in `crates/verona-instructions/proptest-regressions/`. Bazel runs the
+  saved cases, but only `cargo test -p verona-instructions` saves a new one.
+- `bazel test //crates/verona-instructions/...`
+- `bazel build --config=lint //crates/verona-instructions/...`
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

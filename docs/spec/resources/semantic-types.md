@@ -83,8 +83,8 @@ that directory nor the final file. Reproduce the link change on a Unix
 host from the repository root.
 
 ```sh
-cargo test --locked -p verona-tools-fs --lib -- \
-    read::tests::matches::a_new_intermediate_link_can_revoke_the_same_selection --exact
+bazel test //crates/verona-tools-fs:unit_tests --test_arg=--exact \
+    --test_arg=read::tests::matches::a_new_intermediate_link_can_revoke_the_same_selection
 ```
 
 The moving case can be reproduced using two recorded tips in this repository.

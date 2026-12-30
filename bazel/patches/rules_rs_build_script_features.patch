@@ -1,0 +1,23 @@
+--- a/rs/private/resolver.bzl
++++ b/rs/private/resolver.bzl
+@@ -60,6 +60,11 @@
+             if debug and unmatched:
+                 print("Skipping enabling subfeature", implication, "for", state.package["name"], "@", state.package["version"], "on", [t for t, bit in platforms.bits.items() if unmatched & bit])
+ 
++# Cargo builds a build script's dependencies apart from the target's. This
++# resolver builds one copy with the features of both, so tree-sitter's build
++# script would turn on serde_json/preserve_order in Verona's own JSON.
++_TARGET_ONLY_FEATURES = ["serde_json"]
++
+ def _resolve_dependencies(state, pending, states, dirty, platforms):
+     remaining = []
+     for dep, mask in pending:
+@@ -80,6 +85,8 @@
+         output[target] = output.get(target, 0) | active
+         if "package" in dep:
+             state.resolution.aliases[target] = name.replace("-", "_")
++        if dep.get("kind") == "build" and name in _TARGET_ONLY_FEATURES:
++            continue
+         for feature in dep.get("features", []):
+             _enable(states[dep["package_index"]], feature, active, dirty)
+     return remaining

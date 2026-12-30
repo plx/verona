@@ -57,9 +57,9 @@ Agent Client Protocol adapter between an editor and a served project.
   `a_late_reply_to_the_first_question_of_a_call_does_not_answer_the_second`).
 - [`tool_kind`](src/events.rs) maps every `BuiltinTool` explicitly for
   display and uses `other` for names outside that set.
-- `just acp-conformance` passes for a change to ACP behavior. It runs in
-  CI's test job, not in `just ci`. The pinned SDK client in
-  `tests/sdk-client` stays its own Cargo workspace with its own lock file,
-  which CI audits separately: the SDK turns on `serde_json/preserve_order`,
-  which inside the workspace would change the frozen provider request
-  bytes. ([protocol reference](../../docs/protocol.md#agent-client-protocol))
+- `bazel test //crates/verona-cli:acp_conformance_test` passes for a change
+  to ACP behavior. The pinned SDK client in `tests/sdk-client` stays its own
+  Cargo workspace with its own lock file, which CI audits separately: the SDK
+  turns on `serde_json/preserve_order`, which inside the workspace would
+  change the frozen provider request bytes.
+  ([protocol reference](../../docs/protocol.md#agent-client-protocol))

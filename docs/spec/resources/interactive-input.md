@@ -71,8 +71,8 @@ revision with an identical rendered prompt. The host refuses it without advancin
 the journal. Run that case from the repository root.
 
 ```sh
-cargo test --locked -p verona-core --test engine_api -- \
-    commands::typed_commands::denied_work_changes_nothing_and_a_plain_expansion_records_its_input_once --exact
+bazel test //crates/verona-core:engine_api_test --test_arg=--exact \
+    --test_arg=commands::typed_commands::denied_work_changes_nothing_and_a_plain_expansion_records_its_input_once
 ```
 
 The counts below include the proposed draft and submission steps.

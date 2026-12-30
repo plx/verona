@@ -175,7 +175,7 @@ fn changed_backup_evidence_requires_a_new_confirmation() -> Result<()> {
         dir.path().join("changed.json"),
         serde_json::to_vec(&updated)?,
     )?;
-    let replay = Command::new(env!("CARGO_BIN_EXE_verona"))
+    let replay = Command::new(verona_testkit::binary_path!("verona"))
         .env_clear()
         .current_dir(dir.path())
         .args([

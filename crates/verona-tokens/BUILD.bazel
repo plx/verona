@@ -1,0 +1,8 @@
+load("@crates//verona-tokens:data.bzl", "crate_data")
+load("//bazel/rust:defs.bzl", "verona_crate")
+
+verona_crate(
+    name = "verona-tokens",
+    cargo = crate_data(),
+    dev_only_features = ["test-support"],
+)

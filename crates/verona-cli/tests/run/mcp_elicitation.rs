@@ -41,8 +41,9 @@ async fn fixture(denied: bool) -> (Fixture, MockServer) {
         .mount(&model)
         .await;
     let f = Fixture::new();
-    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../verona-mcp/tests/fixtures/elicitation.py");
+    let script = PathBuf::from(verona_testkit::package_path!(
+        "../verona-mcp/tests/fixtures/elicitation.py"
+    ));
     let dir = f.root.join(".verona");
     std::fs::create_dir_all(&dir).expect("create project configuration directory");
     let deny = if denied {

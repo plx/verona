@@ -52,9 +52,9 @@ unused_qualifications = "warn"
 
 # Lint ratchet. Lints are only ever switched on, a batch at a time, and each
 # batch is one pull request under #715. Every level in these tables is "warn"
-# (except unsafe_code, which is "forbid" so nothing can lift it); CI,
-# `just clippy` and the hk clippy step pass `-D warnings`, which makes every
-# warning fatal.
+# (except unsafe_code, which is "forbid" so nothing can lift it); .bazelrc
+# passes `-Dwarnings` to Clippy for CI, `just lint` and the hk clippy step,
+# which makes every warning fatal.
 # There is no non-fatal tier, so a lint lands either with zero hits or with
 # an #[expect(lint, reason = "...")] on the smallest item around each
 # existing hit. Never #[allow]: an expect whose lint stops firing fails the
@@ -262,9 +262,10 @@ let_underscore_must_use = "warn"
 #
 # `unused_dependencies` reports a `[dependencies]` or `[build-dependencies]`
 # entry that the targets being built do not use. Cargo never checks
-# `[dev-dependencies]`. It is `deny` because the `-D warnings` that `just
-# clippy`, CI and the hk hooks pass after `--` reaches only rustc and clippy
-# lints. At `warn`, a new unused dependency would print and still pass. Cargo
+# `[dev-dependencies]`. Only `just cargo-checks`, which CI runs too, reports
+# it. It is `deny` because the `-D warnings` that the recipe passes after `--`
+# reaches only rustc and clippy lints. At `warn`, a new unused dependency would
+# print and still pass. Cargo
 # 1.98, the MSRV, does not read `[lints.cargo]`, so the MSRV job ignores it.
 #
 # The lint does not report every unused dependency. In a trial on 1.100.1 it

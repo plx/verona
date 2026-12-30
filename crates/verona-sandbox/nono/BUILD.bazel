@@ -1,0 +1,56 @@
+load("@nono_crates//verona-nono:data.bzl", "all_crate_deps", "crate_data")
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
+
+_LINTS = crate_data().get("lint_config")
+
+exports_files([
+    "Cargo.lock",
+    "Cargo.toml",
+])
+
+filegroup(
+    name = "sources",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+rust_binary(
+    name = "verona-nono",
+    srcs = glob(["src/*.rs"]),
+    crate_root = "src/main.rs",
+    edition = "2024",
+    lint_config = _LINTS,
+    visibility = ["//crates:__subpackages__"],
+    deps = all_crate_deps(normal = True),
+)
+
+rust_test(
+    name = "unit_tests",
+    size = "small",
+    crate = ":verona-nono",
+    lint_config = _LINTS,
+)
+
+# macOS cannot nest the worker's sandbox in Bazel's, so tests of the worker
+# run outside Bazel's.
+rust_test(
+    name = "enforce_test",
+    size = "small",
+    srcs = ["tests/enforce.rs"],
+    compile_data = ["//crates/verona-exec:tests/fixtures/packaged.sh"],
+    data = [":verona-nono"],
+    edition = "2024",
+    lint_config = _LINTS,
+    tags = ["no-sandbox"],
+)
+
+# The manual comparison program, kept compiling (../tests/comparison/README.md).
+rust_binary(
+    name = "comparison",
+    srcs = ["//crates/verona-sandbox:tests/comparison/src/main.rs"],
+    crate_root = "//crates/verona-sandbox:tests/comparison/src/main.rs",
+    edition = "2024",
+    lint_config = _LINTS,
+    deps = all_crate_deps(normal = True),
+)

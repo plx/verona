@@ -1,0 +1,24 @@
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@rules_python//python:py_binary.bzl", "py_binary")
+
+# The `skills-ref` console script of pyproject.toml.
+write_file(
+    name = "main",
+    out = "skills_ref_main.py",
+    content = [
+        "from skills_ref.cli import main",
+        "main()",
+    ],
+)
+
+py_binary(
+    name = "skills-ref",
+    srcs = glob(["src/**/*.py"]) + [":main"],
+    imports = ["src"],
+    main = "skills_ref_main.py",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@verona_pypi//click",
+        "@verona_pypi//strictyaml",
+    ],
+)

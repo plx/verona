@@ -11,8 +11,8 @@ no evidence of a model preference.
 
 The [engine tests](../../crates/verona-core/tests/engine_api/resources.rs)
 use a [local package and input](../../crates/verona-testkit/tests/scoped-resources/)
-and a scripted provider. After fetching the locked build inputs, run from
-the checkout on a supported Unix host. No provider account is needed.
+and a scripted provider. Run from the checkout on a supported Unix host.
+No provider account is needed.
 
 The test host registers the reader family explicitly. A normal `read`
 continues to work without a package. See [package discovery](../configuration.md#native-package-discovery)
@@ -21,27 +21,25 @@ for offline inspection and [mode registration](../user-guide.md#defer-tool-defin
 for the embedding API.
 
 ```sh
-cargo test --locked -p verona-core --test engine_api -- \
-    resources:: children::preamble::a_matching_reader_needs_the_named_mode_in_the_child_profile \
-    commands::typed_commands::the_recorded_preview_and_literal_load_survive_correction_fold_and_replay \
-    --nocapture --test-threads=1
-cargo test --locked -p verona-core --lib -- \
-    prepare::tools::tests::modes:: prepare::render::tests:: \
-    scheduler::tests::arguments::native:: scheduler::tests::native::views::
+bazel test //crates/verona-core:engine_api_test --test_output=all \
+    --test_arg=resources:: \
+    --test_arg=children::preamble::a_matching_reader_needs_the_named_mode_in_the_child_profile \
+    --test_arg=commands::typed_commands::the_recorded_preview_and_literal_load_survive_correction_fold_and_replay \
+    --test_arg=--nocapture --test_arg=--test-threads=1
+bazel test //crates/verona-core:unit_tests \
+    --test_arg=prepare::tools::tests::modes:: --test_arg=prepare::render::tests:: \
+    --test_arg=scheduler::tests::arguments::native:: --test_arg=scheduler::tests::native::views::
 ```
 
 The supervised case is ignored until a matching isolated worker is
-available. To include it, build the worker in the same target directory
-and repeat the series three times. Leave the sandbox enabled.
+available. To include it, run the targets that build the worker. Leave the
+sandbox enabled. To repeat a series three times, one after another, add
+`--runs_per_test=3 --local_test_jobs=1`.
 
 ```sh
-export CARGO_TARGET_DIR="$PWD/target"
-cargo build --locked --manifest-path crates/verona-sandbox/nono/Cargo.toml
-export VERONA_TEST_NONO="$CARGO_TARGET_DIR/debug/verona-nono"
-for trial in 1 2 3; do
-    cargo test --locked -p verona-core --test engine_api -- resources:: --include-ignored --nocapture --test-threads=1 || exit 1
-done
-cargo test --locked -p verona-core --lib -- scheduler::tests::packaged:: --include-ignored
+bazel test //crates/verona-core:supervised_transform_test --test_output=all \
+    --test_arg=--nocapture --runs_per_test=3 --local_test_jobs=1
+bazel test //crates/verona-core:packaged_with_worker_test
 ```
 
 ## What the provider sees

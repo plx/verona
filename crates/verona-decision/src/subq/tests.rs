@@ -166,8 +166,8 @@ async fn capture_snap_contract() {
 
 #[tokio::test]
 async fn replay_snap_contract() {
-    let cassette =
-        Cassette::load("tests/cassettes/subq/snap.json").expect("reviewed Snap cassette");
+    let path = verona_testkit::package_path!("tests/cassettes/subq/snap.json");
+    let cassette = Cassette::load(path).expect("reviewed Snap cassette");
     let server = ReplayServer::start(cassette, &CassetteConfig::default())
         .await
         .unwrap();

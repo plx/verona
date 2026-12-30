@@ -10,7 +10,7 @@ use serde_json::Value;
 pub(crate) const OUTSIDE_WORKSPACE: &[(&str, &str)] = &[
     (
         "crates/verona-acp/tests/sdk-client/",
-        "the ACP SDK oracle that `just acp-conformance` builds with its own features and lockfile",
+        "the ACP SDK oracle, which has its own features and lockfile",
     ),
     (
         "crates/verona-sandbox/nono/",
@@ -23,7 +23,7 @@ pub(crate) const OUTSIDE_WORKSPACE: &[(&str, &str)] = &[
 ];
 
 pub(crate) fn metadata() -> Value {
-    metadata_at(Path::new(env!("CARGO_MANIFEST_DIR")))
+    metadata_at(Path::new(&verona_testkit::package_path!(".")))
 }
 
 #[expect(

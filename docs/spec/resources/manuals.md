@@ -59,8 +59,9 @@ index, schema, input, turns and outcome checks fixed. Run the four
 disclosure cases once for the original and once for each replacement.
 
 ```sh
-cargo test --locked -p verona-core --test engine_api -- \
-    resources::compare_the_same_review_across_four_disclosure_choices --exact --nocapture
+bazel test //crates/verona-core:engine_api_test --test_output=all \
+    --test_arg=resources::compare_the_same_review_across_four_disclosure_choices \
+    --test_arg=--exact --test_arg=--nocapture
 ```
 
 The table uses the row with `deferred: true, section: true`. Each of

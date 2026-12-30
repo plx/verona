@@ -48,12 +48,12 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 ## Tests
 
 - Unit tests sit in `crates/verona-acp/src/`. End-to-end tests drive the
-  binary: `cargo test -p verona-cli --test run acp`.
-- `cargo test -p verona-acp`
-- `cargo clippy -p verona-acp --all-targets -- -D warnings`
-- `just acp-conformance` after a change to ACP behavior. CI's Test job
-  runs it; `just ci` does not. `crates/verona-acp/tests/sdk-client` stays
-  its own Cargo workspace: its SDK enables `serde_json/preserve_order`,
-  which would change Verona's frozen provider request bytes.
+  binary: `bazel test //crates/verona-cli:run_test --test_arg=acp`.
+- `bazel test //crates/verona-acp/...`
+- `bazel build --config=lint //crates/verona-acp/...`
+- `bazel test //crates/verona-cli:acp_conformance_test` after a change to
+  ACP behavior. `crates/verona-acp/tests/sdk-client` stays its own Cargo
+  workspace: its SDK enables `serde_json/preserve_order`, which would
+  change Verona's frozen provider request bytes.
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

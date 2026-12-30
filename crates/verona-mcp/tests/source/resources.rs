@@ -36,7 +36,7 @@ async fn configured_resource_tools_obey_the_same_local_allow_and_deny_lists() {
 
     let dir = tempfile::tempdir().unwrap();
     let user = dir.path().join("user.toml");
-    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/resources.py");
+    let script = PathBuf::from(verona_testkit::package_path!("tests/fixtures/resources.py"));
     std::fs::write(
         &user,
         format!(

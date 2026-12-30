@@ -44,8 +44,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Tests
 
-- `cargo test -p verona-tokens`
-- `cargo clippy -p verona-tokens --all-targets -- -D warnings`
+- `bazel test //crates/verona-tokens/...`
+- `bazel build --config=lint //crates/verona-tokens/...`
 - A change to Claude counts needs the live drift test, which CI runs only
   on an opt-in schedule ([token drift](../../docs/testing/token-drift.md)).
 

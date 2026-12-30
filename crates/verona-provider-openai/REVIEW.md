@@ -20,8 +20,7 @@ Responses also use.
 - `lower_for` and `ResponsesTransport` also serve Azure and Open Responses.
   What only the built-in OpenAI adapter may send, such as native client
   tool search and the `openai-beta` header, is never sent for them. The PR
-  runs `cargo test -p verona-provider-cloud --all-features`, which
-  `just ci` does not.
+  runs `bazel test //crates/verona-provider-cloud/...`.
 - `classify` (`src/error.rs`) is the one classifier for HTTP and stream errors,
   and it drops the message of an authentication error, whose body can echo the
   credential.

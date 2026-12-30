@@ -54,9 +54,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - `crates/verona-decision/tests/local.rs`; unit tests sit in `src/`. The
   SubQ cassette `crates/verona-decision/tests/cassettes/subq/snap.json`
   changes only through the ignored, authorized `capture_snap_contract`.
-- `cargo test -p verona-decision`
-- `cargo clippy -p verona-decision --all-targets -- -D warnings`
+- `bazel test //crates/verona-decision/...`
+- `bazel build --config=lint //crates/verona-decision/...`
 - After a SubQ or Jev wire change, also run the cassette replay that uses
-  the `replay` feature: `cargo test -p verona-testkit --test provider_smoke`
+  the `replay` feature: `bazel test //crates/verona-testkit:provider_smoke_test`
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

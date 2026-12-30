@@ -33,7 +33,7 @@ example, changing the value assigned to `model` can affect `chat {model}`
 without changing the template. Check the finished spans separately.
 
 ```sh
-cargo test --locked -p verona-telemetry --lib -- --exact export::tests::only_reviewed_metadata_reaches_the_exporter
+bazel test //crates/verona-telemetry:unit_tests --test_arg=--exact --test_arg=export::tests::only_reviewed_metadata_reaches_the_exporter
 ```
 
 The engine and CLI tests below also compare retried work with the

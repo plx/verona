@@ -22,7 +22,7 @@ use verona_types::Millis;
 const LIMIT: Duration = Duration::from_secs(10);
 
 async fn connect(dir: &Path, mode: &str) -> Arc<McpSource> {
-    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/catalog.py");
+    let script = PathBuf::from(verona_testkit::package_path!("tests/fixtures/catalog.py"));
     let endpoint = Endpoint::Stdio {
         program: "python3".into(),
         args: vec![script.into(), mode.into()],

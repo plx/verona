@@ -1,0 +1,121 @@
+"""Container images, built without a Docker daemon (docs/build.md)."""
+
+load("@rules_img//img:image.bzl", "image_manifest")
+load("@rules_img//img:layer.bzl", "file_metadata", "image_layer")
+load("@rules_img//img:load.bzl", "image_load")
+load("@rules_img//img:test.bzl", "image_structure_test")
+load("//bazel/rust:configured.bzl", "variant_binary")
+
+# Linux on the host's CPU, so that a Mac builds what its Docker VM can run.
+platform(
+    name = "linux_host",
+    constraint_values = ["@platforms//os:linux"],
+    parents = ["@platforms//host"],
+)
+
+# The guest of the mounted-environment tests ----------------------------------
+
+image_manifest(
+    name = "mounted_guest",
+    base = "@alpine",
+    platform = ":linux_host",
+)
+
+# `bazel run //containers:load_mounted_guest` loads it into the local daemon.
+image_load(
+    name = "load_mounted_guest",
+    image = ":mounted_guest",
+    registry = "localhost",
+    repository = "verona-test/mounted-guest",
+    tag = "alpine-3.20",
+)
+
+# The same image as a file, which `docker load` and `msb load` both read.
+filegroup(
+    name = "mounted_guest_tar",
+    srcs = [":load_mounted_guest"],
+    output_group = "tarball",
+    visibility = ["//crates/verona-tools-fs:__pkg__"],
+)
+
+image_structure_test(
+    name = "mounted_guest_test",
+    size = "small",
+    configs = ["mounted_guest.yaml"],
+    follow_symlinks = True,
+    image = ":mounted_guest",
+)
+
+# Verona itself ---------------------------------------------------------------
+
+# Optimized, without test features or `dev-disclosure`.
+variant_binary(
+    name = "verona_binary",
+    binary = "//crates/verona-cli:verona",
+    compilation_mode = "opt",
+    dev_features = False,
+    tags = ["manual"],
+    # shipped_features_test audits what is in it.
+    visibility = ["//bazel/tests:__pkg__"],
+)
+
+image_layer(
+    name = "verona_layer",
+    srcs = {"/usr/local/bin/verona": ":verona_binary"},
+    empty_dirs = [
+        "/home/verona",
+        "/workspace",
+    ],
+    extra_default_outputs = "drop",
+    file_metadata = {
+        "/home/verona": file_metadata(
+            gid = 1000,
+            mode = "0700",
+            uid = 1000,
+        ),
+        "/usr/local/bin/verona": file_metadata(mode = "0755"),
+        "/workspace": file_metadata(
+            gid = 1000,
+            mode = "0755",
+            uid = 1000,
+        ),
+    },
+    include_runfiles = False,
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+image_manifest(
+    name = "verona",
+    base = "@debian_scm",
+    cmd = [],
+    entrypoint = ["/usr/local/bin/verona"],
+    env = {"HOME": "/home/verona"},
+    labels = {
+        "org.opencontainers.image.licenses": "MIT OR Apache-2.0",
+        "org.opencontainers.image.source": "https://github.com/plx/verona",
+    },
+    layers = [":verona_layer"],
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:linux"],
+    user = "1000:1000",
+    working_dir = "/workspace",
+)
+
+# What the layer adds. The base's own files are not fetched to build the image.
+image_structure_test(
+    name = "verona_test",
+    size = "small",
+    configs = ["verona.yaml"],
+    image = ":verona",
+    tags = ["manual"],
+)
+
+image_load(
+    name = "load_verona",
+    image = ":verona",
+    registry = "localhost",
+    repository = "verona",
+    tag = "dev",
+    tags = ["manual"],
+)

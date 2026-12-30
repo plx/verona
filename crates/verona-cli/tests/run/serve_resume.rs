@@ -272,8 +272,9 @@ async fn one_server_resumes_sessions_and_refuses_new_ones_while_nothing_can_serv
 
     // An engine build starts this MCP server once, but only after it has
     // selected a model.
-    let script =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verona-mcp/tests/fixtures/server.py");
+    let script = PathBuf::from(verona_testkit::package_path!(
+        "../verona-mcp/tests/fixtures/server.py"
+    ));
     let counted = format!(
         "[mcp.servers.counted]\ncommand = 'sh'\n\
          args = ['-c', 'echo launched >> launches; exec python3 \"$0\" legacy', '{}']\n",

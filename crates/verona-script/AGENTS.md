@@ -44,12 +44,13 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - `crates/verona-script/tests/runtime.rs` checks the contract offline.
   `crates/verona-script/tests/monty.rs` needs feature `monty`, and its
-  ignored tests a worker in `VERONA_TEST_MONTY`. Unit tests sit in `src/`.
-- `cargo test -p verona-script`
-- `cargo clippy -p verona-script --all-targets -- -D warnings`
+  ignored tests a worker in `VERONA_TEST_MONTY`, which
+  `:monty_with_worker_test` sets. Unit tests sit in `src/`.
+- `bazel test //crates/verona-script/...`
+- `bazel build --config=lint //crates/verona-script/...`
 - After a change to `crates/verona-script/src/monty/` or the engine's
-  script path, run `python3 crates/verona-script/tests/worker/check.py`.
-  CI's test job runs it; `just ci` does not.
+  script path, also run
+  `bazel test //crates/verona-core:scripts_with_worker_test`.
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md),
 [README.md](README.md).

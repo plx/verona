@@ -72,8 +72,8 @@ impl Fixture {
         fs::write(folder.join("other.sym"), "\n\ngreet()\n").expect("other");
         fs::write(folder.join("prepared.sym"), "def body():\ngreet()\n").expect("prepared caller");
         fs::write(folder.join("denied.sym"), "hidden").expect("denied");
-        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/symbols.py");
-        let args = [&[script], args].concat();
+        let script = verona_testkit::package_path!("tests/symbols.py");
+        let args = [&[script.as_str()], args].concat();
         let defs = serde_json::from_value(json!({"fixture":{
             "command":"python3","args":args,
             "languages":{"example":["sym"]}

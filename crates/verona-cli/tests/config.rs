@@ -46,7 +46,7 @@ impl Project {
     }
 
     fn command(&self, name: &str) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_verona"));
+        let mut cmd = Command::new(verona_testkit::binary_path!("verona"));
         cmd.env_clear()
             .env("HOME", &self.root)
             .env("VERONA_HOME", self.root.join("home"))

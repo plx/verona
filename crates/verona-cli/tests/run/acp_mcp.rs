@@ -3,7 +3,9 @@ use super::*;
 use std::path::PathBuf;
 
 pub(super) fn mcp_fixture() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verona-acp/tests/fixtures/mcp.py")
+    PathBuf::from(verona_testkit::package_path!(
+        "../verona-acp/tests/fixtures/mcp.py"
+    ))
 }
 
 fn server() -> Value {
@@ -299,8 +301,9 @@ async fn a_changed_deferred_tool_also_requires_a_new_editor_session() {
     let fixture = Fixture::new();
     trust(&fixture, "--yes").await;
     let cwd = fixture.root.canonicalize().unwrap();
-    let script =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verona-mcp/tests/fixtures/catalog.py");
+    let script = PathBuf::from(verona_testkit::package_path!(
+        "../verona-mcp/tests/fixtures/catalog.py"
+    ));
     let servers = json!([{
         "name":"editor","command":"/usr/bin/env",
         "args":["python3",script,"large"],"env":[]

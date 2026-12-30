@@ -51,13 +51,13 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Tests
 
-- Unit tests sit in `src/`; the enforcement tests are ignored and need
-  `VERONA_TEST_NONO`.
-- `cargo test -p verona-sandbox`
-- `cargo clippy -p verona-sandbox --all-targets -- -D warnings`
-- `just ci` neither builds nor lints `nono/`. After a change to
-  `crates/verona-sandbox/nono/` or the proxy, run
-  `bash crates/verona-sandbox/tests/check.sh` (Linux Landlock or macOS);
-  CI's test job runs it.
+- Unit tests sit in `src/`; the enforcement tests are ignored, and each
+  `*_with_worker_test` runs them (Linux Landlock or macOS).
+- `bazel test //crates/verona-sandbox/...`
+- `bazel build --config=lint //crates/verona-sandbox/...`
+- After a change to the worker or the proxy, also run
+  `//crates/verona-cli:sandbox_with_worker_test`,
+  `//crates/verona-core:packaged_with_worker_test` and
+  `:supervised_transform_test`.
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

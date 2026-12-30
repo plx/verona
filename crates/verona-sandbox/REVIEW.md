@@ -9,12 +9,14 @@ to `verona-sandbox`.
   the main workspace, because it would bring `serde_json/preserve_order` into
   protocol and provider JSON (`nono/Cargo.toml`). ([lib.rs](src/lib.rs))
 - `nono/` is its own Cargo workspace, with its own `Cargo.lock` and
-  `[workspace.dependencies]`, outside `members = ["crates/*"]`, so `just ci`
-  neither builds nor lints it. A change to `nono/` or `src/proxy*` passes
-  `bash crates/verona-sandbox/tests/check.sh`, which lints, builds and tests
-  the worker and then runs the ignored enforcement tests here and in
-  `verona-cli`. CI's test job runs it on Linux and macOS, and its audit job
-  runs `cargo deny` on `nono/` separately.
+  `[workspace.dependencies]`, outside `members = ["crates/*"]`. A change to
+  `nono/` or `src/proxy*` passes `bazel test //crates/verona-sandbox/...`,
+  which builds and tests the worker and then runs the ignored enforcement
+  tests here, and `//crates/verona-cli:sandbox_with_worker_test`,
+  `//crates/verona-core:packaged_with_worker_test` and
+  `//crates/verona-core:supervised_transform_test`, which run those of the
+  callers. `just ci` includes them all, and CI runs them on Linux and macOS.
+  `just audit` runs `cargo deny` on `nono/` separately.
 - The worker is installed apart from the CLI, so the harness and worker
   arguments (`--verona-nono-v3-probe`, `-read`, `-write`, root, device and
   inode, then `--proxy` or `--retry-write`) change together in `Sandbox::bind`,
@@ -28,7 +30,8 @@ to `verona-sandbox`.
   with the open-file control in `nono/tests/enforce.rs`. The worker
   grants neither workspace access nor a proxy or write retry. Keep
   `src/package.rs` and `nono/src/platform.rs` in sync and exercise both
-  profiles through `bash crates/verona-sandbox/tests/check.sh`.
+  profiles through `//crates/verona-sandbox/nono:enforce_test` and
+  `//crates/verona-sandbox:package_with_worker_test`.
 - The sandbox fails closed. An unlisted domain is `Deny`. Egress for `Ask` and
   a write retry each need a live `AllowOnce` answer for this operation that is
   neither remembered nor a fallback. Plan mode gets the read profile and no

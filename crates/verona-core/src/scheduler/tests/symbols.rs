@@ -119,10 +119,7 @@ fn a_failed_read_of_the_source_file_logs_its_category_without_the_cause() {
 #[tokio::test]
 async fn a_failed_query_is_logged_once_and_the_model_sees_the_fixed_text() {
     use verona_lsp::{registry::Registry, symbols::SymbolTool};
-    const PEER: &str = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../verona-lsp/tests/symbols.py"
-    );
+    let peer = verona_testkit::package_path!("../verona-lsp/tests/symbols.py");
     for (server, failure) in [
         (
             r#"exec python3 "$1" --exit=textDocument/documentSymbol"#,
@@ -139,7 +136,7 @@ async fn a_failed_query_is_logged_once_and_the_model_sees_the_fixed_text() {
         std::fs::write(root.join("source.sym"), "🚩 def greet():\n").unwrap();
         let definitions = serde_json::from_value(json!({"fixture":{
             "command": "/bin/sh",
-            "args": ["-c", server, "sh", PEER],
+            "args": ["-c", server, "sh", &peer],
             "languages": {"example": ["sym"]},
         }}))
         .unwrap();

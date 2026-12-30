@@ -1,0 +1,24 @@
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "MODULE.bazel",
+    "rust-toolchain.toml",
+    ".jscpd.json",
+    ".agents/skills/verona-coherence/SKILL.md",
+    "AGENTS.md",
+    "Cargo.lock",
+    "Cargo.toml",
+    "clippy.toml",
+    "rustfmt.toml",
+])
+
+# What the workspace layout and conventions tests read beside the crates.
+filegroup(
+    name = "workspace_files",
+    srcs = [
+        "Cargo.lock",
+        "Cargo.toml",
+        "clippy.toml",
+        "rust-toolchain.toml",
+    ] + glob(["*.md"]),
+)

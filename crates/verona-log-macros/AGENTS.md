@@ -36,10 +36,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Tests
 
-- `cargo test -p verona-log-macros -p verona-log`
-- `cargo test -p verona-log-macros -p verona-log --all-features`
-- `cargo clippy -p verona-log-macros --all-targets -- -D warnings`
+- `bazel test //crates/verona-log-macros/... //crates/verona-log/...`
+- `bazel build --config=lint //crates/verona-log-macros/...`
 - Exercise the renamed consumer in `crates/verona-log/tests/ui` for
-  diagnostics and expansion behavior through the facade.
+  diagnostics and expansion behavior through the facade. Bazel leaves it
+  out: `cargo test -p verona-log --test ui --all-features`.
 
 See also [REVIEW.md](REVIEW.md) and [GLOSSARY.md](GLOSSARY.md).

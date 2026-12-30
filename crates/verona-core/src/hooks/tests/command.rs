@@ -9,11 +9,8 @@ fn fixture(case: &str) -> Registry {
     let command = CommandSpec::program(
         "python3",
         [
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../verona-hooks/tests/fixtures/claude_command.py"
-            ),
-            case,
+            verona_testkit::package_path!("../verona-hooks/tests/fixtures/claude_command.py"),
+            case.to_owned(),
         ],
     )
     .timeout(Duration::from_secs(10));

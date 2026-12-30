@@ -39,7 +39,7 @@ impl Setup {
     }
 
     fn doctor_in(&self, dir: &std::path::Path) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_verona"));
+        let mut command = Command::new(verona_testkit::binary_path!("verona"));
         command
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
@@ -57,7 +57,7 @@ impl Setup {
     }
 
     fn trust(&self) {
-        let decision = Command::new(env!("CARGO_BIN_EXE_verona"))
+        let decision = Command::new(verona_testkit::binary_path!("verona"))
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", self.root.join("home"))
@@ -1955,7 +1955,7 @@ fn account_home() -> String {
 fn doctor_with_home(home: Option<&str>) -> Vec<Value> {
     let dir = tempfile::tempdir().expect("create temporary directory");
     let missing = dir.path().join("missing");
-    let mut command = Command::new(env!("CARGO_BIN_EXE_verona"));
+    let mut command = Command::new(verona_testkit::binary_path!("verona"));
     command
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())

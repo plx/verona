@@ -34,7 +34,7 @@ impl Project {
     }
 
     fn models(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_verona"));
+        let mut cmd = Command::new(verona_testkit::binary_path!("verona"));
         cmd.env_clear()
             .env("HOME", &self.root)
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())

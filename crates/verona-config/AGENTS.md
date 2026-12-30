@@ -56,8 +56,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 
 - `crates/verona-config/tests/`, where `reference.rs` checks the section
   table in `docs/configuration.md`.
-- `cargo test -p verona-config`
-- `cargo clippy -p verona-config --all-targets -- -D warnings`
+- `bazel test //crates/verona-config/...`
+- `bazel build --config=lint //crates/verona-config/...`
 - `just config-reference` after a section change; review its diff.
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

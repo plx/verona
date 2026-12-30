@@ -1,0 +1,22 @@
+load("@crates//verona-lsp:data.bzl", "crate_data")
+load("//bazel/rust:configured.bzl", "rerun_test")
+load("//bazel/rust:defs.bzl", "verona_crate")
+
+verona_crate(
+    name = "verona-lsp",
+    cargo = crate_data(),
+)
+
+exports_files([
+    "tests/server.py",
+    "tests/symbols.py",
+])
+
+# The client against a real server, pinned with the C++ toolchain.
+rerun_test(
+    name = "clangd_test",
+    size = "medium",
+    args = ["--ignored"],
+    path_tools = ["@llvm//tools:clangd"],
+    test = ":client_test",
+)

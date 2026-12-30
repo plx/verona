@@ -1,0 +1,7 @@
+load("@crates//verona-provider-openai:data.bzl", "crate_data")
+load("//bazel/rust:defs.bzl", "verona_crate")
+
+verona_crate(
+    name = "verona-provider-openai",
+    cargo = crate_data(),
+)

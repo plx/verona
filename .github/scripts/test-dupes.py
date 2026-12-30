@@ -1,5 +1,6 @@
 """Exercise suppression checks and the pinned detector on a scratch history (#1040)."""
 
+import os
 import re
 import shutil
 import subprocess
@@ -8,7 +9,8 @@ import tempfile
 from pathlib import Path
 
 
-SCRIPT = Path(__file__).with_name("dupes.py").resolve()
+SCRIPT = Path(__file__).with_name("dupes.py").absolute()
+os.environ["JSCPD"] = os.path.abspath(os.environ["JSCPD"])
 START = "// jscpd:ignore-start independent mirror, #123\n"
 END = "// jscpd:ignore-end\n"
 

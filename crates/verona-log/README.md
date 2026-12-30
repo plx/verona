@@ -31,7 +31,7 @@ alone cannot receive plain log records.
 
 Give the operator a useful cause even when a path is hidden. Keep the
 path, error and count in their original types. The checks below run under
-`cargo test -p verona-log --doc` without installing a subscriber.
+`bazel test //crates/verona-log:doc_tests` without installing a subscriber.
 
 ```rust
 use std::io;
@@ -196,12 +196,12 @@ assert_eq!(vl::render_as!(strict, sensitive!(n)), "[REDACTED]");
 }
 ```
 
-Run `cargo test -p verona-log -p verona-log-macros --all-features`
+Run `cargo test -p verona-log --test ui --all-features`
 for the independent renamed consumer, including both compiler actions
 (`check` and `build`). It observes raw records, events, span creation and
 late writes before scrubbing. The same checks reject an unmasked
-synthetic value and a missing public field. `cargo test -p verona-telemetry`
-exercises the actual writers.
+synthetic value and a missing public field.
+`bazel test //crates/verona-telemetry/...` exercises the actual writers.
 
 # Standard values in Verona logs
 

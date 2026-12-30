@@ -2,8 +2,10 @@
 
 This page helps you choose a kind of test, run it and replay a failure.
 Run all commands from the repository root. They need no key and call no
-live service. `just test` runs all tests except those that are marked
-`#[ignore]` or need a Cargo feature.
+live service. `just test` runs all tests except `#[ignore]` tests that need
+something Bazel does not supply, such as Docker, a key or a directory for a
+report. It repeats a test that passed only after one of its inputs changes.
+[Building with Bazel](build.md) explains the targets.
 
 ## Choose a kind of test
 
@@ -33,12 +35,16 @@ Name the crate and the test target. Add part of a test's path to run fewer
 tests.
 
 ```sh
-cargo test -p verona-model --test invariants
-cargo test -p verona-core --test engine_api store_crash
-cargo test -p verona-core --test engine_api anthropic_faults
-cargo test -p verona-core --lib children::tests::histories
-cargo test -p verona-core --test e2e interleavings
+bazel test //crates/verona-model:invariants_test
+bazel test //crates/verona-core:engine_api_test --test_arg=store_crash
+bazel test //crates/verona-core:engine_api_test --test_arg=anthropic_faults
+bazel test //crates/verona-core:unit_tests --test_arg=children::tests::histories
+bazel test //crates/verona-core:e2e_test --test_arg=interleavings
 ```
+
+A command in these pages that keeps a report, rewrites a fixture or calls a
+live service starts with `cargo test` or `bazel run`. `bazel test` keeps a test
+from writing to your files, and a cached pass would skip the call.
 
 ## Run more cases
 
@@ -46,28 +52,32 @@ A property test runs 256 random cases, or the number in its
 `proptest_config`. `PROPTEST_CASES` replaces either number:
 
 ```sh
-PROPTEST_CASES=2000 cargo test -p verona-model --test invariants invariants_hold_after_every_step
+bazel test //crates/verona-model:invariants_test --test_env=PROPTEST_CASES=2000 \
+  --test_arg=invariants_hold_after_every_step
 ```
 
-Do this when you add a property or change the code behind one. The variable
-has no effect on tests that draw their cases from a fixed seed, such as
+Add `--nocache_test_results` to draw new cases after a pass. Do this when you
+add a property or change the code behind one. The variable has no effect on
+tests that draw their cases from a fixed seed, such as
 `the_generator_reaches_the_combinations`.
 
 ## Replay a failure
 
 **A property test.** Proptest looks for a smaller case that still fails, so
 the output can hold many panics. Read `minimal failing input` near the end.
-Proptest also saves the seed as a line that starts with `cc`, and prints the
-path of the file. Run the same command again, and the saved case runs first.
-After a failure in CI, copy the `cc` line from the log into that file.
+Use the printed case, as in the next section.
 
-Some tests set `failure_persistence: None` and save no seed. For those, use
-the printed case, as in the next section.
+Most tests save no seed under Bazel, because Proptest cannot find their source
+file there. With `cargo test`, Proptest also saves the seed of a failure as a
+line that starts with `cc`, and prints the path of the file. Run the same
+command again, and the saved case runs first. Some tests set
+`failure_persistence: None` and save no seed with Cargo either.
 
 **An interleaving test.** Pass the seed that the failure prints:
 
 ```sh
-VERONA_SIM_SEED=17 cargo test -p verona-core --test e2e interleavings::replay_engine_seed
+bazel test //crates/verona-core:e2e_test --test_env=VERONA_SIM_SEED=17 \
+  --test_arg=interleavings::replay_engine_seed
 ```
 
 This command replays only the scenario in
@@ -106,7 +116,7 @@ For example, `receive_message` in
 session already has. Remove that `if` block and run the session histories:
 
 ```sh
-cargo test -p verona-model --test invariants invariants_hold_after_every_step
+bazel test //crates/verona-model:invariants_test --test_arg=invariants_hold_after_every_step
 ```
 
 The test fails and ends with this case:

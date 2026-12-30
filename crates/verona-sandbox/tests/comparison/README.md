@@ -64,7 +64,7 @@ that direct connections remain denied. Keep escalation under
 
 ## Reproduce
 
-Use Python 3, Rust, and the native Codex executable on each platform. On Linux
+Use Python 3, Bazel, and the native Codex executable on each platform. On Linux
 keep the distribution's `bin`, `codex-package.json`, and `codex-resources`
 together. The tested Linux layout came from the
 [official arm64 package](https://www.npmjs.com/package/@openai/codex/v/0.177.3-linux-arm64).
@@ -73,12 +73,9 @@ of the native executable, including when a Node launcher is on `PATH`.
 
 ```sh
 "$CODEX_BIN" --version
-cargo build --manifest-path ../../nono/Cargo.toml --example comparison --locked --target-dir target
-python3 check.py target/debug/examples/comparison --codex "$CODEX_BIN"
-cd ../../nono
-cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo deny --config ../../../deny.toml --locked check advisories bans licenses
+bazel build --config=lint //crates/verona-sandbox/nono/...
+python3 check.py ../../../../bazel-bin/crates/verona-sandbox/nono/comparison --codex "$CODEX_BIN"
+just audit
 ```
 
 The separate workspace keeps nono's `serde_json/preserve_order` out of the

@@ -13,7 +13,7 @@ use super::{
 use crate::commands::{PARAMETER_LIMIT, parse_parameters};
 
 fn project(path: &str) -> AbsolutePath {
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    std::path::PathBuf::from(verona_testkit::package_path!("."))
         .join(path)
         .try_into()
         .unwrap()

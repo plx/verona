@@ -58,20 +58,15 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: rustup toolchain install
+      - uses: ./.github/actions/bazel
+        with:
+          family: main
       - name: Compile and verify the offline contracts without credentials
-        id: build
-        run: |
-          set -euo pipefail
-          binary="$(cargo test --locked -p verona-testkit --test provider_smoke --no-run --message-format=json |
-            jq -er 'select(.reason == "compiler-artifact" and .target.name == "provider_smoke" and .profile.test) | .executable | strings')"
-          test -x "$binary"
-          "$binary"
-          echo "binary=$binary" >> "$GITHUB_OUTPUT"
+        run: bazel test --remote_download_outputs=toplevel //crates/verona-testkit:provider_smoke_test
+      # Start the binary itself. `bazel test` would cache the pass and could
+      # keep the key with it.
       - name: Exercise two approved requests
-        working-directory: ${{ runner.temp }}
         env:
-          SMOKE_TEST: ${{ steps.build.outputs.binary }}
           VERONA_SMOKE_ENABLED: ${{ vars.VERONA_PROVIDER_SMOKE_ENABLED }}
           VERONA_SMOKE_PROVIDER: ${{ matrix.provider }}
           VERONA_SMOKE_UNTIL: ${{ matrix.until }}
@@ -79,12 +74,12 @@ jobs:
         run: |
           set -euo pipefail
           test ! -e provider-smoke.json
-          "$SMOKE_TEST" --ignored --exact schedule::live
+          bazel-bin/crates/verona-testkit/provider_smoke_test --ignored --exact schedule::live
           test -s provider-smoke.json
       - name: Retain the sanitized cassette for manual review
         uses: actions/upload-artifact@v7
         with:
           name: provider-smoke-${{ matrix.provider }}
-          path: ${{ runner.temp }}/provider-smoke.json
+          path: provider-smoke.json
           if-no-files-found: error
           retention-days: 7

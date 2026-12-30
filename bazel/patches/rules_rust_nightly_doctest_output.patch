@@ -1,0 +1,13 @@
+--- a/rust/private/rustdoc_test.bzl
++++ b/rust/private/rustdoc_test.bzl
+@@ -98,7 +98,9 @@
+     # The stdout is cached, and libtest lists tests in completion order with
+     # wall-clock durations, so a passing run would write different bytes each
+     # time. A failing run keeps it for the failure details.
+-    action.process_wrapper_flags.add("--discard-stdout-on-success", "true")
++    # Verona: nightly runs exist to show that each compile_fail example ran.
++    if toolchain.channel != "nightly":
++        action.process_wrapper_flags.add("--discard-stdout-on-success", "true")
+ 
+     ctx.actions.run(
+         mnemonic = "RustdocTest",

@@ -56,7 +56,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 ## Tests
 
 - Unit tests sit in `crates/verona-catalog/src/`; refresh runs on wiremock.
-- `cargo test -p verona-catalog`
-- `cargo clippy -p verona-catalog --all-targets -- -D warnings`
+- `bazel test //crates/verona-catalog/...`
+- `bazel build --config=lint //crates/verona-catalog/...`
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

@@ -30,13 +30,12 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - `crates/verona-syntax/tests/outlines.rs`; unit tests sit in
   `crates/verona-syntax/src/`.
-- `cargo test -p verona-syntax`
-- `cargo clippy -p verona-syntax --all-targets -- -D warnings`
-- `cargo check -p verona-syntax --no-default-features --features <f>` for
-  each of `bash`, `python`, `rust` and `structural`. CI builds only the
-  workspace, where features unify.
+- `bazel test //crates/verona-syntax/...`
+- `bazel build --config=lint //crates/verona-syntax/...`
+- Both commands also cover `bash`, `python`, `rust` and `structural` alone.
+  Add a new feature to `variants` in `crates/verona-syntax/BUILD.bazel`.
 - After a change to `crates/verona-syntax/src/shell.rs`, run
-  `cargo test -p verona-testkit --test parser_fuzz_shell`. Long fuzzing
+  `bazel test //crates/verona-testkit:parser_fuzz_shell_test`. Long fuzzing
   runs only in CI's "Parser fuzzing" workflow.
 
 See also [REVIEW.md](REVIEW.md), [README.md](README.md).

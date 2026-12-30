@@ -24,11 +24,11 @@ use crate::prepare::{
 use crate::scheduler::packaged::{PackageLaunchError, PackagedTool, disposition};
 
 const NAME: &str = "example__worker";
-const HELPER: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../verona-exec/tests/fixtures/packaged.sh"
-);
 const TIMEOUT: Duration = Duration::from_secs(10);
+
+fn helper() -> String {
+    verona_testkit::package_path!("../verona-exec/tests/fixtures/packaged.sh")
+}
 
 fn label() -> PackageLabel {
     "@example//demo:worker".parse().unwrap()
@@ -62,7 +62,7 @@ modes: {default: {input: default, output: default}}
 ",
     )
     .unwrap();
-    fs::copy(HELPER, demo.join("helper")).unwrap();
+    fs::copy(helper(), demo.join("helper")).unwrap();
     let alias = ResourceAlias {
         name: "worker".parse().unwrap(),
         kind: ResourceKind::Tool,
@@ -316,7 +316,7 @@ impl NativeTool for Marker {
         .unwrap();
         let marker = self.0.join("started");
         let fixed = [
-            OsString::from(HELPER),
+            OsString::from(helper()),
             OsString::from("marker"),
             marker.clone().into_os_string(),
         ];

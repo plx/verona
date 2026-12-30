@@ -1,0 +1,21 @@
+load("@acp_sdk_crates//verona-acp-sdk-client:data.bzl", "all_crate_deps")
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+
+exports_files([
+    "Cargo.lock",
+    "Cargo.toml",
+])
+
+filegroup(
+    name = "sources",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+rust_binary(
+    name = "sdk-client",
+    srcs = ["src/main.rs"],
+    edition = "2024",
+    visibility = ["//crates:__subpackages__"],
+    deps = all_crate_deps(normal = True),
+)

@@ -42,7 +42,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Reuse `crates/verona-model/src/fold/harness.rs` and `round_trip` in
   `crates/verona-model/src/testing.rs`. This crate cannot use
   `verona-testkit`. Property tests live in `crates/verona-model/tests/`.
-- `cargo test -p verona-model`
-- `cargo clippy -p verona-model --all-targets -- -D warnings`
+- `bazel test //crates/verona-model/...`
+- `bazel build --config=lint //crates/verona-model/...`
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

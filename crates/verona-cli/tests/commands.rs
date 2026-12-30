@@ -33,7 +33,7 @@ fn client_lists_each_source_and_invokes_the_same_registered_definition() {
     fs::write(claude.join("review.md"), "Lower precedence.").unwrap();
     fs::write(claude.join("greet.md"), "Greet $0.").unwrap();
     let cli = |args: &[&str]| {
-        let result = Command::new(env!("CARGO_BIN_EXE_verona"))
+        let result = Command::new(verona_testkit::binary_path!("verona"))
             .current_dir(&nested)
             .env("VERONA_HOME", dir.path().join("verona"))
             .env("HOME", dir.path().join("home"))
@@ -97,7 +97,7 @@ fn an_invalid_command_name_is_a_usage_error() {
         &["run", "--command", "/"],
         &["run", "--command", "a/b"],
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_verona"))
+        let output = Command::new(verona_testkit::binary_path!("verona"))
             .current_dir(dir.path())
             .env("VERONA_HOME", dir.path().join("verona"))
             .env("HOME", dir.path().join("home"))
@@ -142,7 +142,7 @@ fn a_command_file_cannot_control_the_terminal_that_lists_or_invokes_it() {
     let field = format!("---\n{quoted}: 1\n---\nGoal");
     fs::write(claude.join("field.md"), field).unwrap();
     let cli = |args: &[&str]| {
-        let result = Command::new(env!("CARGO_BIN_EXE_verona"))
+        let result = Command::new(verona_testkit::binary_path!("verona"))
             .current_dir(&repo)
             .env("VERONA_HOME", dir.path().join("verona"))
             .env("HOME", dir.path().join("home"))

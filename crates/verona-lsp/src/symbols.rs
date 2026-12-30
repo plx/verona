@@ -507,7 +507,7 @@ mod tests {
                 "-c",
                 r#"exec python3 "$1" --exit=textDocument/didOpen"#,
                 "sh",
-                concat!(env!("CARGO_MANIFEST_DIR"), "/tests/symbols.py"),
+                verona_testkit::package_path!("tests/symbols.py"),
             ],
             "languages": {"example": ["sym"]},
         }}))

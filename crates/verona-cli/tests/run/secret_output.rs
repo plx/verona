@@ -60,7 +60,7 @@ async fn custom_and_builtin_keys_are_absent_from_children_and_scrubbed_from_outp
     )
     .unwrap();
     let log = root.join("diagnostics.log");
-    let output = Command::new(env!("CARGO_BIN_EXE_verona"))
+    let output = Command::new(verona_testkit::binary_path!("verona"))
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", root.join("user"))

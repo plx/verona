@@ -50,10 +50,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - `crates/verona-process/tests/` and the unit tests in
   `crates/verona-process/src/`, most on Unix only.
-- `cargo test -p verona-process`
-- `cargo clippy -p verona-process --all-targets -- -D warnings`
-- A change also passes `cargo test -p verona-exec`,
-  `cargo test -p verona-credentials` and `cargo test -p verona-checkpoint`,
+- `bazel test //crates/verona-process/...`
+- `bazel build --config=lint //crates/verona-process/...`
+- A change also passes `bazel test` on `//crates/verona-exec/...`,
+  `//crates/verona-credentials/...` and `//crates/verona-checkpoint/...`,
   which cover the callers.
 
 See also [REVIEW.md](REVIEW.md).

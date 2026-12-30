@@ -54,9 +54,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Tests
 
-- `cargo test -p verona-provider`
-- `cargo clippy -p verona-provider --all-targets -- -D warnings`
+- `bazel test //crates/verona-provider/...`
+- `bazel build --config=lint //crates/verona-provider/...`
 - A contract change reaches every adapter: test the `verona-provider-*`
-  crates too, and cloud with `--all-features`, which `just ci` skips.
+  crates too.
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

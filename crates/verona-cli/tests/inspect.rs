@@ -82,7 +82,7 @@ impl Fixture {
     }
 
     fn command(&self, name: &str, args: &[&str]) -> std::process::Output {
-        Command::new(env!("CARGO_BIN_EXE_verona"))
+        Command::new(verona_testkit::binary_path!("verona"))
             .current_dir(&self.root)
             .env("VERONA_HOME", self.root.join("home"))
             .arg(name)

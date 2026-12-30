@@ -28,8 +28,7 @@ const KEY: [u8; 32] = [42; 32];
 const WORKER: &str = "VERONA_TEST_MONTY";
 
 fn runtime() -> MontyRuntime {
-    let worker =
-        env::var_os(WORKER).expect("run python3 crates/verona-script/tests/worker/check.py");
+    let worker = env::var_os(WORKER).expect("run :monty_with_worker_test");
     MontyRuntime::new(worker, SnapshotKey::new(Box::new(KEY))).expect("pinned official worker")
 }
 
