@@ -46,9 +46,7 @@ class Verona(BaseInstalledAgent):
         self.model = model
         self.provider = provider
         allowed = {f"{provider.upper()}_API_KEY", f"{provider.upper()}_BASE_URL"}
-        self.provider_env = {
-            key: value for key, value in self.extra_env.items() if key in allowed
-        }
+        self.provider_env = {key: value for key, value in self.extra_env.items() if key in allowed}
         self.stage = f"/tmp/verona-{secrets.token_hex(16)}"
         self.executable = f"{self.stage}/verona"
 
@@ -59,9 +57,7 @@ class Verona(BaseInstalledAgent):
             raise RuntimeError("Verona could not create a trial directory")
         await environment.upload_file(self.binary, self.executable)
         # Docker uploads may be root-owned even when the agent is unprivileged.
-        result = await environment.exec(
-            command=f"chmod 755 {self.executable}", user="root"
-        )
+        result = await environment.exec(command=f"chmod 755 {self.executable}", user="root")
         if result.return_code:
             raise RuntimeError("Verona installation failed")
         version = await environment.exec(command=f"{self.executable} --version")
@@ -71,14 +67,10 @@ class Verona(BaseInstalledAgent):
         if self.options.version and self.options.version != self.version():
             raise RuntimeError("Uploaded Verona binary has an unexpected version")
 
-    async def _collect(
-        self, environment: BaseEnvironment, home: str, name: str
-    ) -> None:
+    async def _collect(self, environment: BaseEnvironment, home: str, name: str) -> None:
         """Keep the journal, object store and catalog together, without extraction."""
         archive = f"{self.stage}/{name}"
-        result = await environment.exec(
-            command=f"tar -cf {archive} -C {home} data/projects"
-        )
+        result = await environment.exec(command=f"tar -cf {archive} -C {home} data/projects")
         if result.return_code:
             raise RuntimeError("Verona produced no readable project journal")
         self.logs_dir.mkdir(parents=True, exist_ok=True)
@@ -106,11 +98,7 @@ class Verona(BaseInstalledAgent):
             raise RuntimeError("Could not report Verona usage")
         totals = json.loads(usage.stdout)["total"]
         context.n_cache_tokens = totals["cache_read_tokens"]
-        context.n_input_tokens = (
-            totals["input_tokens"]
-            + totals["cache_read_tokens"]
-            + totals["cache_write_tokens"]
-        )
+        context.n_input_tokens = totals["input_tokens"] + totals["cache_read_tokens"] + totals["cache_write_tokens"]
         context.n_output_tokens = totals["output_tokens"]
         context.cost_usd = totals["cost_usd"]
 
@@ -179,6 +167,4 @@ class Verona(BaseInstalledAgent):
                 except Exception:
                     if completed and reported:
                         raise
-                    self.logger.warning(
-                        "Verona trial stopped before journal collection"
-                    )
+                    self.logger.warning("Verona trial stopped before journal collection")

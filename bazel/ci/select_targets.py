@@ -9,14 +9,13 @@ fills it, and a pull request then hashes only its own tree.
 """
 
 import argparse
-from contextlib import contextmanager
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
 import time
-
+from contextlib import contextmanager
+from pathlib import Path
 
 # These choose how Bazel runs, how it lints or what the hashes mean. No target
 # names them, and the hashes leave out the Python packages that uv.lock pins.
@@ -46,8 +45,9 @@ def git(*args):
 @contextmanager
 def checked_out(revision):
     """Hold another revision in this checkout, which keeps one Bazel server."""
-    branch = subprocess.run(["git", "symbolic-ref", "--quiet", "--short", "HEAD"],
-                            stdout=subprocess.PIPE, text=True, check=False).stdout.strip()
+    branch = subprocess.run(
+        ["git", "symbolic-ref", "--quiet", "--short", "HEAD"], stdout=subprocess.PIPE, text=True, check=False
+    ).stdout.strip()
     back = [branch] if branch else ["--detach", git("rev-parse", "HEAD")]
     git("checkout", "--quiet", "--detach", revision)
     try:
@@ -91,18 +91,32 @@ def select(options):
     if not after.exists():
         hashes(tool, after, before)
     impacted = options.cache / "impacted.txt"
-    subprocess.run([tool, "get-impacted-targets", "-w", os.getcwd(), "-b", "bazel",
-                    f"--startingHashes={before}", f"--finalHashes={after}",
-                    "--excludeExternalTargets", "-o", impacted], check=True)
-    labels = [line for line in impacted.read_text(encoding="utf-8").splitlines()
-              if line.startswith("//")]
+    subprocess.run(
+        [
+            tool,
+            "get-impacted-targets",
+            "-w",
+            os.getcwd(),
+            "-b",
+            "bazel",
+            f"--startingHashes={before}",
+            f"--finalHashes={after}",
+            "--excludeExternalTargets",
+            "-o",
+            impacted,
+        ],
+        check=True,
+    )
+    labels = [line for line in impacted.read_text(encoding="utf-8").splitlines() if line.startswith("//")]
     if not labels:
         return []
     # An explicit label overrides the manual tag, so drop those here. Rules
     # that are not tests still matter: their lints and docs are builds.
     query = options.cache / "query.txt"
-    query.write_text("let i = set({}) in kind(rule, $i) except attr(tags, '\\bmanual\\b', $i)"
-                     .format("\n".join(labels)), encoding="utf-8")
+    query.write_text(
+        "let i = set({}) in kind(rule, $i) except attr(tags, '\\bmanual\\b', $i)".format("\n".join(labels)),
+        encoding="utf-8",
+    )
     found = subprocess.check_output(["bazel", "query", f"--query_file={query}"], text=True)
     return found.splitlines()
 

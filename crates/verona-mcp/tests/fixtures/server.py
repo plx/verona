@@ -20,8 +20,10 @@ def tool(name):
     entry = {"name": name, "inputSchema": {"type": "object"}, "description": name}
     if name == "echo":
         entry["annotations"] = {
-            "readOnlyHint": True, "destructiveHint": False,
-            "idempotentHint": True, "openWorldHint": False,
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
         }
     return entry
 
@@ -52,13 +54,15 @@ for line in sys.stdin:
         }
     elif method == "subscriptions/listen":
         subscription = request["id"]
-        send({
-            "method": "notifications/subscriptions/acknowledged",
-            "params": {
-                "_meta": {"io.modelcontextprotocol/subscriptionId": subscription},
-                "notifications": {"toolsListChanged": True},
-            },
-        })
+        send(
+            {
+                "method": "notifications/subscriptions/acknowledged",
+                "params": {
+                    "_meta": {"io.modelcontextprotocol/subscriptionId": subscription},
+                    "notifications": {"toolsListChanged": True},
+                },
+            }
+        )
         continue
     elif method == "tools/list":
         if request.get("params", {}).get("cursor") == "second":

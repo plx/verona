@@ -1,9 +1,10 @@
 """Versions that Bazel, Cargo and the workflows each spell out must agree."""
 
 import re
-import tomllib
 import unittest
 from pathlib import Path
+
+import tomllib
 
 
 def read(path):
@@ -44,10 +45,13 @@ class Versions(unittest.TestCase):
     def test_uv_lock_records_the_packages_of_pyproject(self):
         # Bazel reads only uv.lock, so a forgotten `just py-lock` would show nowhere.
         groups = tomllib.loads(read("pyproject.toml"))["dependency-groups"]
-        project = next(package for package in tomllib.loads(read("uv.lock"))["package"]
-                       if package["source"] == {"virtual": "."})
-        locked = {group: sorted(entry["name"] + entry["specifier"] for entry in entries)
-                  for group, entries in project["metadata"]["requires-dev"].items()}
+        project = next(
+            package for package in tomllib.loads(read("uv.lock"))["package"] if package["source"] == {"virtual": "."}
+        )
+        locked = {
+            group: sorted(entry["name"] + entry["specifier"] for entry in entries)
+            for group, entries in project["metadata"]["requires-dev"].items()
+        }
         self.assertEqual(locked, {group: sorted(entries) for group, entries in groups.items()}, "run just py-lock")
 
     def test_no_cargo_profile_turns_debug_assertions_on(self):

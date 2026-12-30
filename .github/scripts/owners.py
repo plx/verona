@@ -5,7 +5,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-
 DECLARATION = re.compile(
     r"^(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|const)\s+)?"
     r"(?:struct|enum|trait|type|fn|const|static|mod)\s+(\w+)"
@@ -16,9 +15,26 @@ def matches(term):
     # Git limits the search to source and glossaries, including new files
     # but excluding ignored build products. The term never enters a shell.
     result = subprocess.run(
-        ["git", "-c", "grep.column=false", "grep", "--untracked", "-n", "-I", "--no-color", "-F", "-z",
-         "-e", term, "--", "GLOSSARY.md", "crates/*/GLOSSARY.md", "crates/*/*.rs"],
+        [
+            "git",
+            "-c",
+            "grep.column=false",
+            "grep",
+            "--untracked",
+            "-n",
+            "-I",
+            "--no-color",
+            "-F",
+            "-z",
+            "-e",
+            term,
+            "--",
+            "GLOSSARY.md",
+            "crates/*/GLOSSARY.md",
+            "crates/*/*.rs",
+        ],
         stdout=subprocess.PIPE,
+        check=False,
     )
     if result.returncode not in (0, 1):
         result.check_returncode()
@@ -35,7 +51,7 @@ def search(term, full):
     for path, number, line in matches(term):
         if not full and len(line) > 180:
             start = max(0, line.find(term) - 50)
-            snippet = line[start:start + 180]
+            snippet = line[start : start + 180]
             snippet = ("…" if start else "") + snippet + ("…" if start + 180 < len(line) else "")
         else:
             snippet = line
@@ -59,12 +75,17 @@ def search(term, full):
     guidance = []
     for crate in sorted(owners | consumers, key=lambda name: (name not in owners, name)):
         directory = Path("crates", crate)
-        notes = " ".join(str(directory / name) for name in
-                         ("AGENTS.md", "REVIEW.md", "GLOSSARY.md") if (directory / name).is_file())
+        notes = " ".join(
+            str(directory / name) for name in ("AGENTS.md", "REVIEW.md", "GLOSSARY.md") if (directory / name).is_file()
+        )
         guidance.append((False, f"{notes}\n  bazel test //crates/{crate}/..."))
 
-    for title, rows, limit in [("Glossary", glossary, 4), ("Likely definitions", definitions, 6),
-                               ("Uses and callers", uses, 10), ("Crate notes and tests", guidance, 6)]:
+    for title, rows, limit in [
+        ("Glossary", glossary, 4),
+        ("Likely definitions", definitions, 6),
+        ("Uses and callers", uses, 10),
+        ("Crate notes and tests", guidance, 6),
+    ]:
         print(f"\n{title} ({len(rows)})")
         rows.sort(key=lambda row: row[0])
         for _, hit in rows if full else rows[:limit]:
@@ -76,7 +97,11 @@ def search(term, full):
 
 
 if __name__ == "__main__":
-    if (len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ["all"])
-            or not sys.argv[1].strip() or sys.argv[1].splitlines() != [sys.argv[1]]):
+    if (
+        len(sys.argv) not in (2, 3)
+        or sys.argv[2:] not in ([], ["all"])
+        or not sys.argv[1].strip()
+        or sys.argv[1].splitlines() != [sys.argv[1]]
+    ):
         sys.exit("Usage: just owners <single-line term> [all]")
     search(sys.argv[1], len(sys.argv) == 3)

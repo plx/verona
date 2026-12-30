@@ -124,9 +124,7 @@ def rows(session, datasets):
                 or row["submitted"] is not (skip is None)
             ):
                 raise ValueError("inconsistent sampling record")
-            if skip is not None and (
-                skip not in SKIPS or status not in ("skipped", "uncertain")
-            ):
+            if skip is not None and (skip not in SKIPS or status not in ("skipped", "uncertain")):
                 raise ValueError("inconsistent skip")
             if (skip in OMITTED) != (op not in available):
                 raise ValueError("missing or unexpected input")
@@ -186,9 +184,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path, help="path to the Verona executable")
     parser.add_argument("--project", required=True, type=Path)
-    parser.add_argument(
-        "--sessions", required=True, type=Path, help="one session ID per line"
-    )
+    parser.add_argument("--sessions", required=True, type=Path, help="one session ID per line")
     args = parser.parse_args()
     try:
         binary = args.binary.resolve(strict=True)
@@ -196,9 +192,7 @@ def main():
         result = coverage(sessions, lambda s: inspect(binary, args.project, s))
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         # Neither CLI diagnostics nor exceptions are safe to copy to a report.
-        sys.exit(
-            "Could not verify the entire selection. Check the binary, project and session list."
-        )
+        sys.exit("Could not verify the entire selection. Check the binary, project and session list.")
     print(json.dumps(result, indent=2, sort_keys=True))
 
 

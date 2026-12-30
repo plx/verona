@@ -7,12 +7,11 @@ trial's docs/ratatui/tools/capture.py at 1c9e9fa7. No snapshot updates.
 
 import argparse
 import json
-from pathlib import Path
 import secrets
 import shutil
 import subprocess
 import tempfile
-
+from pathlib import Path
 
 PROFILE = Path(__file__).with_name("gallery.toml").resolve()
 SIZES = [(60, 18), (96, 28), (140, 42)]
@@ -27,14 +26,20 @@ def check(condition, message):
 def tour(cli, program, out, root, theme, cols, rows):
     project = root / "meeting-notes"
     project.mkdir()
-    env = dict(HOME=str(root), VERONA_HOME=str(root / "verona"),
-               PATH="/usr/bin:/bin", TERM="xterm-256color", COLORTERM="truecolor")
+    env = {
+        "HOME": str(root),
+        "VERONA_HOME": str(root / "verona"),
+        "PATH": "/usr/bin:/bin",
+        "TERM": "xterm-256color",
+        "COLORTERM": "truecolor",
+    }
     session = "vt-" + secrets.token_hex(6)
     grid = f"{cols}x{rows}-{theme}"
 
     def run(*args):
-        result = subprocess.run([cli, "--session", session, *args], cwd=project,
-                                env=env, capture_output=True, timeout=25)
+        result = subprocess.run(
+            [cli, "--session", session, *args], cwd=project, env=env, capture_output=True, timeout=25, check=False
+        )
         check(result.returncode == 0, f"{grid} failed during {args[0]}")
         return result.stdout
 
@@ -65,9 +70,25 @@ def tour(cli, program, out, root, theme, cols, rows):
     version = run("--version").splitlines()
     check(version and version[0] == b"tui-test 0.1.2", "Use Microsoft tui-test 0.1.2")
     try:
-        run("run", "--config", PROFILE, "--profile", theme, "--recording-mode", "disabled",
-            "--backend", "alacritty", "--cols", str(cols), "--rows", str(rows),
-            program, "tui", "-C", project)
+        run(
+            "run",
+            "--config",
+            PROFILE,
+            "--profile",
+            theme,
+            "--recording-mode",
+            "disabled",
+            "--backend",
+            "alacritty",
+            "--cols",
+            str(cols),
+            "--rows",
+            str(rows),
+            program,
+            "tui",
+            "-C",
+            project,
+        )
         run("wait", "text", project.name, "--timeout", "8000")
         run("type", "g")
         run("wait", "text", "[Guide]")
@@ -87,15 +108,16 @@ def tour(cli, program, out, root, theme, cols, rows):
         # Its position can change while every visible cell stays identical.
         restored = frame()
         check(guide[:2] == restored[:2], "Help changed the selection or viewport")
-        check(not guide[2]["value"]["visible"] and not restored[2]["value"]["visible"],
-              "The cursor should stay hidden outside text input")
+        check(
+            not guide[2]["value"]["visible"] and not restored[2]["value"]["visible"],
+            "The cursor should stay hidden outside text input",
+        )
         run("type", "q")
         run("wait", "exit", "--timeout", "8000")
         # Direct children report exited, distinct from a shell's last_exit.
         state = get("state")
         code = state["exited"]
-        check(type(code) is int and code == 0 and state["exit_signal"] is None,
-              "The client did not quit cleanly")
+        check(type(code) is int and code == 0 and state["exit_signal"] is None, "The client did not quit cleanly")
     finally:
         run("close")
     for scene in ("guide", "help"):
@@ -123,8 +145,10 @@ def main():
             with tempfile.TemporaryDirectory(prefix="verona-", dir="/tmp") as tmp:
                 tour(cli, program, args.out, Path(tmp), theme, cols, rows)
                 now = program.stat()
-                check((now.st_ino, now.st_mtime_ns) == (build.st_ino, build.st_mtime_ns),
-                      "The executable changed during the tour")
+                check(
+                    (now.st_ino, now.st_mtime_ns) == (build.st_ino, build.st_mtime_ns),
+                    "The executable changed during the tour",
+                )
 
 
 if __name__ == "__main__":

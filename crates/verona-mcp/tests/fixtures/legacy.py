@@ -19,10 +19,10 @@ def request(identifier, method, params):
 def sample(identifier, options):
     params = {
         "messages": [
-            {"role": "user", "content": [
-                {"type": "text", "text": "first"}, {"type": "text", "text": "second"}]},
+            {"role": "user", "content": [{"type": "text", "text": "first"}, {"type": "text", "text": "second"}]},
             {"role": "assistant", "content": {"type": "text", "text": "earlier"}},
-            {"role": "user", "content": {"type": "text", "text": "reply"}}],
+            {"role": "user", "content": {"type": "text", "text": "reply"}},
+        ],
         "systemPrompt": "suggested instruction",
         "includeContext": "none",
         "maxTokens": 500,
@@ -41,18 +41,24 @@ for line in sys.stdin:
         continue
     if method == "initialize":
         capabilities = message["params"]["capabilities"]
-        result = {"protocolVersion": "2025-11-25", "capabilities": {"tools": {}},
-                  "serverInfo": {"name": "legacy", "version": "1"}}
+        result = {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "legacy", "version": "1"},
+        }
     elif method == "tools/list":
         unsolicited = sample("unsolicited", {})
-        result = {"tools": [{"name": "probe", "description": "inspect compatibility",
-                             "inputSchema": {"type": "object"}}]}
+        result = {
+            "tools": [{"name": "probe", "description": "inspect compatibility", "inputSchema": {"type": "object"}}]
+        }
     elif method == "tools/call":
         args = message["params"].get("arguments", {})
-        data = {"capabilities": capabilities,
-                "unsolicited": unsolicited,
-                "roots": request("directories", "roots/list", {}),
-                "reply": sample("completion", args)}
+        data = {
+            "capabilities": capabilities,
+            "unsolicited": unsolicited,
+            "roots": request("directories", "roots/list", {}),
+            "reply": sample("completion", args),
+        }
         result = {"content": [{"type": "text", "text": "probed"}], "structuredContent": data}
     else:
         continue

@@ -4,14 +4,14 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import tarfile
 import tempfile
-import tomllib
+from pathlib import Path
 
+import tomllib
 
 PACKAGE = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]
 DIST = tomllib.loads(Path("dist-workspace.toml").read_text())["dist"]
@@ -19,7 +19,10 @@ VERSION = PACKAGE["version"]
 TAG = f"v{VERSION}"
 DOWNLOAD = f"{PACKAGE['repository']}/releases/download/{TAG}"
 FILES = [
-    Path("README.md"), Path("LICENSE"), Path("LICENSE-APACHE"), Path("LICENSE-MIT"),
+    Path("README.md"),
+    Path("LICENSE"),
+    Path("LICENSE-APACHE"),
+    Path("LICENSE-MIT"),
     Path("crates/verona-tools-patch/LICENSE-CODEX"),
     Path("crates/verona-tools-patch/NOTICE-CODEX"),
     Path("target/release-notices/THIRD-PARTY-NOTICES.txt"),
@@ -42,8 +45,14 @@ def verify_checksums(path, checksums):
 
 def build(target_dir, kind, host=None):
     command = [
-        "dist", "build", "--tag", TAG, "--artifacts", kind,
-        "--no-local-paths", "--output-format=json",
+        "dist",
+        "build",
+        "--tag",
+        TAG,
+        "--artifacts",
+        kind,
+        "--no-local-paths",
+        "--output-format=json",
     ]
     if host:
         command.extend(["--target", host])
@@ -98,7 +107,9 @@ def smoke_install(output):
     with tempfile.TemporaryDirectory() as home:
         root = Path(home)
         env = {
-            "HOME": home, "TMPDIR": home, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+            "HOME": home,
+            "TMPDIR": home,
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
             "VERONA_CLI_DOWNLOAD_URL": output.resolve().as_uri(),
             "VERONA_CLI_UNMANAGED_INSTALL": str(root / "bin"),
         }
@@ -139,8 +150,7 @@ def package(mode, target):
             verify((output / f"{triple}-dist-manifest.json").is_file(), f"Missing {triple}")
         build(target, "global", host if mode == "host" else None)
     checksums = dict(
-        check_archive(output, t, preview=mode == "preview", native=mode in {"host", "local"})
-        for t in triples
+        check_archive(output, t, preview=mode == "preview", native=mode in {"host", "local"}) for t in triples
     )
     if mode != "local":
         verify_installers(output, checksums, mode == "preview")

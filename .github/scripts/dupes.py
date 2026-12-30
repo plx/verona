@@ -8,7 +8,6 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-
 # Bazel names the pinned binary. `just dupes` runs this through Bazel.
 JSCPD = [os.path.abspath(os.environ.get("JSCPD", "jscpd"))]
 CONFIG = Path(".jscpd.json")
@@ -16,10 +15,19 @@ OUTPUT = Path("target/jscpd")
 
 
 def rust_files():
-    paths = subprocess.check_output([
-        "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
-        ":(glob)crates/*/src/**/*.rs", ":(glob)crates/*/tests/**/*.rs",
-    ])
+    paths = subprocess.check_output(
+        [
+            "git",
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--",
+            ":(glob)crates/*/src/**/*.rs",
+            ":(glob)crates/*/tests/**/*.rs",
+        ]
+    )
     for name in paths.decode().split("\0"):
         path = Path(name)
         if path.is_file() and not path.is_symlink():
@@ -34,9 +42,9 @@ TOKEN = re.compile(
     r"'(?:\\.|[^'\\])'",
     re.DOTALL,
 )
-BLOCK = re.compile(r'/\*|\*/')
-MARKER = re.compile(r'jscpd:ignore-(start|end)\b')
-ISSUE = re.compile(r'(?<!\w)#[1-9][0-9]*\b')
+BLOCK = re.compile(r"/\*|\*/")
+MARKER = re.compile(r"jscpd:ignore-(start|end)\b")
+ISSUE = re.compile(r"(?<!\w)#[1-9][0-9]*\b")
 
 
 def comments(source):
@@ -54,7 +62,7 @@ def comments(source):
                     break
             else:
                 offset = len(source)
-            yield token.start(), source[token.start():offset]
+            yield token.start(), source[token.start() : offset]
 
 
 def marker_errors(path, source):
@@ -73,7 +81,7 @@ def marker_errors(path, source):
                 yield f"{here}: nested jscpd:ignore-start (already open at {opened})"
             opened = here
             stop = markers[index + 1].start() if index + 1 < len(markers) else len(comment)
-            reason = comment[marker.end():stop].partition("\n")[0]
+            reason = comment[marker.end() : stop].partition("\n")[0]
             if not ISSUE.search(reason) or not any(c.isalnum() for c in ISSUE.sub("", reason)):
                 yield f"{here}: jscpd:ignore-start needs a reason and an issue such as #123"
     if opened is not None:
@@ -93,7 +101,9 @@ def check_markers():
 def check(base):
     revision = subprocess.run(
         ["git", "rev-parse", "--verify", "--quiet", "--end-of-options", base + "^{commit}"],
-        stdout=subprocess.PIPE, text=True,
+        stdout=subprocess.PIPE,
+        text=True,
+        check=False,
     )
     if revision.returncode:
         sys.exit(f"Cannot resolve base {base!r}. Fetch its history first.")
@@ -102,8 +112,9 @@ def check(base):
     roots = sorted(Path("crates").glob("*/src"))
     if not roots:
         sys.exit("No crates/*/src directories to scan.")
-    subprocess.run([*JSCPD, *roots, "--config", CONFIG,
-                    "--baseline-from-ref", commit, "--fail-on-new-clones"], check=True)
+    subprocess.run(
+        [*JSCPD, *roots, "--config", CONFIG, "--baseline-from-ref", commit, "--fail-on-new-clones"], check=True
+    )
 
 
 EXCLUDED = {"generated", "vendor", "vendored", "third-party", "third_party", "target", "node_modules"}
@@ -114,8 +125,11 @@ GENERATED = re.compile(
 
 
 def handwritten(path):
-    if (EXCLUDED.intersection(path.parts) or path.name == "generated.rs"
-            or path.name.endswith((".generated.rs", ".gen.rs"))):
+    if (
+        EXCLUDED.intersection(path.parts)
+        or path.name == "generated.rs"
+        or path.name.endswith((".generated.rs", ".gen.rs"))
+    ):
         return False
     with path.open("rb") as source:
         return not GENERATED.search(source.read(1024))
@@ -136,14 +150,11 @@ def report():
     OUTPUT.mkdir(parents=True, exist_ok=True)
     config = OUTPUT / "advisory.json"
     config.write_text(json.dumps(settings), encoding="utf-8")
-    subprocess.run([*JSCPD, *files, "--config", config, "--reporters", "json",
-                    "--output", OUTPUT], check=True)
+    subprocess.run([*JSCPD, *files, "--config", config, "--reporters", "json", "--output", OUTPUT], check=True)
     data = json.loads((OUTPUT / "jscpd-report.json").read_text(encoding="utf-8"))
     pairs = defaultdict(set)
     for copy in data["duplicates"]:
-        (a, start, end), (b, other, last) = sorted(
-            (location(copy["firstFile"]), location(copy["secondFile"]))
-        )
+        (a, start, end), (b, other, last) = sorted((location(copy["firstFile"]), location(copy["secondFile"])))
         if "tests" in (a.parts[2], b.parts[2]):
             scope = "integration tests"
         elif a.parts[1] == b.parts[1]:

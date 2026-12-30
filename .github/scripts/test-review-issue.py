@@ -6,18 +6,15 @@ import sys
 import tempfile
 from pathlib import Path
 
-
 SCRIPT = Path(__file__).with_name("review-issue.py").absolute()
 
 
 def check(root):
     def report(*args, payload=None):
-        return subprocess.check_output([sys.executable, SCRIPT, *args], cwd=root,
-                                       input=json.dumps(payload), text=True)
+        return subprocess.check_output([sys.executable, SCRIPT, *args], cwd=root, input=json.dumps(payload), text=True)
 
     def event(body):
-        return report("--event", payload={"repository": {"full_name": "test/verona"},
-                                          "pull_request": {"body": body}})
+        return report("--event", payload={"repository": {"full_name": "test/verona"}, "pull_request": {"body": body}})
 
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
     crate = root / "crates/example"
@@ -25,17 +22,18 @@ def check(root):
     (root / "AGENTS.md").write_text(
         "See #110. [example](https://github.com/other/project/issues/11)\n"
         "- The hash stays the same. #11 types it and keeps that form.\n"
-        "- See [#12](https://github.com/plx/verona/issues/12).\n")
+        "- See [#12](https://github.com/plx/verona/issues/12).\n"
+    )
     (crate / "REVIEW.md").write_text("- Today the reader keeps\n  two copies (#11).\n")
-    (root / "GLOSSARY.md").write_text(
-        "| Type | Planned change |\n| --- | --- |\n| One | #11, #12 |\n| Two (#13) | |\n")
+    (root / "GLOSSARY.md").write_text("| Type | Planned change |\n| --- | --- |\n| One | #11, #12 |\n| Two (#13) | |\n")
     source = crate / "src/lib.rs"
     source.write_text(
         "//! Old fixture (#12) before #13.\n"
-        "#[deprecated(note = \"use New, #11\")]\n"
-        "#[expect(\n    deprecated,\n    reason = \"#11\"\n)]\n"
+        '#[deprecated(note = "use New, #11")]\n'
+        '#[expect(\n    deprecated,\n    reason = "#11"\n)]\n'
         "// jscpd:ignore-start kept for <wire>, #11\n"
-        "// jscpd:ignore-end\n")
+        "// jscpd:ignore-end\n"
+    )
 
     def files():
         return {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
@@ -53,12 +51,23 @@ def check(root):
     assert "No references" in report("999")
 
     assert not report("--event", payload={}).strip()
-    for body in [None, "", "Part of #11", "Closes other/project#11", "`Closes #11`",
-                 "<!--\nFixes #11\n-->", "```md\nCloses #11\n```", "    Closes #11",
-                 "~~~\nFixes #11\n~~~", "> Closes #11", "<code>Resolves #11</code>"]:
+    for body in [
+        None,
+        "",
+        "Part of #11",
+        "Closes other/project#11",
+        "`Closes #11`",
+        "<!--\nFixes #11\n-->",
+        "```md\nCloses #11\n```",
+        "    Closes #11",
+        "~~~\nFixes #11\n~~~",
+        "> Closes #11",
+        "<code>Resolves #11</code>",
+    ]:
         assert not event(body).strip(), body
-    summary = event("Part of #110\nCLOSES: #11, resolves test/verona#12. Fixes #11.\n"
-                    "<!-- resolves #99 --> `closes #14`\nfixed #999")
+    summary = event(
+        "Part of #110\nCLOSES: #11, resolves test/verona#12. Fixes #11.\n<!-- resolves #99 --> `closes #14`\nfixed #999"
+    )
     assert summary.count("## Issue #") == 3 and "## Issue #110" not in summary
     assert "## Issue #12" in summary and "## Issue #999" in summary
     assert "&lt;wire&gt;" in summary and "<wire>" not in summary

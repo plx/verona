@@ -2,12 +2,12 @@
 
 import argparse
 import json
-from pathlib import Path
 import platform
 import shutil
 import socket
 import subprocess
 import tempfile
+from pathlib import Path
 
 PROFILE = """
 default_permissions = "comparison"

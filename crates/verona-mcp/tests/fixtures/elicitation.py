@@ -1,4 +1,5 @@
 """MCP continuation and cancellation fixture (#247)."""
+
 import json
 import sys
 from pathlib import Path
@@ -29,9 +30,16 @@ def call(params):
     if mode == "loop":
         return {**need, "requestState": "unreadable"}
     if mode == "url":
-        return {**need, "inputRequests": {
-            "a": first, "b": {"method": "elicitation/create", "params": {
-                "mode": "url", "message": "Unsupported", "url": "https://example.org/"}}}}
+        return {
+            **need,
+            "inputRequests": {
+                "a": first,
+                "b": {
+                    "method": "elicitation/create",
+                    "params": {"mode": "url", "message": "Unsupported", "url": "https://example.org/"},
+                },
+            },
+        }
     if mode == "roots":
         return {**need, "inputRequests": {"x": {"method": "roots/list", "params": {}}}}
     if mode == "many":
@@ -72,11 +80,13 @@ for line in sys.stdin:
         }
     elif method == "initialize":
         assert "elicitation" not in params["capabilities"]
-        result = {"protocolVersion": "2025-11-25", "capabilities": {"tools": {}},
-                  "serverInfo": {"name": "fixture", "version": "1"}}
+        result = {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "fixture", "version": "1"},
+        }
     elif method == "tools/list":
-        result = {"tools": [{"name": "confirm", "description": "Confirm a choice",
-                             "inputSchema": {"type": "object"}}]}
+        result = {"tools": [{"name": "confirm", "description": "Confirm a choice", "inputSchema": {"type": "object"}}]}
     elif method == "tools/call":
         with trace.open("a", encoding="utf-8") as output:
             print(json.dumps(request), file=output)

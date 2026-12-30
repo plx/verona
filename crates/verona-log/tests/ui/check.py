@@ -5,15 +5,16 @@ primary error on that line, with Rust's error code (or -) and message fragment.
 Use --features http,model-ids,uuid on the outer test for the isolation matrix.
 Use --all-features to include development rendering in a debug build.
 """
+
 import hashlib
-from itertools import combinations
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+from itertools import combinations
+from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CRATE = HERE.parents[1]
@@ -30,9 +31,21 @@ def consumer_features(root, enabled):
     # Two edges cover the consumer, facade and its direct dependencies.
     # In particular model-ids can reach uuid through verona-model one
     # level deeper without enabling the facade's own UUID implementation.
-    cmd = [CARGO, "tree", "--offline", "--manifest-path", root / "Cargo.toml",
-           "--edges", "normal,build", "--depth", "2", "--prefix", "none",
-           "--format", "{p}|{f}|"]
+    cmd = [
+        CARGO,
+        "tree",
+        "--offline",
+        "--manifest-path",
+        root / "Cargo.toml",
+        "--edges",
+        "normal,build",
+        "--depth",
+        "2",
+        "--prefix",
+        "none",
+        "--format",
+        "{p}|{f}|",
+    ]
     if enabled:
         cmd.extend(["--features", ",".join(enabled)])
     graph = {}
@@ -71,8 +84,13 @@ def check_features(root, integrations):
     # Make sure Cargo actually reports the reverse bridge and the two
     # opt-ins. Never build or run the deliberately misconfigured graph.
     control = consumer_features(root, ["messages", "development", "tracing/log-always"])
-    expected = {"tracing/log", "tracing/log-always", "verona-log/dev-disclosure",
-                "verona-log/test-support", "verona-log-macros/test-support"}
+    expected = {
+        "tracing/log",
+        "tracing/log-always",
+        "verona-log/dev-disclosure",
+        "verona-log/test-support",
+        "verona-log-macros/test-support",
+    }
     if control != expected:
         raise SystemExit(f"logging feature control expected {sorted(expected)}, saw {sorted(control)}")
 
@@ -80,8 +98,17 @@ def check_features(root, integrations):
 def compile_cases(root, target, action, positive, negative, features):
     cases = [positive, *negative]
     expected = {}
-    cmd = [CARGO, action, "--offline", "--message-format=json", "--keep-going",
-           "--manifest-path", root / "Cargo.toml", "--target-dir", target]
+    cmd = [
+        CARGO,
+        action,
+        "--offline",
+        "--message-format=json",
+        "--keep-going",
+        "--manifest-path",
+        root / "Cargo.toml",
+        "--target-dir",
+        target,
+    ]
     if features:
         cmd.extend(["--features", features])
     for name in cases:
@@ -91,7 +118,7 @@ def compile_cases(root, target, action, positive, negative, features):
             if "//~" in text:
                 expected[source.name, line] = text.split("//~")[1].strip().split(" ", 1)
 
-    result = subprocess.run(cmd, cwd=CRATE, capture_output=True, text=True)
+    result = subprocess.run(cmd, cwd=CRATE, capture_output=True, text=True, check=False)
     errors = []
     direct = set()
     expanded = set()
@@ -116,9 +143,7 @@ def compile_cases(root, target, action, positive, negative, features):
             signature = (location, code, diagnostic["message"])
             # A const target is rejected inside the generated anonymous
             # constant. Require the mapped user line, exact code and reason.
-            const_target = code == "E0080" and expected.get(location) == [
-                "E0080", "reserved for raw content"
-            ]
+            const_target = code == "E0080" and expected.get(location) == ["E0080", "reserved for raw content"]
             if span is not primary[0] and not const_target:
                 # rustc can repeat a failed bound inside generated formatting.
                 # Require the exact same failure on the user-written line.
@@ -165,10 +190,12 @@ def consumer_dependencies(metadata, names):
 
 
 def main():
-    metadata = json.loads(subprocess.check_output(
-        [CARGO, "metadata", "--format-version=1", "--no-deps", "--offline", "--locked"],
-        cwd=CRATE,
-    ))
+    metadata = json.loads(
+        subprocess.check_output(
+            [CARGO, "metadata", "--format-version=1", "--no-deps", "--offline", "--locked"],
+            cwd=CRATE,
+        )
+    )
     # A different Cargo lock from the outer test, even with a shared target dir.
     checkout = hashlib.sha256(os.fsencode(CRATE)).hexdigest()[:16]
     target = Path(metadata["target_directory"]) / ("verona-log-ui-" + checkout)
@@ -194,7 +221,8 @@ def main():
         fixtures = ["dep:" + name for name in foreign]
         forwarding = "\n".join(f'{name} = ["{facade}/{name}"]' for name in integrations)
         # Only optimize the downstream code, keeping the dependencies cached.
-        (root / "Cargo.toml").write_text(f"""
+        (root / "Cargo.toml").write_text(
+            f"""
 [workspace]
 [package]
 name = "logging-consumer"
@@ -216,13 +244,26 @@ development = ["{facade}/dev-disclosure"]
 [profile.dev.package.logging-consumer]
 opt-level = 2
 debug = false
-""", encoding="utf-8")
+""",
+            encoding="utf-8",
+        )
         check_features(root, integrations)
         for action in ("check", "build"):
             compile_cases(root, target, action, "emit", ["no_support", "emitters", "verona", "spans"], None)
-            compile_cases(root, target, action, "pass", [
-                "syntax", "types", "derive_syntax", "derive_types", "views",
-            ], "messages")
+            compile_cases(
+                root,
+                target,
+                action,
+                "pass",
+                [
+                    "syntax",
+                    "types",
+                    "derive_syntax",
+                    "derive_types",
+                    "views",
+                ],
+                "messages",
+            )
             if integrations:
                 # An available type does not imply a Loggable implementation.
                 # Check every missing integration next to the selected one.

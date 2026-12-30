@@ -25,6 +25,13 @@ local buildifier: Step = new {
   fix = "bash bazel/buildifier.sh -lint=fix {{files}} && bash bazel/buildifier.sh -mode=check -lint=warn {{files}}"
 }
 
+// The ruff that uv.lock pins, through Bazel.
+local ruff: Step = new {
+  glob = List("**/*.py")
+  check = "bazel run --run_in_cwd //bazel/python:ruff -- check {{files}} && bazel run --run_in_cwd //bazel/python:ruff -- format --check {{files}}"
+  fix = "bazel run --run_in_cwd //bazel/python:ruff -- check --fix {{files}} && bazel run --run_in_cwd //bazel/python:ruff -- format {{files}}"
+}
+
 local clippy: Step = new {
   glob = List("**/*.rs", "**/Cargo.toml", "Cargo.lock", "clippy.toml")
   check = "bazel build --config=clippy //..."
@@ -50,6 +57,8 @@ steps {
   ["actionlint"] = Builtins.actionlint
 
   ["buildifier"] = buildifier
+
+  ["ruff"] = ruff
 
   // Rust, which CI's Bazel jobs check. Formatting runs first; clippy waits for it so it sees formatted code.
   ["rustfmt"] = fmt

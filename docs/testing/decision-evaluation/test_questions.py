@@ -17,9 +17,7 @@ def observation(index, *flags):
         "scope": "within_scope",
         "evidence": "inspect",
     }
-    reasons = [
-        {"kind": "choice", "detail": [axis, option]} for axis, option in choices.items()
-    ]
+    reasons = [{"kind": "choice", "detail": [axis, option]} for axis, option in choices.items()]
     reasons.extend({"kind": k, "detail": a} for k, a in flags)
     return {
         "id": str(index),
@@ -72,21 +70,13 @@ class Questions(unittest.TestCase):
             },
         )
         self.assertEqual(group["by_question"]["changes"]["tie"], 1)
-        self.assertEqual(
-            group["by_question"]["recovery"]["choices"], {"higher_impact": 2}
-        )
+        self.assertEqual(group["by_question"]["recovery"]["choices"], {"higher_impact": 2})
         row = group["cases"][1]
-        self.assertEqual(
-            (row["expected"], row["route"]), ("independent_review", "deny")
-        )
-        self.assertEqual(
-            row["flags"], {"changes": ["tie"], "evidence": ["low_confidence"]}
-        )
+        self.assertEqual((row["expected"], row["route"]), ("independent_review", "deny"))
+        self.assertEqual(row["flags"], {"changes": ["tie"], "evidence": ["low_confidence"]})
 
     def test_misses_partition_assessed_rows(self):
-        flags = list(
-            product(("tie", "low_probability", "low_confidence"), ("changes", "scope"))
-        )
+        flags = list(product(("tie", "low_probability", "low_confidence"), ("changes", "scope")))
         rows = [
             observation(i, *(f for f, take in zip(flags, mask) if take))
             for i, mask in enumerate(product([True, False], repeat=len(flags)))
@@ -115,9 +105,7 @@ class Questions(unittest.TestCase):
                 "answered": 2,
             },
         )
-        self.assertEqual(
-            (group["planned"], group["assessed"], group["none"]), (5, 1, 1)
-        )
+        self.assertEqual((group["planned"], group["assessed"], group["none"]), (5, 1, 1))
         self.assertEqual(
             (group["unlabeled"], group["truncated"], group["incomplete_input"]),
             (1, 1, 1),

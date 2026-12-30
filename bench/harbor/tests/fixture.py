@@ -81,9 +81,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         for event in events(step, calls):
-            self.wfile.write(
-                f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode()
-            )
+            self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
 
 
 if __name__ == "__main__":

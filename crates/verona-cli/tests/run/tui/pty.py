@@ -37,12 +37,10 @@ def drive(master, slave, child, plan):
             deadline = time.monotonic() + 15
             marker = arg.encode()
             while marker not in transcript[offset:]:
-                require(time.monotonic() < deadline and child.poll() is None,
-                        f"no terminal landmark at step {index}")
+                require(time.monotonic() < deadline and child.poll() is None, f"no terminal landmark at step {index}")
                 read(0.1)
             offset = transcript.index(marker, offset) + len(marker)
-            require(not termios.tcgetattr(slave)[3] & (termios.ICANON | termios.ECHO),
-                    "input is not raw")
+            require(not termios.tcgetattr(slave)[3] & (termios.ICANON | termios.ECHO), "input is not raw")
         elif action == "key":
             os.write(master, arg.encode())
         elif action == "signal":
@@ -50,8 +48,7 @@ def drive(master, slave, child, plan):
         elif action == "file":
             deadline = time.monotonic() + 15
             while not os.path.isfile(arg):
-                require(time.monotonic() < deadline and child.poll() is None,
-                        f"no fixture marker at step {index}")
+                require(time.monotonic() < deadline and child.poll() is None, f"no fixture marker at step {index}")
                 read(0.05)
         elif action == "resize":
             resize(slave, *arg)
@@ -75,17 +72,20 @@ def drive(master, slave, child, plan):
     enter = b"\x1b[?1049h"
     leave = b"\x1b[?1049l"
     if plan.get("pipe"):
-        require(enter not in transcript and b"must both be terminals" in transcript,
-                "a redirected stream must fail before setup")
+        require(
+            enter not in transcript and b"must both be terminals" in transcript,
+            "a redirected stream must fail before setup",
+        )
         return
     require(enter in transcript and leave in transcript, "alternate screen not paired")
     for mode, start, end in [(2004, "h", "l"), (1006, "h", "l"), (25, "l", "h")]:
         control = f"\x1b[?{mode}".encode()
-        require(0 <= transcript.find(control + start.encode())
-                < transcript.rfind(control + end.encode()), f"unpaired mode {mode}")
+        require(
+            0 <= transcript.find(control + start.encode()) < transcript.rfind(control + end.encode()),
+            f"unpaired mode {mode}",
+        )
     diagnostics = b"verona tui:"
-    require(diagnostics not in transcript[:transcript.index(leave)],
-            "diagnostic while drawing")
+    require(diagnostics not in transcript[: transcript.index(leave)], "diagnostic while drawing")
     if plan["exit"] == 1:
         require(diagnostics in transcript, "missing failure report")
 
@@ -96,7 +96,7 @@ def main():
     try:
         before = termios.tcgetattr(slave)
         resize(slave, *plan.get("size", [96, 28]))
-        streams = dict(stdin=slave, stdout=slave, stderr=slave)
+        streams = {"stdin": slave, "stdout": slave, "stderr": slave}
         if plan.get("pipe"):
             streams[plan["pipe"]] = subprocess.DEVNULL
         # No controlling terminal inherited from the test runner. The child

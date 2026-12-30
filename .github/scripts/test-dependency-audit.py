@@ -34,8 +34,18 @@ def main():
         )
         result = subprocess.run(
             [
-                "cargo", "deny", "--manifest-path", manifest, "--config", "deny.toml",
-                "--frozen", "--format", "json", "check", "licenses", "advisories",
+                "cargo",
+                "deny",
+                "--manifest-path",
+                manifest,
+                "--config",
+                "deny.toml",
+                "--frozen",
+                "--format",
+                "json",
+                "check",
+                "licenses",
+                "advisories",
             ],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -53,8 +63,7 @@ def main():
         for error in errors
     )
     rejected_advisory = any(
-        error["code"] == "vulnerability" and error["advisory"]["id"] == "RUSTSEC-2020-0071"
-        for error in errors
+        error["code"] == "vulnerability" and error["advisory"]["id"] == "RUSTSEC-2020-0071" for error in errors
     )
     if result.returncode == 0 or not (rejected_license and rejected_advisory):
         raise SystemExit("Expected both audit failures. Full diagnostics follow.\n" + result.stdout)

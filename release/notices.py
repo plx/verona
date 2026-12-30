@@ -3,10 +3,10 @@
 import json
 import subprocess
 import tempfile
-import tomllib
 from collections import defaultdict
 from pathlib import Path
 
+import tomllib
 
 OUTPUT = Path("target/release-notices/THIRD-PARTY-NOTICES.txt")
 
@@ -16,14 +16,28 @@ def inventory():
     # responsible for enforcing package versions on individual exceptions.
     policy = tomllib.loads(Path("deny.toml").read_text())["licenses"]
     targets = tomllib.loads(Path("dist-workspace.toml").read_text())["dist"]["targets"]
-    tree = subprocess.check_output([
-        "cargo", "tree", "--locked", "--offline", "--package", "verona-cli",
-        "--edges", "normal,build", "--prefix", "none", "--format", "{p}",
-        *(arg for target in targets for arg in ("--target", target)),
-    ], text=True)
+    tree = subprocess.check_output(
+        [
+            "cargo",
+            "tree",
+            "--locked",
+            "--offline",
+            "--package",
+            "verona-cli",
+            "--edges",
+            "normal,build",
+            "--prefix",
+            "none",
+            "--format",
+            "{p}",
+            *(arg for target in targets for arg in ("--target", target)),
+        ],
+        text=True,
+    )
     expected = {
         (name, version.removeprefix("v"))
-        for line in tree.splitlines() if line.strip()
+        for line in tree.splitlines()
+        if line.strip()
         for name, version in [line.split()[:2]]
     }
     config = [
@@ -38,11 +52,24 @@ def inventory():
     with tempfile.TemporaryDirectory() as temp:
         path = Path(temp) / "about.toml"
         path.write_text("\n".join(config) + "\n", encoding="utf-8")
-        data = json.loads(subprocess.check_output([
-            "cargo", "about", "generate", "--locked", "--offline", "--fail",
-            "--config", path, "--format", "json", "--manifest-path",
-            "crates/verona-cli/Cargo.toml",
-        ]))
+        data = json.loads(
+            subprocess.check_output(
+                [
+                    "cargo",
+                    "about",
+                    "generate",
+                    "--locked",
+                    "--offline",
+                    "--fail",
+                    "--config",
+                    path,
+                    "--format",
+                    "json",
+                    "--manifest-path",
+                    "crates/verona-cli/Cargo.toml",
+                ]
+            )
+        )
     found = {(p["package"]["name"], p["package"]["version"]) for p in data["crates"]}
     if expected - found:
         raise ValueError(f"Missing packages in inventory: {sorted(expected - found)}")
@@ -76,8 +103,7 @@ def render(data):
         return f"{package['name']} {package['version']}"
 
     packages = {
-        identity(row["package"]): row["package"]
-        for row in data["crates"] if row["package"]["source"] is not None
+        identity(row["package"]): row["package"] for row in data["crates"] if row["package"]["source"] is not None
     }
     grouped = defaultdict(set)
     covered = set()
@@ -99,9 +125,7 @@ def render(data):
 
     for name, package in packages.items():
         for path in Path(package["manifest_path"]).parent.iterdir():
-            if path.is_file() and path.name.upper().startswith(
-                ("NOTICE", "COPYRIGHT", "THIRD_PARTY", "THIRD-PARTY")
-            ):
+            if path.is_file() and path.name.upper().startswith(("NOTICE", "COPYRIGHT", "THIRD_PARTY", "THIRD-PARTY")):
                 grouped[path.read_text(encoding="utf-8").strip()].add(name)
 
     lines = ["Verona third-party notices", "", "CLI dependencies across release targets", ""]

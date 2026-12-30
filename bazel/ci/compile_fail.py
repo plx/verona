@@ -11,11 +11,10 @@ because rustdoc says nothing about an example that it leaves out.
 """
 
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
-
+from pathlib import Path
 
 FENCE = re.compile(r"^\s*//[/!]\s*```[^`]*compile_fail")
 RESULT = re.compile(r"^test (\S+) - .*\(line (\d+)\) - compile fail \.\.\. ok$", re.MULTILINE)
@@ -33,9 +32,17 @@ def main():
         sys.exit("Found no compile_fail example under crates/*/src")
     crates = sorted({path.split("/")[1] for path, _ in fences})
     run = subprocess.run(
-        ["bazel", "test", "--config=nightly", "--test_output=all",
-         *(f"//crates/{crate}:doc_tests" for crate in crates)],
-        stdout=subprocess.PIPE, text=True)
+        [
+            "bazel",
+            "test",
+            "--config=nightly",
+            "--test_output=all",
+            *(f"//crates/{crate}:doc_tests" for crate in crates),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
     sys.stdout.write(run.stdout)
     if run.returncode:
         sys.exit(run.returncode)

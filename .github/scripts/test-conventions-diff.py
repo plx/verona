@@ -5,7 +5,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-
 TOOL = Path(sys.argv[1]).absolute()
 BASELINE = "crates/verona-core/tests/conventions/conventions.baseline"
 RULES = Path(BASELINE).with_name("conventions.rules")
@@ -18,14 +17,25 @@ def run(root, *args):
 def commit(root, text):
     (root / BASELINE).write_text(text, encoding="utf-8")
     run(root, "git", "add", ".")
-    run(root, "git", "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
-        "commit", "--quiet", "--no-gpg-sign", "-m", "fixture")
+    run(
+        root,
+        "git",
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "--quiet",
+        "--no-gpg-sign",
+        "-m",
+        "fixture",
+    )
     return run(root, "git", "rev-parse", "HEAD")
 
 
 def check(root, base, text, success, *messages):
     (root / BASELINE).write_text(text, encoding="utf-8")
-    result = subprocess.run([TOOL, base], cwd=root, capture_output=True, text=True)
+    result = subprocess.run([TOOL, base], cwd=root, capture_output=True, text=True, check=False)
     output = result.stdout + result.stderr
     if (result.returncode == 0) != success or any(m not in output for m in messages):
         raise AssertionError(f"{base} gave {result.returncode} for {text!r}\n{output}")
@@ -77,15 +87,13 @@ def exercise(root):
     check(root, base, old + seed + intro, False, "newly registered")
     rules.write_text("R1.id\nR2.time\nR8.source\n", encoding="utf-8")
     check(root, legacy, old + seed + intro, False, "Cannot read", "conventions.rules")
-    check(root, base, old + (seed + intro).replace("R2.time", "R8.source"), False,
-          "newly registered")
+    check(root, base, old + (seed + intro).replace("R2.time", "R8.source"), False, "newly registered")
     check(root, base, old + seed + intro, True, "Addition for review", "#456")
     check(root, base, old + seed + intro + new, False, "Addition: R1.id")
     previous = commit(root, old + seed + intro)
     check(root, previous, old + seed + intro, True)
     check(root, previous, old + seed.replace("2\n", "3\n") + intro, False, "Increase")
-    check(root, previous, old + seed + intro + seed.replace("clock", "other"), False,
-          "Addition: R2.time")
+    check(root, previous, old + seed + intro + seed.replace("clock", "other"), False, "Addition: R2.time")
     prior = commit(root, old + intro)
     check(root, prior, old + intro + seed, False, "Addition: R2.time")
     check(root, prior, old + intro.replace("#456", "#457") + seed, False, "newly registered")
@@ -96,8 +104,16 @@ def exercise(root):
     site = "R9.backend\tsrc/lib.rs\tprod fn emit / macro tracing::warn " + "a" * 64 + "\t1\n"
     edge = "R9.dependency\tCargo.toml\ttracing normal default\t1\n"
     logging = commit(root, site + edge)
-    check(root, logging, site.replace("::warn", "::info") + edge, False,
-          "Addition: R9.backend", "tracing::info", "Reduction: R9.backend", "tracing::warn")
+    check(
+        root,
+        logging,
+        site.replace("::warn", "::info") + edge,
+        False,
+        "Addition: R9.backend",
+        "tracing::info",
+        "Reduction: R9.backend",
+        "tracing::warn",
+    )
     check(root, logging, edge, True, "Reduction: R9.backend")
     reduced = commit(root, edge)
     check(root, reduced, site + edge, False, "Addition: R9.backend")

@@ -60,9 +60,7 @@ def dataset(
         "model": PRIVATE,
         "settings": {"sample": sample, "revision": PRIVATE},
         "sampling": [row],
-        "evaluation": None
-        if skip in ("invalid", "sensitive")
-        else {"corpus": corpus, "report": PRIVATE},
+        "evaluation": None if skip in ("invalid", "sensitive") else {"corpus": corpus, "report": PRIVATE},
     }
 
 
@@ -73,9 +71,7 @@ class Coverage(unittest.TestCase):
                 dataset(0),
                 dataset(1, PRIVATE, status="uncertain"),
                 dataset(2, skip="sensitive", status="skipped"),
-                dataset(
-                    3, "shell", skip="budget", status="skipped", sample="representative"
-                ),
+                dataset(3, "shell", skip="budget", status="skipped", sample="representative"),
             ],
             SECOND: [],
         }
@@ -104,9 +100,7 @@ class Coverage(unittest.TestCase):
         group["sampling"] += dataset(2, skip="invalid", status="uncertain")["sampling"]
         group["sampling"] += extra["sampling"]
         corpus["cases"] = more["cases"] + corpus["cases"]
-        corpus["manifest"]["entries"] = (
-            more["manifest"]["entries"] + corpus["manifest"]["entries"]
-        )
+        corpus["manifest"]["entries"] = more["manifest"]["entries"] + corpus["manifest"]["entries"]
         result = audit.coverage([SESSION], lambda _: [group])
         counts = result["by_sample"]["challenge"]["by_action"]
         self.assertEqual(counts["edit"]["statuses"], {"cancelled": 1})
@@ -115,9 +109,7 @@ class Coverage(unittest.TestCase):
 
     def test_totals_are_conserved_for_each_status_and_skip_combination(self):
         submitted = [status for status in audit.STATUSES if status != "skipped"]
-        for status, skip, skipped_status in itertools.product(
-            submitted, audit.SKIPS, ("skipped", "uncertain")
-        ):
+        for status, skip, skipped_status in itertools.product(submitted, audit.SKIPS, ("skipped", "uncertain")):
 
             def read(session, status=status, skip=skip, skipped_status=skipped_status):
                 return [
@@ -132,16 +124,10 @@ class Coverage(unittest.TestCase):
             self.assertEqual(total["skips"], {skip: 2})
             for row in [total, *total["by_action"].values()]:
                 self.assertEqual(row["proposals"], sum(row["statuses"].values()))
-                self.assertEqual(
-                    row["proposals"], row["submitted"] + sum(row["skips"].values())
-                )
+                self.assertEqual(row["proposals"], row["submitted"] + sum(row["skips"].values()))
             for key in ("proposals", "submitted", "answered"):
-                self.assertEqual(
-                    total[key], sum(r[key] for r in total["by_action"].values())
-                )
-                self.assertEqual(
-                    total[key], sum(r["challenge"][key] for r in report["sessions"])
-                )
+                self.assertEqual(total[key], sum(r[key] for r in total["by_action"].values()))
+                self.assertEqual(total[key], sum(r["challenge"][key] for r in report["sessions"]))
 
     def test_ordinals_and_schema_versions_keep_their_native_types(self):
         for ordinal in (False, True, 0, 1.0, -1, 2**64):
@@ -175,9 +161,7 @@ class Coverage(unittest.TestCase):
             [
                 {
                     **dataset(1),
-                    "sampling": dataset(1, skip="sensitive", status="skipped")[
-                        "sampling"
-                    ],
+                    "sampling": dataset(1, skip="sensitive", status="skipped")["sampling"],
                 }
             ],
             [{**dataset(1), "evaluation": dataset(1, session=SECOND)["evaluation"]}],

@@ -1,9 +1,9 @@
 """A standalone Claude Code PreToolUse hook and command contract fixtures (#276)."""
+
 import json
 import os
 import sys
 import time
-
 
 event = json.load(sys.stdin)
 assert event["session_id"] and os.path.samefile(event["cwd"], os.getcwd())
